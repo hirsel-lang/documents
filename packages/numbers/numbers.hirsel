@@ -1,0 +1,179 @@
+//! Single-file Numbers containers. All byte ranges are half-open and local to one member.
+
+pub type Source = Single(Bytes) | PackageFolder
+
+pub type Limits {
+    zip: archive.limits.Limits,
+    metadata: plist.Limits,
+    chunks: u64,
+    raw_bytes: u64,
+    messages: u64,
+    fields: u64,
+}
+
+pub type Budget: key = Chunks | RawBytes | Messages | Fields
+
+pub type Error: key =
+    Protected
+    | UnsupportedPackageFolder
+    | UnknownVersion(String)
+    | Archive(archive.limits.Error)
+    | Metadata(plist.Error)
+    | MissingVersion
+    | MissingDocument
+    | InvalidChunk
+    | Snappy(snappy.Fault)
+    | Wire(proto.wire.Error)
+    | InvalidHeader
+    | InvalidBodyLength
+    | DuplicateIdentifier(u64)
+    | Limit(Budget, u64, u64)
+
+pub type Chunk: key + send {
+    offset: u64,
+    compressed: u64,
+    first: u64,
+    end: u64
+}
+
+pub type Member: send {
+    name: Bytes,
+    raw: Bytes,
+    chunks: List[Chunk],
+    records: List[Record],
+}
+
+pub type Usage: send {
+    visited: u64,
+    chunks: u64,
+    raw_bytes: u64,
+    messages: u64,
+    fields: u64,
+}
+
+pub type Container: send {
+    version: String,
+    members: List[Member],
+    usage: Usage,
+}
+
+pub fn revision() -> String {
+    "numbers-iwa/1.0.0"
+}
+
+pub fn defaults() -> Limits {
+    Limits(
+        zip: archive.limits.defaults(),
+        metadata: plist.defaults(),
+        chunks: 4096,
+        raw_bytes: 67108864,
+        messages: 131072,
+        fields: 1048576,
+    )
+}
+
+fn charge(mut used: u64, delta: u64, cap: u64, kind: Budget) -> Result[(), Error] {
+    if delta > cap - used {
+        return Error(Limit(kind, cap, used + delta))
+    }
+    used += delta
+    Ok(())
+}
+
+fn unpack(
+    name: Bytes,
+    data: Bytes,
+    caps: Limits,
+    mut used: Usage,
+    mut ids: Map[u64, bool],
+) -> Result[Member, Error] {
+    let mut at = 0u64
+    let mut chunks: List[Chunk] = list.new()
+    let mut raw: Bytes = list.new()
+    while at < list.len(data) {
+        if list.len(data) - at < 4 || data[at] != 0 {
+            return Error(InvalidChunk)
+        }
+        let header: u32 = list.word_le(data, at)
+        let size: u64 = int.widen(header >> 8)
+        let start = at + 4
+        if size == 0 || size > list.len(data) - start {
+            return Error(InvalidChunk)
+        }
+        charge(mut used.chunks, 1, caps.chunks, Chunks)?
+        let block = list.slice(data, start, start + size)
+        let length = snappy.declared_length(block) ?=> |e| Snappy(e)
+        charge(mut used.raw_bytes, length, caps.raw_bytes, RawBytes)?
+        let decoded = snappy.decode(block, length) ?=> |e| Snappy(e)
+        let first = list.len(raw)
+        list.append(mut raw, decoded)
+        list.push(mut chunks, Chunk(offset: at, compressed: size, first: first, end: list.len(raw)))
+        at = start + size
+    }
+    if list.len(raw) == 0 {
+        return Error(InvalidChunk)
+    }
+    let records = parse_records(raw, caps, mut used, mut ids)?
+    Ok(Member(name: clone(name), raw: take raw, chunks: take chunks, records: take records))
+}
+
+fn format_version(
+    mut dir: archive.zip.Directory,
+    caps: Limits,
+    mut used: Usage,
+) -> Result[String, Error] waits {
+    let key = b"Metadata/Properties.plist"
+    let Some(part) = archive.zip.lookup(dir, key) else {
+        return Error(MissingVersion)
+    }
+    if part.size > caps.metadata.bytes {
+        return Error(Metadata(ByteLimit))
+    }
+    let data = archive.zip.part(mut dir, key) ?=> |e| Archive(e)
+    used.visited += list.len(data)
+    let properties = plist.decode(data, caps.metadata) ?=> |e| Metadata(e)
+    let Dict(items) = properties else {
+        return Error(MissingVersion)
+    }
+    let Some(Text(version)) = map.get(items, "fileFormatVersion") else {
+        return Error(MissingVersion)
+    }
+    if version != "14.1.1" {
+        return Error(UnknownVersion(string.from(version)))
+    }
+    Ok(string.from(version))
+}
+
+/// Validates the ZIP before reading the property list and Index/*.iwa.
+/// No records escape if a later member fails CRC, framing or wire validation.
+pub fn open(take source: Source, caps: Limits) -> Result[Container, Error] waits {
+    let Single(take input) = take source else {
+        return Error(UnsupportedPackageFolder)
+    }
+    let mut dir = archive.zip.directory(take input, caps.zip, 0) ?=> |e| Archive(e)
+    let entries = archive.zip.members(dir)
+    for entry in entries {
+        if entry.name == b".iwpv2" || entry.name == b".iwph" || entry.name == b".iwpv" {
+            return Error(Protected)
+        }
+    }
+    if let Some(_) = archive.zip.lookup(dir, b"Index.zip") {
+        return Error(UnsupportedPackageFolder)
+    }
+    if let None = archive.zip.lookup(dir, b"Index/Document.iwa") {
+        return Error(MissingDocument)
+    }
+    let mut used = Usage(visited: 0, chunks: 0, raw_bytes: 0, messages: 0, fields: 0)
+    let version = format_version(mut dir, caps, mut used)?
+    let mut members: List[Member] = list.new()
+    let mut ids: Map[u64, bool] = map.new()
+    for entry in entries {
+        if list.starts_with(entry.name, b"Index/") && list.ends_with(entry.name, b".iwa") {
+            let data = archive.zip.part(mut dir, entry.name) ?=> |e| Archive(e)
+            used.visited += list.len(data)
+            let member = unpack(entry.name, data, caps, mut used, mut ids)?
+            list.push(mut members, take member)
+        }
+    }
+    Ok(Container(version: take version, members: take members, usage: used))
+}

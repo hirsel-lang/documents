@@ -1,0 +1,101 @@
+fn send(out: Stdout, data: Bytes) -> Result[(), Exit] waits {
+    stdout.write_bytes(out, data) ?=> |_| Exit(status: 4)
+    Ok(())
+}
+
+fn emit(out: Stdout, member: numbers.Member) -> Result[(), Exit] waits {
+    let mut buffer: Bytes = list.new()
+    list.put_word_le(mut buffer, list.len(member.name))
+    list.append(mut buffer, member.name)
+    list.put_word_le(mut buffer, list.len(member.chunks))
+    for chunk in member.chunks {
+        list.put_word_le(mut buffer, chunk.offset)
+        list.put_word_le(mut buffer, chunk.compressed)
+        list.put_word_le(mut buffer, chunk.end - chunk.first)
+    }
+    send(out, buffer)?
+    send(out, member.raw)?
+    list.clear(mut buffer)
+    list.put_word_le(mut buffer, list.len(member.records))
+    for record in member.records {
+        list.put_word_le(mut buffer, record.identifier)
+        list.push(
+            mut buffer,
+            if record.merge {
+                1u8
+            } else {
+                0u8
+            },
+        )
+        list.put_word_le(mut buffer, list.len(record.messages))
+        for message in record.messages {
+            list.put_word_le(mut buffer, message.kind)
+            for part in message.version {
+                list.put_word_le(mut buffer, part)
+            }
+            list.put_word_le(mut buffer, message.first)
+            list.put_word_le(mut buffer, message.end)
+            list.put_word_le(mut buffer, list.len(message.fields))
+            for field in message.fields {
+                list.put_word_le(mut buffer, field.number)
+                match field.value {
+                    Unsigned(n) => {
+                        list.push(mut buffer, 0)
+                        list.put_word_le(mut buffer, n)
+                    },
+                    Fixed64(n) => {
+                        list.push(mut buffer, 1)
+                        list.put_word_le(mut buffer, n)
+                    },
+                    Span(first, end) => {
+                        list.push(mut buffer, 2)
+                        list.put_word_le(mut buffer, first)
+                        list.put_word_le(mut buffer, end)
+                    },
+                    Fixed32(n) => {
+                        list.push(mut buffer, 5)
+                        list.put_word_le(mut buffer, n)
+                    },
+                }
+                if list.len(buffer) >= 65536 {
+                    send(out, buffer)?
+                    list.clear(mut buffer)
+                }
+            }
+        }
+    }
+    send(out, buffer)
+}
+
+pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
+    let mut data: Bytes = list.new()
+    let mut buf: Bytes = list.with_capacity(65536)
+    let caps = numbers.defaults()
+    loop {
+        list.clear(mut buf)
+        let n = stdin.read(input, mut buf, Never) ?=> |_| Exit(status: 1)
+        if n == 0 {
+            break
+        }
+        if n > caps.zip.input_bytes - list.len(data) {
+            return Error(Exit(status: 2))
+        }
+        list.append(mut data, buf)
+    }
+    let container = numbers.open(Single(take data), caps) ?=> |_| Exit(status: 3)
+    let mut header: Bytes = list.new()
+    let version = string.as_bytes(container.version)
+    list.put_word_le(mut header, list.len(version))
+    list.append(mut header, version)
+    list.put_word_le(mut header, container.usage.visited)
+    list.put_word_le(mut header, container.usage.chunks)
+    list.put_word_le(mut header, container.usage.raw_bytes)
+    list.put_word_le(mut header, container.usage.messages)
+    list.put_word_le(mut header, container.usage.fields)
+    list.put_word_le(mut header, list.len(container.members))
+    send(out, header)?
+    for member in container.members {
+        emit(out, member)?
+    }
+    Ok(())
+}

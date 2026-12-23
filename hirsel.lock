@@ -9,12 +9,27 @@ pkg_v1.Lock(
             ),
             edges: ["std@1"],
         )),
+        ("hirsel.ai/bitpack@1", LockRow(
+            kind: Published(
+                version: "1.1.0",
+                root: "sha256:b6d1d3d7d874d5b52da18e06d1849a47140833cc071ba9ae295b9b292e9f1eb5",
+                source: Via("hirsel.ai/proto@1"),
+            ),
+            edges: ["std@1"],
+        )),
         ("hirsel.ai/docx@1", LockRow(
             kind: Member(
                 version: "1.0.0",
                 dir: "packages/docx",
             ),
             edges: ["std@1"],
+        )),
+        ("hirsel.ai/numbers@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "packages/numbers",
+            ),
+            edges: ["hirsel.ai/archive@1", "hirsel.ai/plist@1", "hirsel.ai/proto@1", "hirsel.ai/snappy@1", "std@1"],
         )),
         ("hirsel.ai/opc@1", LockRow(
             kind: Member(
@@ -27,6 +42,30 @@ pkg_v1.Lock(
             kind: Member(
                 version: "1.0.0",
                 dir: "packages/pdf",
+            ),
+            edges: ["std@1"],
+        )),
+        ("hirsel.ai/plist@1", LockRow(
+            kind: Published(
+                version: "1.0.0",
+                root: "sha256:079a4a821b8ae14d64d7a5c2ca98ed714d29b6046e8cb8bcfe945aa2326406da",
+                source: Git(url: "https://github.com/hirsel-lang/formats", rev: "12675ec782b6d20f4d26be916886586a8ca7a6ac", dir: Some("packages/plist")),
+            ),
+            edges: ["hirsel.ai/xml@1", "std@1"],
+        )),
+        ("hirsel.ai/proto@1", LockRow(
+            kind: Published(
+                version: "1.0.3",
+                root: "sha256:7221b2ba4b4c5815b9be4970b92f7a39eb6a54abd7d5eeab2cd8f32a7d1bb1da",
+                source: Git(url: "https://github.com/hirsel-lang/proto", rev: "15e31af2342d872f903cabbc6cee79eed908d3e5", dir: Some("proto")),
+            ),
+            edges: ["hirsel.ai/bitpack@1", "std@1"],
+        )),
+        ("hirsel.ai/snappy@1", LockRow(
+            kind: Published(
+                version: "1.0.0",
+                root: "sha256:123c8e07dbeed1671bc68676ae5c70cadf0efb9645107f2d6d5a14898fb4c8b8",
+                source: Git(url: "https://github.com/hirsel-lang/formats", rev: "12675ec782b6d20f4d26be916886586a8ca7a6ac", dir: Some("packages/snappy")),
             ),
             edges: ["std@1"],
         )),
@@ -51,6 +90,13 @@ pkg_v1.Lock(
                 source: Git(url: "https://github.com/hirsel-lang/formats", rev: "12675ec782b6d20f4d26be916886586a8ca7a6ac", dir: Some("packages/xml")),
             ),
             edges: [],
+        )),
+        ("local/numbers_records@0", LockRow(
+            kind: Member(
+                version: "0.0.0",
+                dir: "packages/numbers/bench",
+            ),
+            edges: ["hirsel.ai/numbers@1", "std@1"],
         )),
         ("local/opc_metadata@0", LockRow(
             kind: Member(

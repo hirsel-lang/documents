@@ -1,0 +1,201 @@
+pub type Value: key + send = Unsigned(u64) | Fixed32(u32) | Fixed64(u64) | Span(u64, u64)
+
+pub type Field: key + send {
+    number: u32,
+    value: Value
+}
+
+pub type Message: send {
+    kind: u32,
+    version: List[u32],
+    first: u64,
+    end: u64,
+    fields: List[Field],
+}
+
+pub type Record: send {
+    identifier: u64,
+    merge: bool,
+    messages: List[Message]
+}
+
+fn read_field(
+    raw: Bytes,
+    mut at: u64,
+    end: u64,
+    caps: Limits,
+    mut used: Usage,
+) -> Result[Field, Error] {
+    charge(mut used.fields, 1, caps.fields, Fields)?
+    let (number, wire_type) = proto.wire.read_tag(raw, mut at, end) ?=> |e| Wire(e)
+    let value = match wire_type {
+        Varint => Unsigned(proto.wire.read_varint(raw, mut at, end) ?=> |e| Wire(e)),
+        I32 => Fixed32(proto.wire.read_fixed32(raw, mut at, end) ?=> |e| Wire(e)),
+        I64 => Fixed64(proto.wire.read_fixed64(raw, mut at, end) ?=> |e| Wire(e)),
+        Len => {
+            let stop = proto.wire.length_end(raw, mut at, end) ?=> |e| Wire(e)
+            let first = at
+            at = stop
+            Span(first, stop)
+        },
+    }
+    Ok(Field(number: number, value: value))
+}
+
+fn version_part(mut parts: List[u32], value: u64) -> Result[(), Error] {
+    if value > 0xffffffff || list.len(parts) >= 3 {
+        return Error(InvalidHeader)
+    }
+    list.push(mut parts, int.narrow(value))
+    Ok(())
+}
+
+type Info {
+    kind: u32,
+    version: List[u32],
+    size: u64
+}
+
+fn message_info(
+    raw: Bytes,
+    start: u64,
+    end: u64,
+    caps: Limits,
+    mut used: Usage,
+) -> Result[Info, Error] {
+    charge(mut used.messages, 1, caps.messages, Messages)?
+    let mut at = start
+    let mut kind: Option[u32] = None
+    let mut parts: List[u32] = list.new()
+    let mut size: Option[u64] = None
+    while at < end {
+        let field = read_field(raw, mut at, end, caps, mut used)?
+        match field.number {
+            1 => {
+                let Unsigned(n) = field.value else {
+                    return Error(InvalidHeader)
+                }
+                if kind != None || n > 0xffffffff {
+                    return Error(InvalidHeader)
+                }
+                kind = Some(int.narrow(n))
+            },
+            2 => match field.value {
+                Unsigned(n) => version_part(mut parts, n)?,
+                Span(first, stop) => {
+                    let mut pos = first
+                    while pos < stop {
+                        let n = proto.wire.read_varint(raw, mut pos, stop) ?=> |e| Wire(e)
+                        version_part(mut parts, n)?
+                    }
+                },
+                _ => return Error(InvalidHeader),
+            },
+            3 => {
+                let Unsigned(n) = field.value else {
+                    return Error(InvalidHeader)
+                }
+                if size != None || n > 0xffffffff {
+                    return Error(InvalidHeader)
+                }
+                size = Some(n)
+            },
+            _ => (),
+        }
+    }
+    let Some(tag) = kind else {
+        return Error(InvalidHeader)
+    }
+    let Some(length) = size else {
+        return Error(InvalidHeader)
+    }
+    if list.len(parts) != 3 {
+        return Error(InvalidHeader)
+    }
+    Ok(Info(kind: tag, version: take parts, size: length))
+}
+
+fn parse_records(
+    raw: Bytes,
+    caps: Limits,
+    mut used: Usage,
+    mut ids: Map[u64, bool],
+) -> Result[List[Record], Error] {
+    let mut at = 0u64
+    let mut records: List[Record] = list.new()
+    while at < list.len(raw) {
+        let end = proto.wire.length_end(raw, mut at, list.len(raw)) ?=> |e| Wire(e)
+        let mut identifier: Option[u64] = None
+        let mut merge: Option[bool] = None
+        let mut infos: List[Info] = list.new()
+        while at < end {
+            let field = read_field(raw, mut at, end, caps, mut used)?
+            match field.number {
+                1 => {
+                    let Unsigned(n) = field.value else {
+                        return Error(InvalidHeader)
+                    }
+                    if identifier != None {
+                        return Error(InvalidHeader)
+                    }
+                    identifier = Some(n)
+                },
+                2 => {
+                    let Span(first, stop) = field.value else {
+                        return Error(InvalidHeader)
+                    }
+                    let info = message_info(raw, first, stop, caps, mut used)?
+                    list.push(mut infos, take info)
+                },
+                3 => {
+                    let Unsigned(n) = field.value else {
+                        return Error(InvalidHeader)
+                    }
+                    if merge != None || n > 1 {
+                        return Error(InvalidHeader)
+                    }
+                    merge = Some(n == 1)
+                },
+                _ => (),
+            }
+        }
+        let Some(id) = identifier else {
+            return Error(InvalidHeader)
+        }
+        if list.len(infos) == 0 {
+            return Error(InvalidHeader)
+        }
+        if map.contains(ids, id) {
+            return Error(DuplicateIdentifier(id))
+        }
+        map.insert(mut ids, id, true)
+        let mut messages: List[Message] = list.new()
+        for info in infos {
+            if info.size > list.len(raw) - at {
+                return Error(InvalidBodyLength)
+            }
+            let start = at
+            let stop = start + info.size
+            let mut fields: List[Field] = list.new()
+            while at < stop {
+                let field = read_field(raw, mut at, stop, caps, mut used)?
+                list.push(mut fields, field)
+            }
+            list.push(
+                mut messages,
+                Message(
+                    kind: info.kind,
+                    version: clone(info.version),
+                    first: start,
+                    end: stop,
+                    fields: take fields,
+                ),
+            )
+        }
+        list.push(
+            mut records,
+            Record(identifier: id, merge: merge == Some(true), messages: take messages),
+        )
+    }
+    Ok(take records)
+}

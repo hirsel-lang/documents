@@ -1,0 +1,265 @@
+fn entry(take name: Bytes, take body: Bytes) -> archive.zip.Input {
+    archive.zip.Input(name: take name, method: Store, body: take body)
+}
+
+fn pack(entries: List[archive.zip.Input]) -> numbers.Source waits {
+    let mut data: Bytes = list.new()
+    let _ = result
+        .unwrap(archive.zip.write(
+        entries,
+        archive.limits.defaults(),
+        false,
+        scoped fn(chunk: Bytes) -> Result[(), archive.limits.Error] {
+            list.append(mut data, chunk)
+            Ok(())
+        },
+    ))
+    Single(take data)
+}
+
+fn properties() -> archive.zip.Input {
+    entry(
+        b"Metadata/Properties.plist",
+        b"<plist version='1.0'><dict><key>fileFormatVersion</key><string>14.1.1</string></dict></plist>",
+    )
+}
+
+fn document(take data: Bytes) -> numbers.Source waits {
+    pack([properties(), entry(b"Index/Document.iwa", take data)])
+}
+
+fn literal(body: Bytes) -> Bytes {
+    let n = list.len(body)
+    assert(n > 0 && n <= 60)
+    let mut out: Bytes = [0, int.narrow(n + 2), 0, 0, int.narrow(n), int.narrow((n - 1) * 4)]
+    list.append(mut out, body)
+    take out
+}
+
+fn record(id: u8) -> Bytes {
+    [
+        13,
+        8,
+        id,
+        18,
+        9,
+        8,
+        1,
+        18,
+        3,
+        1,
+        0,
+        5,
+        24,
+        21,
+        8,
+        150,
+        1,
+        17,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        26,
+        2,
+        65,
+        66,
+        37,
+        9,
+        10,
+        11,
+        12,
+    ]
+}
+
+fn refusal(take source: numbers.Source, caps: numbers.Limits) -> numbers.Error waits {
+    let Error(take fault) = numbers.open(take source, caps) else {
+        fail("unexpected success")
+    }
+    take fault
+}
+
+@test
+fn every_split_and_wire_type() -> Result[(), ()] waits {
+    let raw = record(7)
+    for cut in 1u64 .. list.len(raw) {
+        let mut frames = literal(list.slice(raw, 0, cut))
+        list.append(mut frames, literal(list.slice(raw, cut, list.len(raw))))
+        let file = result.unwrap(numbers.open(document(take frames), numbers.defaults()))
+        let member = file.members[0]
+        assert(member.raw == raw && member.chunks[1].offset == cut + 6)
+        assert(member.chunks[0].end == cut && member.chunks[1].first == cut)
+        assert(member.records[0].identifier == 7)
+        let msg = member.records[0].messages[0]
+        assert(msg.kind == 1 && msg.version == [1, 0, 5])
+        assert(msg.first == 14 && msg.end == 35 && list.len(msg.fields) == 4)
+        assert(msg.fields[0] == numbers.Field(number: 1, value: Unsigned(150)))
+        assert(msg.fields[1].value == Fixed64(0x0807060504030201))
+        assert(msg.fields[2].value == Span(28, 30))
+        assert(list.slice(member.raw, 28, 30) == b"AB")
+        assert(msg.fields[3].value == Fixed32(0x0c0b0a09))
+    }
+    Ok(())
+}
+
+@test
+fn multiple_messages_and_unknown_fields() -> Result[(), ()] waits {
+    let raw: Bytes = [
+        28,
+        8,
+        4,
+        18,
+        9,
+        8,
+        9,
+        18,
+        3,
+        1,
+        0,
+        5,
+        24,
+        2,
+        72,
+        81,
+        18,
+        9,
+        8,
+        0,
+        18,
+        3,
+        2,
+        0,
+        0,
+        24,
+        3,
+        24,
+        1,
+        8,
+        47,
+        18,
+        1,
+        42,
+    ]
+    let file = result.unwrap(numbers.open(document(literal(raw)), numbers.defaults()))
+    let item = file.members[0].records[0]
+    assert(item.merge && item.identifier == 4 && list.len(item.messages) == 2)
+    assert(item.messages[0].fields[0].value == Unsigned(47))
+    assert(item.messages[1].kind == 0 && item.messages[1].fields[0].value == Span(33, 34))
+    Ok(())
+}
+
+@test
+fn bounded_lengths_and_partial_records() -> Result[(), ()] waits {
+    let frame = literal(record(1))
+    let caps = numbers.defaults()
+    for cut in 0u64 .. list.len(frame) {
+        assert(refusal(document(clone(list.slice(frame, 0, cut))), caps) == InvalidChunk)
+    }
+    let raw = record(1)
+    for cut in 1u64 .. list.len(raw) {
+        let e = refusal(document(literal(list.slice(raw, 0, cut))), caps)
+        if cut < 14 {
+            assert(e == Wire(LengthOverrun(at: 0)))
+        } else {
+            assert(e == InvalidBodyLength)
+        }
+    }
+    let mut short = clone(raw)
+    short[13] = 2
+    assert(refusal(document(literal(short)), caps) == Wire(Truncated(at: 16)))
+    let mut wrong = clone(raw)
+    wrong[4] = 10
+    assert(refusal(document(literal(wrong)), caps) == Wire(LengthOverrun(at: 4)))
+    wrong = clone(raw)
+    wrong[12] = 8
+    assert(refusal(document(literal(wrong)), caps) == InvalidHeader)
+    assert(refusal(document([1, 1, 0, 0, 0]), caps) == InvalidChunk)
+    assert(refusal(document([0, 3, 0, 0, 2, 0, 1]), caps) == Snappy(LengthMismatch))
+    assert(
+        refusal(document([0, 5, 0, 0, 255, 255, 255, 255, 15]), caps)
+            == Limit(RawBytes, caps.raw_bytes, 4294967295),
+    )
+    Ok(())
+}
+
+fn pair(id: u8) -> numbers.Source waits {
+    pack([
+        properties(),
+        entry(b"Index/Document.iwa", literal(record(1))),
+        entry(b"Data/unused.iwa", b"unrelated"),
+        entry(b"Index/Tables/Tile.iwa", literal(record(id))),
+    ])
+}
+
+@test
+fn shared_budgets_and_identifiers() -> Result[(), ()] waits {
+    let mut caps = numbers.defaults()
+    caps.raw_bytes = 70
+    caps.fields = 18
+    caps.messages = 2
+    caps.chunks = 2
+    let file = result.unwrap(numbers.open(pair(2), caps))
+    assert(list.len(file.members) == 2 && file.members[1].records[0].identifier == 2)
+    assert(file.usage.visited == list.len(properties().body) + 82)
+    assert(file.usage.raw_bytes == 70 && file.usage.fields == 18)
+    assert(refusal(pair(1), caps) == DuplicateIdentifier(1))
+    caps.fields = 17
+    assert(refusal(pair(2), caps) == Limit(Fields, 17, 18))
+    caps.messages = 1
+    assert(refusal(pair(2), caps) == Limit(Messages, 1, 2))
+    caps.raw_bytes = 69
+    assert(refusal(pair(2), caps) == Limit(RawBytes, 69, 70))
+    caps.chunks = 1
+    assert(refusal(pair(2), caps) == Limit(Chunks, 1, 2))
+    Ok(())
+}
+
+@test
+fn refuse_before_inflating_index() -> Result[(), ()] waits {
+    let caps = numbers.defaults()
+    assert(refusal(PackageFolder, caps) == UnsupportedPackageFolder)
+    assert(refusal(pack([entry(b"Index.zip", b"x")]), caps) == UnsupportedPackageFolder)
+    for name in [b".iwpv2", b".iwph"] {
+        assert(
+            refusal(pack([entry(b"Index/Document.iwa", b"x"), entry(clone(name), b"x")]), caps)
+                == Protected,
+        )
+    }
+    assert(refusal(pack([properties()]), caps) == MissingDocument)
+    assert(refusal(pack([entry(b"Index/Document.iwa", b"x")]), caps) == MissingVersion)
+    let other = entry(
+        b"Metadata/Properties.plist",
+        b"<plist version='1.0'><dict><key>fileFormatVersion</key><string>99.0</string></dict></plist>",
+    )
+    assert(
+        refusal(pack([take other, entry(b"Index/Document.iwa", b"x")]), caps)
+            == UnknownVersion("99.0"),
+    )
+    Ok(())
+}
+
+@test
+fn selective_integrity_and_preflight() -> Result[(), ()] waits {
+    let source = pair(2)
+    let Single(packed) = source else {
+        fail("fixture")
+    }
+    let mut data = clone(packed)
+    let unused = option.unwrap(list.find_slice(data, b"unrelated"))
+    data[unused] ^= 1
+    let mut caps = numbers.defaults()
+    let file = result.unwrap(numbers.open(Single(clone(data)), caps))
+    assert(file.members[1].records[0].identifier == 2)
+    let tile = option.unwrap(list.find_slice(data, literal(record(2))))
+    data[tile + 8] ^= 1
+    assert(refusal(Single(take data), caps) == Archive(Checksum))
+    caps.metadata.bytes = list.len(properties().body) - 1
+    assert(refusal(document(b"x"), caps) == Metadata(ByteLimit))
+    caps.zip.input_bytes = list.len(packed) - 1
+    assert(refusal(Single(clone(packed)), caps) == Archive(InputLimit))
+    Ok(())
+}
