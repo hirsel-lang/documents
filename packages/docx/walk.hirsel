@@ -778,7 +778,7 @@ fn note(
     }
     list.push(mut w.seen, Seen(place: place(string.from(id)), at: at))
     facts(w, s.caps)?
-    say(mut w, mut r, Mark(place(take id)))
+    say(mut w, mut r, Mark(place(id)))
     Ok(())
 }
 
