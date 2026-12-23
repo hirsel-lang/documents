@@ -1,0 +1,154 @@
+/// OPC part names and extensions compare by ASCII case only. ZIP reads
+/// still need the exact original spelling, including any percent escapes.
+fn folded(s: String) -> String {
+    let mut key = string.from(s)
+    string.make_ascii_lower(mut key)
+    take key
+}
+
+fn names(dir: archive.zip.Directory) -> Result[Map[String, String], Error] {
+    let mut index: Map[String, String] = map.new()
+    for member in archive.zip.members(dir) {
+        if member.kind == Folder {
+            continue
+        }
+        let name = string.from_utf8(clone(member.name)) ?=> |_| Archive(Invalid)
+        let key = folded(name)
+        if map.contains(index, key) {
+            return Error(Duplicate(take name))
+        }
+        map.insert(mut index, take key, take name)
+    }
+    Ok(take index)
+}
+
+fn spelling(index: Map[String, String], take part: String) -> String {
+    if let Some(actual) = map.get(index, folded(part)) {
+        return string.from(actual)
+    }
+    take part
+}
+
+fn directory_end(part: String) -> u64 {
+    let data = string.as_bytes(part)
+    let mut at = list.len(data)
+    while at > 0 && data[at - 1] != b'/' {
+        at -= 1
+    }
+    at
+}
+
+fn rels_name(source: String) -> String {
+    let at = directory_end(source)
+    let mut part = string.from(string.slice(source, 0, at))
+    string.push(mut part, "_rels/")
+    string.push(mut part, string.slice(source, at, string.byte_len(source)))
+    string.push(mut part, ".rels")
+    take part
+}
+
+// Keep escapes literal. ECMA-376 Part 2 excludes escaped unreserved
+// characters and separators. Never turn %25 into a second decoding pass.
+fn segment(s: String) -> bool {
+    let b = string.as_bytes(s)
+    let n = list.len(b)
+    if n == 0 || b[n - 1] == b'.' {
+        return false
+    }
+    let mut i = 0u64
+    while i < n {
+        let c = b[i]
+        if c == b'%' {
+            if n - i < 3 {
+                return false
+            }
+            let Some(hi) = int.ascii_digit(b[i + 1], 16) else {
+                return false
+            }
+            let Some(lo) = int.ascii_digit(b[i + 2], 16) else {
+                return false
+            }
+            let v = hi * 16 + lo
+            if int.is_ascii_alpha(v)
+                || (v >= b'0' && v <= b'9')
+                || v == b'.'
+                || v == b'-'
+                || v == b'_'
+                || v == b'~'
+                || v == b'/'
+                || v == 92 {
+                return false
+            }
+            i += 3
+        } else {
+            if c <= 32 || c == 127 || c == b'?' || c == b'#' || c == 92 || c == b':' {
+                return false
+            }
+            i += 1
+        }
+    }
+    true
+}
+
+fn valid_part(part: String) -> bool {
+    let n = string.byte_len(part)
+    let mut start = 0u64
+    while let Some(end) = string.find(part, start, "/") {
+        if !segment(string.slice(part, start, end)) {
+            return false
+        }
+        start = end + 1
+    }
+    segment(string.slice(part, start, n))
+}
+
+// Resolve RFC 3986 dot segments relative to the source, not its .rels.
+// A parent step is legal until the package root has been reached.
+fn resolve(source: String, path: String, part: String) -> Result[String, Error] {
+    let n = string.byte_len(path)
+    if n == 0 {
+        if source == "" {
+            return Error(Invalid(string.from(part)))
+        }
+        return Ok(string.from(source))
+    }
+    if string.starts_with(path, "//") || string.contains(path, ":") || string.contains(path, "\\") {
+        return Error(UnsafeTarget(string.from(part)))
+    }
+    let absolute = string.starts_with(path, "/")
+    let mut start = if absolute {
+        1u64
+    } else {
+        0u64
+    }
+    let base = if absolute {
+        0u64
+    } else {
+        directory_end(source)
+    }
+    let mut out = string.from(string.slice(source, 0, base))
+    while let Some(end) = string.find(path, start, "/") {
+        let item = string.slice(path, start, end)
+        if item == ".." {
+            let size = string.byte_len(out)
+            if size == 0 {
+                return Error(UnsafeTarget(string.from(part)))
+            }
+            let dir = directory_end(string.slice(out, 0, size - 1))
+            string.truncate(mut out, dir)
+        } else if item != "." {
+            if !segment(item) {
+                return Error(Invalid(string.from(part)))
+            }
+            string.push(mut out, item)
+            string.push_char(mut out, '/')
+        }
+        start = end + 1
+    }
+    let last = string.slice(path, start, n)
+    if !segment(last) {
+        return Error(Invalid(string.from(part)))
+    }
+    string.push(mut out, last)
+    Ok(take out)
+}

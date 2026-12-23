@@ -1,0 +1,45 @@
+pkg_v1.Package(
+    name: "hirsel.ai/opc",
+    version: "1.0.0",
+    min_hirsel: "0.5.0",
+    description: Some("Bounded Open Packaging Conventions content types and relationships."),
+    topics: Some(["documents", "opc"]),
+    charge: ChargeV1,
+    sources: [("opc.hirsel", "opc"), ("paths.hirsel", "opc")],
+    dependencies: [
+        (
+            "archive",
+            Published(
+                package: "hirsel.ai/archive",
+                major: 1,
+                root: "sha256:c1546f0c0c5ae86f637ea7f80efcf4871d93712fed0a1e8156130adf5201f89e",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/archive",
+                    rev: "ffdc06d6e2950bfc2b22bf0542524b32abc4b778",
+                ),
+                authority: [],
+            ),
+        ),
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+        (
+            "xml",
+            Published(
+                package: "hirsel.ai/xml",
+                major: 1,
+                root: "sha256:fa46d27fe6033628629fd1c3bba780ce4670d50f07ca8c4aa3b95b4058622857",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/formats",
+                    rev: "12675ec782b6d20f4d26be916886586a8ca7a6ac",
+                    dir: Some("packages/xml"),
+                ),
+                authority: [],
+            ),
+        ),
+    ],
+    tests: Some(Tests(
+        sources: [("laws.hirsel", "tests")],
+        root_limit: Some(33554432),
+        grants: [],
+        runs: [],
+    )),
+)

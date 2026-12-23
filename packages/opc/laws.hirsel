@@ -1,0 +1,230 @@
+fn entry(take name: Bytes, take body: Bytes) -> archive.zip.Input {
+    archive.zip.Input(name: take name, method: Store, body: take body)
+}
+
+fn pack(inputs: List[archive.zip.Input]) -> Bytes waits {
+    let mut data: Bytes = list.new()
+    let _ = result
+        .unwrap(archive.zip.write(
+        inputs,
+        archive.limits.defaults(),
+        false,
+        scoped fn(chunk: Bytes) -> Result[(), archive.limits.Error] {
+            list.append(mut data, chunk)
+            Ok(())
+        },
+    ))
+    take data
+}
+
+fn directory(inputs: List[archive.zip.Input]) -> archive.zip.Directory waits {
+    result.unwrap(archive.zip.directory(pack(inputs), archive.limits.defaults(), 0))
+}
+
+@test
+fn types_by_part_then_extension() -> Result[(), ()] waits {
+    let body =
+        b"<c:Types xmlns:c='http://schemas.openxmlformats.org/package/2006/content-types'><c:Default Extension='XmL' ContentType='application/xml'/><c:Override PartName='/DATA/A%20B.xml' ContentType='text/plain'/></c:Types>"
+    let mut dir = directory([entry(b"[Content_Types].xml", clone(body))])
+    let types = result.unwrap(opc.content_types(mut dir, xml.defaults()))
+    assert(opc.visited(types) == list.len(body))
+    assert(opc.content_type(types, "data/a%20b.XML") == Some("text/plain"))
+    assert(opc.content_type(types, "data/other.XML") == Some("application/xml"))
+    assert(opc.content_type(types, "data.xml/other") == None)
+    assert(opc.content_type(types, "data/a%2fb.xml") == None)
+    Ok(())
+}
+
+@test
+fn root_and_source_relationships() -> Result[(), ()] waits {
+    let root =
+        b"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='r' Type='http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument' Target='/DATA/index.xml'/></Relationships>"
+    let rels =
+        b"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='r1' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet' Target='.././Grid/Row%201.xml#top'/><Relationship Id='r2' Type='urn:link' Target='https://example.org/a?x=1&amp;y=2' TargetMode='External'/><Relationship Id='r3' Type='urn:local' Target='#here' TargetMode='Internal'/></Relationships>"
+    let mut dir = directory([
+        entry(b"grid/row%201.XML", b"cells"),
+        entry(b"Data/_RELS/index.xml.rels", clone(rels)),
+        entry(b"Data/Index.xml", b"index"),
+        entry(b"_rels/.rels", clone(root)),
+    ])
+    let head = result.unwrap(opc.relationships(mut dir, None, xml.defaults()))
+    assert(head.visited == list.len(root) && list.len(head.links) == 1)
+    assert(
+        head.links[0].kind
+            == "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument",
+    )
+    let Internal(book, None) = head.links[0].target else {
+        fail("internal root")
+    }
+    assert(book == "Data/Index.xml")
+    let parts = result.unwrap(opc.relationships(mut dir, Some(string.from(book)), xml.defaults()))
+    assert(parts.visited == list.len(rels) && list.len(parts.links) == 3)
+    assert(
+        parts.links[0].id == "r1"
+            && parts.links[0].kind
+                == "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet",
+    )
+    let Internal(sheet, Some(anchor)) = parts.links[0].target else {
+        fail("relative part")
+    }
+    assert(sheet == "grid/row%201.XML" && anchor == "top")
+    assert(result.unwrap(archive.zip.part(mut dir, string.as_bytes(sheet))) == b"cells")
+    let External(url) = parts.links[1].target else {
+        fail("external")
+    }
+    assert(url == "https://example.org/a?x=1&y=2")
+    let Internal(same, Some(fragment)) = parts.links[2].target else {
+        fail("same part")
+    }
+    assert(same == book && fragment == "here")
+    let missing = result
+        .unwrap(opc.relationships(mut dir, Some(string.from(sheet)), xml.defaults()))
+    assert(list.len(missing.links) == 0 && missing.visited == 0)
+    Ok(())
+}
+
+fn relation(take data: Bytes) -> Result[opc.Relationships, opc.Error] waits {
+    let mut dir = directory([entry(b"a/_rels/d.xml.rels", take data)])
+    opc.relationships(mut dir, Some("a/d.xml"), xml.defaults())
+}
+
+fn link(path: String) -> Bytes {
+    string.into_bytes(
+        "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='x' Type='urn:test' Target='\(path)'/></Relationships>",
+    )
+}
+
+@test
+fn internal_target_boundaries() -> Result[(), ()] waits {
+    let good = result.unwrap(relation(link("../top.xml")))
+    let Internal(top, None) = good.links[0].target else {
+        fail("root part")
+    }
+    assert(top == "top.xml")
+    let escapes: List[String] = ["../../gone", "/../gone", "//host/path", "file:///part", "a\\b"]
+    for path in escapes {
+        let Error(UnsafeTarget(name)) = relation(link(path)) else {
+            fail("outside package")
+        }
+        assert(name == "a/_rels/d.xml.rels")
+    }
+    let malformed: List[
+        String,
+    ] = ["a//b", "a/", "a%2fb", "a%5Cb", "%2E%2e/b", "b%4", "b%xx", "p?query"]
+    for path in malformed {
+        let Error(Invalid(name)) = relation(link(path)) else {
+            fail("invalid part")
+        }
+        assert(name == "a/_rels/d.xml.rels")
+    }
+    Ok(())
+}
+
+@test
+fn ambiguous_metadata() -> Result[(), ()] waits {
+    let body =
+        b"<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'><Override PartName='/One' ContentType='text/plain'/><Override PartName='/ONE' ContentType='text/html'/></Types>"
+    let mut dir = directory([entry(b"[Content_Types].xml", take body)])
+    let Error(Duplicate(part)) = opc.content_types(mut dir, xml.defaults()) else {
+        fail("duplicate override")
+    }
+    assert(part == "[Content_Types].xml")
+    let ids =
+        b"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='x' Type='urn:a' Target='one'/><Relationship Id='x' Type='urn:b' Target='two'/></Relationships>"
+    let Error(Duplicate(name)) = relation(take ids) else {
+        fail("duplicate ID")
+    }
+    assert(name == "a/_rels/d.xml.rels")
+    let mut ambiguous = directory([entry(b"A.XML", b""), entry(b"a.xml", b"")])
+    let Error(Duplicate(_)) = opc.relationships(mut ambiguous, None, xml.defaults()) else {
+        fail("case collision")
+    }
+    Ok(())
+}
+
+@test
+fn broken_metadata() -> Result[(), ()] waits {
+    let mut dir = directory([entry(b"part", b"")])
+    let Error(Archive(Missing)) = opc.content_types(mut dir, xml.defaults()) else {
+        fail("missing types")
+    }
+    let Error(Invalid(name)) = relation(b"<Relationships xmlns='urn:unknown'/>") else {
+        fail("namespace")
+    }
+    assert(name == "a/_rels/d.xml.rels")
+    let Error(Xml(part, DtdForbidden)) = relation(b"<!DOCTYPE r><r/>") else {
+        fail("DTD")
+    }
+    assert(part == name)
+    let mut cut = link("ok.xml")
+    list.truncate(mut cut, list.len(cut) - 1)
+    let Error(Xml(broken, _)) = relation(take cut) else {
+        fail("truncated after link")
+    }
+    assert(broken == name)
+    Ok(())
+}
+
+@test
+fn before_expansion_and_after_crc() -> Result[(), ()] waits {
+    let body = link("sheet.xml")
+    let n = list.len(body)
+    let mut data = pack([entry(b"_rels/.rels", take body)])
+    // Store body starts immediately after the local header and its name.
+    data[30 + list.len(b"_rels/.rels")] ^= 1
+    let mut dir = result.unwrap(archive.zip.directory(take data, archive.limits.defaults(), 0))
+    let mut caps = xml.defaults()
+    caps.max_bytes = n - 1
+    let Error(MetadataLimit(allowed, asked)) = opc.relationships(mut dir, None, caps) else {
+        fail("metadata size")
+    }
+    assert(allowed == n - 1 && asked == n)
+    caps.max_bytes = n
+    let Error(Archive(Checksum)) = opc.relationships(mut dir, None, caps) else {
+        fail("CRC before XML")
+    }
+    Ok(())
+}
+
+@test
+fn resolved_name_budget() -> Result[(), ()] waits {
+    let mut prefix = string.new()
+    string.push_repeat(mut prefix, "a", 160)
+    let name = string.into_bytes("\(prefix)/_rels/p.rels")
+    let body =
+        b"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='x' Type='urn:a' Target='one'/><Relationship Id='y' Type='urn:b' Target='two'/></Relationships>"
+    let mut dir = directory([entry(take name, take body)])
+    let mut caps = xml.defaults()
+    caps.max_bytes = 327
+    let Error(
+        MetadataLimit(allowed, asked),
+    ) = opc.relationships(mut dir, Some("\(prefix)/p"), caps) else {
+        fail("repeated base directory")
+    }
+    assert(allowed == 327 && asked == 328)
+    caps.max_bytes = 328
+    let ok = result.unwrap(opc.relationships(mut dir, Some("\(prefix)/p"), caps))
+    let Internal(last, None) = ok.links[1].target else {
+        fail("second part")
+    }
+    assert(last == "\(prefix)/two")
+    Ok(())
+}
+
+@test
+fn stored_chunk_boundary() -> Result[(), ()] waits {
+    let mut text = string.from(
+        "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>",
+    )
+    let end = "<Relationship Id='x' Type='urn:a' Target='"
+    string.push_repeat(mut text, " ", 32767 - string.byte_len(text) - string.byte_len(end))
+    string.push(mut text, end)
+    string.push(mut text, "β.xml'/></Relationships>")
+    let n = string.byte_len(text)
+    let links = result.unwrap(relation(string.into_bytes(take text)))
+    let Internal(path, None) = links.links[0].target else {
+        fail("UTF-8 across chunks")
+    }
+    assert(path == "a/β.xml" && links.visited == n)
+    Ok(())
+}

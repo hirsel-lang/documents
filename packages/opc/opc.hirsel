@@ -1,0 +1,273 @@
+//! ECMA-376 Part 2. Only metadata members are inflated, under the
+//! directory's shared ZIP budget and the caller's per-part XML limits.
+pub type Error =
+    Archive(archive.limits.Error)
+    | Xml(String, xml.Error)
+    | Invalid(String)
+    | Duplicate(String)
+    | UnsafeTarget(String)
+    | MetadataLimit(u64, u64)
+
+pub opaque type ContentTypes {
+    defaults: Map[String, String],
+    overrides: Map[String, String],
+    size: u64,
+}
+
+pub type Target: codec + send = Internal(String, Option[String]) | External(String)
+
+pub type Relationship: codec + send {
+    id: String,
+    kind: String,
+    target: Target
+}
+
+pub type Relationships: codec + send {
+    links: List[Relationship],
+    visited: u64
+}
+
+const TYPES: String = "http://schemas.openxmlformats.org/package/2006/content-types"
+
+const RELS: String = "http://schemas.openxmlformats.org/package/2006/relationships"
+
+fn metadata(
+    mut dir: archive.zip.Directory,
+    part: String,
+    caps: xml.Limits,
+) -> Result[(xml.Parser, u64), Error] waits {
+    let path = string.as_bytes(part)
+    let Some(member) = archive.zip.lookup(dir, path) else {
+        return Error(Archive(Missing))
+    }
+    if member.size > caps.max_bytes {
+        return Error(MetadataLimit(caps.max_bytes, member.size))
+    }
+    let body = archive.zip.part(mut dir, path) ?=> |e| Archive(e)
+    let reader = xml.reader(take body, caps) ?=> |e| Xml(string.from(part), e)
+    Ok((take reader, member.size))
+}
+
+fn attribute(node: xml.Element, key: String) -> Option[String] {
+    for attr in node.attributes {
+        if attr.name.namespace_uri == "" && attr.name.local == key {
+            return Some(string.from(attr.value))
+        }
+    }
+    None
+}
+
+fn required(node: xml.Element, key: String, part: String) -> Result[String, Error] {
+    if let Some(take value) = attribute(node, key) {
+        if string.trim_ascii(value) != "" {
+            return Ok(take value)
+        }
+    }
+    Error(Invalid(string.from(part)))
+}
+
+// Both metadata formats have one root with empty child elements.
+fn children(
+    mut reader: xml.Parser,
+    part: String,
+    ns: String,
+    root: String,
+    accept: scoped fn(xml.Element) -> Result[(), Error],
+) -> Result[(), Error] {
+    let mut depth = 0u64
+    while let Some(take event) = xml.next(mut reader) ?=> |e| Xml(string.from(part), e) {
+        match event {
+            Start(node) => {
+                if node.name.namespace_uri != ns || depth > 1 {
+                    return Error(Invalid(string.from(part)))
+                }
+                if depth == 0 {
+                    if node.name.local != root {
+                        return Error(Invalid(string.from(part)))
+                    }
+                } else {
+                    accept(node)?
+                }
+                depth += 1
+            },
+            End(_) => {
+                depth -= 1
+            },
+            Text(value) => {
+                if string.trim_ascii(value) != "" {
+                    return Error(Invalid(string.from(part)))
+                }
+            },
+            _ => {},
+        }
+    }
+    Ok(())
+}
+
+fn add_type(
+    mut entries: Map[String, String],
+    name: String,
+    take mime: String,
+    part: String,
+) -> Result[(), Error] {
+    let key = folded(name)
+    if map.contains(entries, key) {
+        return Error(Duplicate(string.from(part)))
+    }
+    map.insert(mut entries, take key, take mime)
+    Ok(())
+}
+
+/// Read the required content-type stream. Overrides are absolute part
+/// names. Percent escapes stay literal and cannot disguise separators.
+pub fn content_types(
+    mut dir: archive.zip.Directory,
+    caps: xml.Limits,
+) -> Result[ContentTypes, Error] waits {
+    let part = spelling(names(dir)?, "[Content_Types].xml")
+    let (take mut reader, size) = metadata(mut dir, part, caps)?
+    let mut types = ContentTypes(defaults: map.new(), overrides: map.new(), size: size)
+    children(
+        mut reader,
+        part,
+        TYPES,
+        "Types",
+        scoped fn(node: xml.Element) -> Result[(), Error] {
+            let mime = required(node, "ContentType", part)?
+            if node.name.local == "Default" {
+                let ext = required(node, "Extension", part)?
+                if !segment(ext) || string.contains(ext, ".") || string.contains(ext, "/") {
+                    return Error(Invalid(string.from(part)))
+                }
+                return add_type(mut types.defaults, ext, take mime, part)
+            }
+            if node.name.local == "Override" {
+                let path = required(node, "PartName", part)?
+                if !string.starts_with(path, "/") {
+                    return Error(Invalid(string.from(part)))
+                }
+                let name = string.slice(path, 1, string.byte_len(path))
+                if !valid_part(name) {
+                    return Error(Invalid(string.from(part)))
+                }
+                return add_type(mut types.overrides, name, take mime, part)
+            }
+            Error(Invalid(string.from(part)))
+        },
+    )?
+    Ok(take types)
+}
+
+/// Expanded metadata bytes read, independent of the number of lookups.
+pub fn visited(types: ContentTypes) -> u64 {
+    types.size
+}
+
+/// Match a ZIP-relative part by ASCII case-insensitive name, then extension.
+pub fn content_type(types: ContentTypes, part: String) -> Option[String] {
+    if !valid_part(part) {
+        return None
+    }
+    let name = folded(part)
+    if let Some(mime) = map.get(types.overrides, name) {
+        return Some(string.from(mime))
+    }
+    let data = string.as_bytes(name)
+    let mut at = list.len(data)
+    while at > 0 && data[at - 1] != b'/' {
+        if data[at - 1] == b'.' {
+            if let Some(mime) = map.get(types.defaults, string.slice(name, at, list.len(data))) {
+                return Some(string.from(mime))
+            }
+            break
+        }
+        at -= 1
+    }
+    None
+}
+
+fn link_target(
+    node: xml.Element,
+    source: String,
+    part: String,
+    index: Map[String, String],
+) -> Result[Target, Error] {
+    let raw = required(node, "Target", part)?
+    if let Some(mode) = attribute(node, "TargetMode") {
+        if mode == "External" {
+            return Ok(External(take raw))
+        }
+        if mode != "Internal" {
+            return Error(Invalid(string.from(part)))
+        }
+    }
+    if let Some((path, fragment)) = string.split_once(raw, "#") {
+        let name = spelling(index, resolve(source, path, part)?)
+        return Ok(Internal(take name, Some(string.from(fragment))))
+    }
+    Ok(Internal(spelling(index, resolve(source, raw, part)?), None))
+}
+
+/// None selects package relationships. Some takes a ZIP-relative source.
+/// Resolve absolute and relative internal paths to ZIP spelling. Parent
+/// steps may reach the root but never go above it. Percent escapes stay
+/// literal. Compare part names ignoring ASCII case. External
+/// targets are returned without fetching. Missing .rels means no links.
+/// kind stays verbatim. Check both officeDocument relationship prefixes:
+/// http://schemas.openxmlformats.org/officeDocument/2006/relationships/
+/// and http://purl.oclc.org/ooxml/officeDocument/relationships/ (Strict).
+pub fn relationships(
+    mut dir: archive.zip.Directory,
+    source: Option[String],
+    caps: xml.Limits,
+) -> Result[Relationships, Error] waits {
+    let index = names(dir)?
+    let base = match source {
+        None => "",
+        Some(name) => {
+            if !valid_part(name) {
+                return Error(Invalid(string.from(name)))
+            }
+            spelling(index, string.from(name))
+        },
+    }
+    let part = spelling(index, rels_name(base))
+    let mut links: List[Relationship] = list.new()
+    if let None = archive.zip.lookup(dir, string.as_bytes(part)) {
+        return Ok(Relationships(links: take links, visited: 0))
+    }
+    let (take mut reader, size) = metadata(mut dir, part, caps)?
+    let mut resolved = 0u64
+    let mut ids: Map[String, bool] = map.new()
+    children(
+        mut reader,
+        part,
+        RELS,
+        "Relationships",
+        scoped fn(node: xml.Element) -> Result[(), Error] {
+            if node.name.local != "Relationship" {
+                return Error(Invalid(string.from(part)))
+            }
+            let id = required(node, "Id", part)?
+            if map.contains(ids, id) {
+                return Error(Duplicate(string.from(part)))
+            }
+            map.insert(mut ids, string.from(id), true)
+            let kind = required(node, "Type", part)?
+            let target = link_target(node, base, part, index)?
+            // A long source directory can expand many tiny relative targets.
+            if let Internal(name, _) = target {
+                let Some(total) = int.checked_add(resolved, string.byte_len(name)) else {
+                    return Error(MetadataLimit(caps.max_bytes, 18446744073709551615))
+                }
+                if total > caps.max_bytes {
+                    return Error(MetadataLimit(caps.max_bytes, total))
+                }
+                resolved = total
+            }
+            list.push(mut links, Relationship(id: take id, kind: take kind, target: take target))
+            Ok(())
+        },
+    )?
+    Ok(Relationships(links: take links, visited: size))
+}

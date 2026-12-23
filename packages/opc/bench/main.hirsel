@@ -1,0 +1,51 @@
+// Emit the complete result of metadata discovery at the package root
+// and one level below it. Input is a bounded benchmark fixture on stdin.
+fn emit(
+    out: Stdout,
+    label: String,
+    types: opc.ContentTypes,
+    graph: opc.Relationships,
+) -> Result[(), Exit] waits {
+    stdout.write(out, "\(label)\t\(graph.visited)\n") ?=> |_| Exit(status: 2u8)
+    for link in graph.links {
+        let detail = match link.target {
+            External(uri) => "external\t\(uri)",
+            Internal(path, fragment) => {
+                let mime = option.unwrap(opc.content_type(types, path))
+                let anchor = match fragment {
+                    Some(text) => "#\(text)",
+                    None => "",
+                }
+                "\(mime)\t\(path)\(anchor)"
+            },
+        }
+        stdout.write(out, "\(link.id)\t\(link.kind)\t\(detail)\n") ?=> |_| Exit(status: 2u8)
+    }
+    Ok(())
+}
+
+pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
+    let mut buffer: Bytes = list.with_capacity(65536)
+    while result.unwrap(stdin.read(input, mut buffer, Never)) != 0 {
+        if list.len(buffer) > 8388608 {
+            return Error(Exit(status: 1u8))
+        }
+        if list.len(buffer) == list.capacity(buffer) {
+            list.reserve(mut buffer, 65536)
+        }
+    }
+    let mut dir = result.unwrap(archive.zip.directory(take buffer, archive.limits.defaults(), 0))
+    let types = result.unwrap(opc.content_types(mut dir, xml.defaults()))
+    let n = opc.visited(types)
+    stdout.write(out, "[Content_Types].xml\t\(n)\n") ?=> |_| Exit(status: 2u8)
+    let root = result.unwrap(opc.relationships(mut dir, None, xml.defaults()))
+    emit(out, "/", types, root)?
+    for link in root.links {
+        if let Internal(path, _) = link.target {
+            let graph = result
+                .unwrap(opc.relationships(mut dir, Some(string.from(path)), xml.defaults()))
+            emit(out, path, types, graph)?
+        }
+    }
+    Ok(())
+}

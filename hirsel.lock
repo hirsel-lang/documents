@@ -1,6 +1,21 @@
 // hirsel.lock: written by hirsel; do not edit.
 pkg_v1.Lock(
     packages: [
+        ("hirsel.ai/archive@1", LockRow(
+            kind: Published(
+                version: "1.1.0",
+                root: "sha256:c1546f0c0c5ae86f637ea7f80efcf4871d93712fed0a1e8156130adf5201f89e",
+                source: Git(url: "https://github.com/hirsel-lang/archive", rev: "ffdc06d6e2950bfc2b22bf0542524b32abc4b778"),
+            ),
+            edges: ["std@1"],
+        )),
+        ("hirsel.ai/opc@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "packages/opc",
+            ),
+            edges: ["hirsel.ai/archive@1", "hirsel.ai/xml@1", "std@1"],
+        )),
         ("hirsel.ai/workbook@1", LockRow(
             kind: Member(
                 version: "1.0.0",
@@ -14,6 +29,21 @@ pkg_v1.Lock(
                 dir: "packages/xls",
             ),
             edges: ["std@1"],
+        )),
+        ("hirsel.ai/xml@1", LockRow(
+            kind: Published(
+                version: "1.0.2",
+                root: "sha256:fa46d27fe6033628629fd1c3bba780ce4670d50f07ca8c4aa3b95b4058622857",
+                source: Git(url: "https://github.com/hirsel-lang/formats", rev: "12675ec782b6d20f4d26be916886586a8ca7a6ac", dir: Some("packages/xml")),
+            ),
+            edges: [],
+        )),
+        ("local/opc_metadata@0", LockRow(
+            kind: Member(
+                version: "0.0.0",
+                dir: "packages/opc/bench",
+            ),
+            edges: ["hirsel.ai/archive@1", "hirsel.ai/opc@1", "hirsel.ai/xml@1", "std@1"],
         )),
         ("local/workbook_coordinates@0", LockRow(
             kind: Member(
