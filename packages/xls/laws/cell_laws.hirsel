@@ -593,6 +593,33 @@ fn formula_tokens_join_across_records_or_are_refused() -> Result[(), xls.Error] 
 
 /// Sizes, counts and positions that the file states about itself. Those with a second source are
 /// not needed, and the others are refused before anything is reserved for them.
+/// B2:D4 from records that go back a row, back a column and to a cell already stored.
+@test
+fn cells_take_their_places_in_whatever_order_a_file_stores_them() -> Result[(), xls.Error] {
+    let mut cells: Bytes = list.new()
+    for (
+        row,
+        column,
+        value,
+    ) in ([(2, 2, 1), (1, 3, 2), (3, 1, 3), (2, 2, 4), (1, 1, 5)] : List[(u16, u16, u32)]) {
+        let mut rest: Bytes = list.new()
+        list.put_word_le(mut rest, value << 2 | 2)
+        cell(mut cells, 0x027e, row, column, 0, rest)
+    }
+    let s = select(one_sheet(list.new(), cells), "B2:D4")?
+    let mut seen = string.new()
+    for c in s.cells {
+        let value = match c.content {
+            Literal(Numeric(n)) => "\(option.unwrap(xls.number(n)))",
+            Absent => "-",
+            _ => "?",
+        }
+        string.push(mut seen, "\(c.address.row),\(c.address.column)=\(value) ")
+    }
+    assert(seen == "2,2=5 2,3=- 2,4=2 3,2=- 3,3=4 3,4=- 4,2=3 4,3=- 4,4=- ")
+    Ok(())
+}
+
 @test
 fn statements_that_lie_change_no_cell() -> Result[(), xls.Error] {
     let mut cells: Bytes = list.new()

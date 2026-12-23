@@ -47,19 +47,26 @@ pub fn push_narrow(mut j: Joiner, input: Bytes, at: u64, units: u64) {
         return
     }
     settle(mut j)
-    let run = list.slice(input, at, at + units)
+    if let Some(plain) = ascii(input, at, units) {
+        string.push(mut j.text, plain)
+        return
+    }
+    for b in list.slice(input, at, at + units) {
+        string.push_char(mut j.text, option.unwrap_or(char.from_u32(int.widen(b)), '\u{fffd}'))
+    }
+}
+
+/// The bytes from `at` as text, or None if one of them isn't ASCII.
+pkg fn ascii(input: Bytes, at: u64, count: u64) -> Option[View[String]] in input {
+    let run = list.slice(input, at, at + count)
     let mut all = 0u8
     for b in run {
         all |= b
     }
     if all < 0x80 {
-        if let Some(plain) = string.view_utf8(run) {
-            string.push(mut j.text, plain)
-            return
-        }
-    }
-    for b in run {
-        string.push_char(mut j.text, option.unwrap_or(char.from_u32(int.widen(b)), '\u{fffd}'))
+        string.view_utf8(run)
+    } else {
+        None
     }
 }
 

@@ -121,20 +121,6 @@ pub fn read(
         text_allowed: budget.text_bytes,
         visited: scanned,
     )
-    for row in area.first.row .. area.last.row + 1 {
-        for column in area.first.column .. area.last.column + 1 {
-            list.push(
-                mut out.cells,
-                workbook.Cell(
-                    address: workbook.Address(row, column),
-                    original_a1: None,
-                    content: Absent,
-                    style: workbook.Style(index: None, format_id: None, format_code: None),
-                    display: Unformatted,
-                ),
-            )
-        }
-    }
     for block in l.blocks {
         if int.widen(block.top) + 1 > area.last.row
             || int.widen(block.bottom) + 1 < area.first.row {
@@ -150,10 +136,11 @@ pub fn read(
             if kind == FormulaText {
                 attach(book, mut out, record)?
             } else if layout.is_cell(kind) {
-                place(book, l, mut out, record)?
+                place(book, l, mut out, record, kind)?
             }
         }
     }
+    leave_out(mut out, count)
     let merges = cover(l, mut out)?
     for slot in 0 .. count {
         let shown = displayed(mut book.compiled, out.cells[slot], book.dates)
@@ -268,6 +255,7 @@ fn fault(f: layout.Fault, sheet: u64) -> Error {
     }
 }
 
+/// `cells` holds the region's first cells, up to the last one stored so far, row by row.
 /// `waiting` is the slot of a formula whose text follows in a String record.
 type Reader {
     region: workbook.Region,
@@ -291,9 +279,9 @@ fn place(
     l: layout.Layout,
     mut out: Reader,
     record: biff.Record,
+    kind: layout.Kind,
 ) -> Result[(), Error] {
     let stream = view book.stream
-    let kind = layout.kind_of(record)
     out.waiting = None
     let mut b = biff.body(record)
     let s = layout.span(stream, record, mut b) ?=> |f| fault(f, 0)
@@ -326,10 +314,46 @@ fn place(
         let style: u16 = biff.take_word(stream, mut b) ?=> Records
         let content = content_of(book, l, mut out, kind, mut b, slot)?
         let style = style_of(book, mut out, style)?
-        out.cells[slot].style = take style
-        out.cells[slot].content = take content
+        leave_out(mut out, slot)
+        if slot == list.len(out.cells) {
+            list.push(
+                mut out.cells,
+                workbook.Cell(
+                    address: workbook.Address(row, column),
+                    original_a1: None,
+                    content: take content,
+                    style: take style,
+                    display: Unformatted,
+                ),
+            )
+        } else {
+            out.cells[slot].style = take style
+            out.cells[slot].content = take content
+        }
     }
     Ok(())
+}
+
+/// Adds absent cells until there are `count`.
+fn leave_out(mut out: Reader, count: u64) {
+    let first = out.region.first
+    let width = out.region.last.column - first.column + 1
+    while list.len(out.cells) < count {
+        let slot = list.len(out.cells)
+        list.push(
+            mut out.cells,
+            workbook.Cell(
+                address: workbook.Address(
+                    row: first.row + slot / width,
+                    column: first.column + slot % width,
+                ),
+                original_a1: None,
+                content: Absent,
+                style: workbook.Style(index: None, format_id: None, format_code: None),
+                display: Unformatted,
+            ),
+        )
+    }
 }
 
 fn content_of(
@@ -462,9 +486,9 @@ fn style_of(book: Workbook, mut out: Reader, index: u16) -> Result[workbook.Styl
     if at >= list.len(book.styles) {
         return Ok(workbook.Style(index: Some(at), format_id: None, format_code: None))
     }
-    let id = book.styles[at]
+    let known = book.styles[at]
     let mut code: Option[String] = None
-    if let Some(from) = map.get(book.formats, id) {
+    if let Some(from) = known.code_at {
         let record = biff.record_at(book.stream, from) ?=> Records
         let mut b = biff.body(record)
         biff.skip(book.stream, mut b, 2) ?=> Records
@@ -473,7 +497,11 @@ fn style_of(book: Workbook, mut out: Reader, index: u16) -> Result[workbook.Styl
         charge(mut out, string.byte_len(text))?
         code = Some(take text)
     }
-    Ok(workbook.Style(index: Some(at), format_id: Some(int.widen(id)), format_code: take code))
+    Ok(workbook.Style(
+        index: Some(at),
+        format_id: Some(int.widen(known.format_id)),
+        format_code: take code,
+    ))
 }
 
 /// MS-XLS 2.5.10. A code outside the table is given as its number.

@@ -102,8 +102,9 @@ pub type Span {
 /// Reads the position of a cell record and leaves `b` at the first cell's style.
 /// The number of cells follows from the record's size, and the stated last column must agree.
 pub fn span(stream: Bytes, record: biff.Record, mut b: biff.Body) -> Result[Span, Fault] {
-    let row: u16 = biff.take_word(stream, mut b) ?=> Damaged
-    let first: u16 = biff.take_word(stream, mut b) ?=> Damaged
+    let both: u32 = biff.take_word(stream, mut b) ?=> Damaged
+    let row: u16 = int.narrow(both & 0xffff)
+    let first: u16 = int.narrow(both >> 16)
     let width = match kind_of(record) {
         MulRk => 6u64,
         MulBlank => 2,

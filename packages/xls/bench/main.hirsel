@@ -10,7 +10,10 @@ const ROWS: u64 = 256
 
 fn show(mut out: String, v: workbook.Value) {
     match v {
-        Text(t) => string.push(mut out, "t\t\(std.json.quote(t))"),
+        Text(t) => {
+            string.push(mut out, "t\t")
+            std.json.push_quoted(mut out, t)
+        },
         Numeric(n) => {
             let value = option.unwrap(xls.number(n))
             string.push(mut out, "n\t\(float.to_bits64(value):016x)")

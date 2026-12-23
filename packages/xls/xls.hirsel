@@ -50,13 +50,18 @@ pub type SheetRef {
     at: u64
 }
 
+/// A cell style's number format and, if the file states that format, the offset of its record.
+type StyleRef {
+    format_id: u16,
+    code_at: Option[u64]
+}
+
 /// An opened workbook. The first use of a sheet scans its records once and keeps a small index.
 pub opaque type Workbook {
     stream: Bytes,
     sheets: List[SheetRef],
     dates: workbook.DateSystem,
-    formats: Map[u16, u64],
-    styles: List[u16],
+    styles: List[StyleRef],
     compiled: Compiled,
     strings_at: u64,
     strings: List[strings.Place],
@@ -126,7 +131,7 @@ fn read_globals(take stream: Bytes, container: u64, allowed: u64) -> Result[Work
     let mut layouts: List[Option[layout.Layout]] = list.new()
     let mut dates: workbook.DateSystem = Excel1900
     let mut formats: Map[u16, u64] = map.new()
-    let mut styles: List[u16] = list.new()
+    let mut ids: List[u16] = list.new()
     let mut strings_at = 0u64
     let mut places: List[strings.Place] = list.new()
     let mut cursor = biff.substream(stream, 0) ?=> refused
@@ -156,7 +161,7 @@ fn read_globals(take stream: Bytes, container: u64, allowed: u64) -> Result[Work
             },
             Xf => {
                 biff.skip(stream, mut b, 2) ?=> Records
-                list.push(mut styles, biff.take_word(stream, mut b) ?=> Records)
+                list.push(mut ids, biff.take_word(stream, mut b) ?=> Records)
             },
             SharedStrings => {
                 strings_at = b.start
@@ -165,12 +170,16 @@ fn read_globals(take stream: Bytes, container: u64, allowed: u64) -> Result[Work
             Other => {},
         }
     }
+    let mut styles: List[StyleRef] = list.with_capacity(list.len(ids))
+    for id in ids {
+        let code_at = option.copied(map.get(formats, id))
+        list.push(mut styles, StyleRef(format_id: id, code_at))
+    }
     let visited = container + list.len(stream) + cursor.at
     Ok(Workbook(
         stream: take stream,
         sheets: take sheets,
         dates,
-        formats: take formats,
         styles: take styles,
         compiled: Compiled(slots: list.new(), formats: list.new()),
         strings_at,

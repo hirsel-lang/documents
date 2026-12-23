@@ -33,8 +33,19 @@ pub fn index(stream: Bytes, table: biff.Record) -> Result[List[Place], biff.Erro
     Ok(take places)
 }
 
-/// The text of one shared string and the bytes that were read for it.
+/// The text of one shared string and the bytes that were read for it. Most are ASCII in one part
+/// and nothing else, and are copied at once.
 pub fn shared(stream: Bytes, table: u64, place: Place) -> Result[(String, u64), biff.Error] {
+    let from: u64 = int.widen(place.at)
+    let left: u64 = int.widen(place.left)
+    if left >= 3 && stream[from + 2] & (WIDE | PHONETIC | RUNS) == 0 {
+        let units: u64 = int.widen((list.word_le(stream, from) : u16))
+        if units <= left - 3 {
+            if let Some(text) = utf16.ascii(stream, from + 3, units) {
+                return Ok((clone(text), 3 + units))
+            }
+        }
+    }
     let mut b = biff.Body(
         start: table,
         at: int.widen(place.at),
@@ -55,6 +66,13 @@ pub fn plain(stream: Bytes, mut b: biff.Body) -> Result[String, biff.Error] {
     Ok(utf16.finish(take j))
 }
 
+/// The flags of a string: two bytes for each character, phonetic data, formatting runs.
+const WIDE: u8 = 1
+
+const PHONETIC: u8 = 4
+
+const RUNS: u8 = 8
+
 type Header {
     units: u64,
     wide: bool,
@@ -73,15 +91,15 @@ fn header(stream: Bytes, mut b: biff.Body, rich: bool) -> Result[Header, biff.Er
     let units: u16 = biff.take_word(stream, mut b)?
     let flags = biff.take_byte(stream, mut b)?
     let mut after = 0u64
-    if rich && flags & 8 != 0 {
+    if rich && flags & RUNS != 0 {
         let runs: u16 = biff.take_word(stream, mut b)?
         after += int.widen(runs) * 4
     }
-    if rich && flags & 4 != 0 {
+    if rich && flags & PHONETIC != 0 {
         let phonetic: u32 = biff.take_word(stream, mut b)?
         after += int.widen(phonetic)
     }
-    Ok(Header(units: int.widen(units), wide: flags & 1 != 0, after))
+    Ok(Header(units: int.widen(units), wide: flags & WIDE != 0, after))
 }
 
 fn characters(
