@@ -41,7 +41,7 @@ pkg_v1.Package(
                 root: "sha256:3bf0593c3167abc57e1f656da7172df495362736b1f5bdef6c468262ad1a59d6",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/codecs",
-                    rev: "f4b483dfd35ed71b38d447f06bb429c2a06ee085",
+                    rev: "0810fecf33fac70b42bf4e2cff1b4e98ac0bf800",
                     dir: Some("image_core"),
                 ),
                 authority: [],
