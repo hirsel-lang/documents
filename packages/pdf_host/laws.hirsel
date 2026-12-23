@@ -1,0 +1,255 @@
+type Rig: send {
+    tasks: Tasks,
+    clock: Clock,
+    programs: Exec
+}
+
+fn limits() -> pdf.Limits {
+    pdf.Limits(
+        pages: 16,
+        frames: 10,
+        request_bytes: 4096,
+        reply_bytes: 1048576,
+        visited_bytes: 10000000,
+        text_bytes: 1024,
+        pixels: 200000,
+    )
+}
+
+fn begin(r: Rig, file: Bytes, caps: pdf.Limits, ms: u64) -> Result[pdf.Document, pdf.Error] waits {
+    pdf.open(
+        r.tasks,
+        r.programs,
+        r.clock,
+        std.clock.deadline_after_ms(host.mono_ns(r.clock), ms),
+        file,
+        caps,
+    )
+}
+
+fn start(r: Rig, file: Bytes, caps: pdf.Limits, ms: u64) -> pdf.Document waits {
+    match begin(r, file, caps, ms) {
+        Ok(take doc) => take doc,
+        Error(_) => fail("open"),
+    }
+}
+
+fn sample(dir: Dir, name: String) -> Bytes waits {
+    let mut raw: Bytes = list.new()
+    result.unwrap(std.file.read_bounded(dir, mut raw, name, 8192))
+    let mut hex: Bytes = list.new()
+    for ch in raw {
+        if ch != 10 {
+            list.push(mut hex, ch)
+        }
+    }
+    let mut data: Bytes = list.new()
+    assert(std.hex.decode(mut data, hex))
+    let size: u32 = list.word_be(data, 0)
+    clone(list.slice(data, 27, 4 + int.widen(size)))
+}
+
+fn rectangle() -> image_core.image.Region {
+    image_core.image.Region(left: 28.0, top: 20.0, right: 90.0, bottom: 80.0)
+}
+
+@test
+fn page_text_and_region(tasks: Tasks, clock: Clock, programs: Exec, dir: Dir) waits {
+    let r = Rig(tasks, clock, programs)
+    let mut d = start(r, sample(dir, "facts.hex"), limits(), 10000)
+    assert(list.len(pdf.pages(d)) == 2 && pdf.pages(d)[0].rotation == 1)
+    let Ok(Found(text)) = pdf.text(mut d, 1) else {
+        fail("text")
+    }
+    assert(text == "Bolt €")
+    let Ok(Empty) = pdf.text(mut d, 2) else {
+        fail("empty")
+    }
+    let Error(Final(NoPage(3, 2))) = pdf.text(mut d, 3) else {
+        fail("page")
+    }
+    result.unwrap(pdf.finish(take d))
+    let mut unmapped = start(r, sample(dir, "badmap.hex"), limits(), 10000)
+    let Ok(Unmappable) = pdf.text(mut unmapped, 1) else {
+        fail("missing mapping")
+    }
+    result.unwrap(pdf.finish(take unmapped))
+    let Error(Final(Protected)) = begin(r, sample(dir, "protected.hex"), limits(), 10000) else {
+        fail("protection")
+    }
+    let Error(Final(Damaged)) = begin(r, sample(dir, "damaged.hex"), limits(), 10000) else {
+        fail("damage")
+    }
+    let mut color = start(r, sample(dir, "color.hex"), limits(), 10000)
+    let Error(Final(Forms)) = pdf.render(mut color, 5, 1.5, rectangle()) else {
+        fail("widget")
+    }
+    let picture = result.unwrap(pdf.render(mut color, 2, 1.5, rectangle()))
+    let raster = view picture.raster
+    assert(raster.width == 186 && raster.height == 270)
+    assert(std.crc32.update(0, raster.rgba, 0, list.len(raster.rgba)) == 0x455609e3)
+    let bounds = result
+        .unwrap(image_core.image.source_area(
+        picture.transform,
+        image_core.image.Rect(x: 0, y: 0, width: 186, height: 270),
+    ))
+    assert(float.eq(bounds.left, 56.0) && float.eq(bounds.right, 236.0))
+    assert(float.eq(bounds.top, 180.0) && float.eq(bounds.bottom, 56.0))
+    result.unwrap(pdf.finish(take color))
+}
+
+@test
+fn document_budgets(tasks: Tasks, clock: Clock, programs: Exec, dir: Dir) waits {
+    let r = Rig(tasks, clock, programs)
+    let file = sample(dir, "facts.hex")
+    let mut cap = limits()
+    cap.request_bytes = list.len(file) + 23 + 30
+    let mut a = start(r, file, cap, 10000)
+    let Error(Final(Limit(RequestBytes, 30, 31))) = pdf.text(mut a, 1) else {
+        fail("request")
+    }
+    result.unwrap(pdf.finish(take a))
+    cap = limits()
+    cap.reply_bytes = 105
+    let Error(Final(Limit(ReplyBytes, 105, 106))) = begin(r, file, cap, 10000) else {
+        fail("reply")
+    }
+    cap = limits()
+    cap.reply_bytes = 106 + 29 + 37
+    let mut partial = start(r, file, cap, 10000)
+    let Ok(Found(_)) = pdf.text(mut partial, 1) else {
+        fail("first reply")
+    }
+    let Error(Final(Limit(ReplyBytes, 37, 38))) = pdf.text(mut partial, 2) else {
+        fail("reply remainder")
+    }
+    result.unwrap(pdf.finish(take partial))
+    cap = limits()
+    cap.visited_bytes = 0
+    let Error(Final(Limit(VisitedBytes, 0, _))) = begin(r, file, cap, 10000) else {
+        fail("visits")
+    }
+    cap = limits()
+    cap.pages = 1
+    let Error(Final(Limit(Pages, 1, 2))) = begin(r, file, cap, 10000) else {
+        fail("pages")
+    }
+    cap = limits()
+    cap.text_bytes = 8
+    cap.frames = 3
+    let mut b = start(r, file, cap, 10000)
+    let Error(InvalidSelection(0, Page)) = pdf.text(mut b, 0) else {
+        fail("invalid selection")
+    }
+    let Ok(Found(_)) = pdf.text(mut b, 1) else {
+        fail("text")
+    }
+    let Error(Final(Limit(TextBytes, 0, _))) = pdf.text(mut b, 1) else {
+        fail("text budget")
+    }
+    let Error(FrameLimit(3)) = pdf.text(mut b, 2) else {
+        fail("frames")
+    }
+    result.unwrap(pdf.finish(take b))
+    cap = limits()
+    cap.pixels = 50220
+    let mut c = start(r, sample(dir, "color.hex"), cap, 10000)
+    let Error(InvalidSelection(1, ScaleOrRegion)) = pdf.render(mut c, 1, 0.0, rectangle()) else {
+        fail("scale")
+    }
+    let _ = result.unwrap(pdf.render(mut c, 1, 1.5, rectangle()))
+    let Error(Final(Limit(Pixels, 0, 50220))) = pdf.render(mut c, 1, 1.5, rectangle()) else {
+        fail("pixels")
+    }
+    result.unwrap(pdf.finish(take c))
+}
+
+fn terminal(r: Rig, mode: u8, ms: u64) -> pdf.Error waits {
+    let mut d = start(r, [mode], limits(), ms)
+    assert(list.len(pdf.pages(d)) == 1)
+    if mode == b'i' {
+        std.clock.sleep_ns(r.clock, (ms + 100) * 1000000)
+    }
+    let Error(e) = pdf.text(mut d, 1) else {
+        fail("unexpected result")
+    }
+    assert(list.len(pdf.pages(d)) == 0)
+    let Error(Session(Closed)) = pdf.text(mut d, 1) else {
+        fail("session reused")
+    }
+    let Error(_) = pdf.finish(take d) else {
+        fail("unclean finish")
+    }
+    e
+}
+
+@test
+fn reply_integrity(tasks: Tasks, clock: Clock, programs: Exec) waits {
+    let r = Rig(tasks, clock, programs)
+    let Session(Truncated) = terminal(r, b's', 10000) else {
+        fail("short reply")
+    }
+    let Session(ReplyTooLarge(4294967295)) = terminal(r, b'l', 10000) else {
+        fail("long reply")
+    }
+    let Passing(Protocol) = terminal(r, b'w', 10000) else {
+        fail("wrong id")
+    }
+    let Passing(Protocol) = terminal(r, b'x', 10000) else {
+        fail("extra payload")
+    }
+    let mut d = start(r, b"f", limits(), 10000)
+    let Ok(Empty) = pdf.text(mut d, 1) else {
+        fail("stderr blocked output")
+    }
+    result.unwrap(pdf.finish(take d))
+}
+
+@test
+fn worker_exit_and_deadlines(tasks: Tasks, clock: Clock, programs: Exec) waits {
+    let r = Rig(tasks, clock, programs)
+    let Session(TimedOut) = terminal(r, b'h', 500) else {
+        fail("active deadline")
+    }
+    let Session(TimedOut) = terminal(r, b'i', 500) else {
+        fail("idle deadline")
+    }
+    let Session(Ended(Exited(7))) = terminal(r, b'e', 10000) else {
+        fail("early exit")
+    }
+    match terminal(r, b'c', 10000) {
+        Session(Ended(Exited(n))) => assert(n != 0),
+        Session(Ended(Signalled(_))) => (),
+        _ => fail("worker crash"),
+    }
+    let accepted = start(r, b"e", limits(), 10000)
+    assert(float.eq(pdf.pages(accepted)[0].width_pt, 10.0))
+    let Error(Session(Ended(Exited(7)))) = pdf.finish(take accepted) else {
+        fail("exit at finish")
+    }
+    let expired = host.mono_ns(clock)
+    let Error(Session(TimedOut)) = pdf.open(tasks, programs, clock, expired, b"h", limits()) else {
+        fail("expired")
+    }
+}
+
+fn blocked(r: Rig, take ready: Sender[()]) waits {
+    let mut d = start(r, b"h", limits(), 10000)
+    result.unwrap(channel.send(ready, ()))
+    let _ = pdf.text(mut d, 1)
+    fail("not cancelled")
+}
+
+@test
+fn cancel_and_drop(tasks: Tasks, clock: Clock, programs: Exec) waits {
+    let r = Rig(tasks, clock, programs)
+    let d = start(r, b"d", limits(), 10000)
+    drop(take d)
+    let (tx, rx): (Sender[()], Receiver[()]) = channel.new(1)
+    let mut job = task.spawn(tasks, bytes 16777216, r, take tx, blocked)
+    result.unwrap(channel.receive(rx))
+    task.cancel(mut job)
+    let Error(Cancelled(_)) = task.join(take job) else {
+        fail("caller remained")
+    }
+}

@@ -1,0 +1,267 @@
+/// Identity for evidence recorded alongside the source and selection.
+pub const READER: String = "hirsel.ai/pdf_host@1.0.0 PDFium 161.0.8216.0"
+
+/// Cumulative for one document. Byte totals exclude the outer length words.
+pub type Limits {
+    pages: u32,
+    frames: u64,
+    request_bytes: u64,
+    reply_bytes: u64,
+    visited_bytes: u64,
+    text_bytes: u64,
+    pixels: u64
+}
+
+pub type Selection = Page | ScaleOrRegion
+
+/// Unconfirmed means the child's end was not confirmed. Do not start it again
+/// for the same input without a new budget. No failure retries automatically.
+pub type Error =
+    Final(wire.frames.Refusal)
+    | Passing(wire.frames.Failure)
+    | Session(std.exec.SessionError)
+    | Unconfirmed
+    | FrameLimit(u64)
+    | InvalidSelection(u32, Selection)
+
+pub opaque resource type Document {
+    worker: Option[std.exec.Session],
+    deadline: u64,
+    facts: List[wire.frames.Page],
+    sent: u64,
+    left: Limits,
+    failure: Option[Error]
+}
+
+fn ended(report: std.exec.Report) -> Result[(), Error] {
+    match (report.termination, report.failure) {
+        (None, _) => Error(Unconfirmed),
+        (_, Some(e)) => Error(Session(e)),
+        (Some(Exited(0)), None) => Ok(()),
+        (Some(exit), None) => Error(Session(Ended(exit))),
+    }
+}
+
+/// A checked reply can be used immediately. This reports how the helper ended.
+pub fn finish(take doc: Document) -> Result[(), Error] waits {
+    let mut d = take doc
+    if let Some(take s) = replace(mut d.worker, None) {
+        return ended(std.exec.finish(take s, d.deadline))
+    }
+    match d.failure {
+        Some(e) => Error(e),
+        None => Ok(()),
+    }
+}
+
+fn stop(mut d: Document, take s: std.exec.Session, why: Error) -> Error waits {
+    d.facts = list.new()
+    let report = std.exec.finish(take s, 0)
+    let e = if option.is_none(report.termination) {
+        Unconfirmed
+    } else {
+        why
+    }
+    d.failure = Some(e)
+    e
+}
+
+fn ready(d: Document) -> Result[(), Error] {
+    if option.is_none(d.worker) {
+        return Error(Session(Closed))
+    }
+    if d.sent == d.left.frames {
+        return Error(FrameLimit(d.sent))
+    }
+    Ok(())
+}
+
+fn exchange(
+    mut d: Document,
+    take req: wire.frames.Request,
+) -> Result[wire.frames.Answer, Error] waits {
+    let Some(take worker) = replace(mut d.worker, None) else {
+        return Error(Session(Closed))
+    }
+    let mut s = take worker
+    let wire.frames.Request(body: take input, expected) = take req
+    d.sent += 1
+    d.left.request_bytes -= list.len(input)
+    let body = match std.exec.request(mut s, take input, d.deadline) {
+        Ok(take data) => take data,
+        Error(e) => return Error(stop(mut d, take s, Session(e))),
+    }
+    if list.len(body) > d.left.reply_bytes {
+        return Error(stop(mut d, take s, Passing(Protocol)))
+    }
+    d.left.reply_bytes -= list.len(body)
+    let reply = match wire.frames.decode(expected, body) {
+        Ok(take value) => take value,
+        Error(e) => return Error(stop(mut d, take s, Passing(e))),
+    }
+    let wire.frames.Reply(visited, answer: take answer) = take reply
+    d.left.visited_bytes -= visited
+    if let Passing(failure) = answer {
+        return Error(stop(mut d, take s, Passing(failure)))
+    }
+    if let Final(Limit(VisitedBytes, allowed, asked)) = answer {
+        d.facts = list.new()
+        let closed = ended(std.exec.finish(take s, d.deadline))
+        if let Error(e) = closed {
+            d.failure = Some(e)
+            return Error(e)
+        }
+        return Error(Final(Limit(VisitedBytes, allowed, asked)))
+    }
+    d.worker = Some(take s)
+    Ok(take answer)
+}
+
+fn encode_error(e: wire.frames.EncodeError, page: u32) -> Error {
+    match e {
+        BadRequest => InvalidSelection(page, ScaleOrRegion),
+        Over(reason) => Final(reason),
+    }
+}
+
+/// Requires a trusted fixture until the caller deploys an enforced, confined
+/// pdf profile. Keep the document in the opening task.
+pub fn open(
+    tasks: Tasks,
+    e: Exec,
+    c: Clock,
+    deadline_ns: u64,
+    input: Bytes,
+    limits: Limits,
+) -> Result[Document, Error] waits {
+    if host.mono_ns(c) >= deadline_ns {
+        return Error(Session(TimedOut))
+    }
+    if limits.frames == 0 {
+        return Error(FrameLimit(0))
+    }
+    if limits.reply_bytes < 65 {
+        return Error(Final(Limit(ReplyBytes, limits.reply_bytes, 65)))
+    }
+    let room = (limits.reply_bytes - 24) / 41
+    let cap: u32 = int.narrow(order.min(room, int.widen(limits.pages)))
+    let req = wire.frames.open_request(input, cap, limits.visited_bytes, limits.request_bytes)
+        ?=> |err| encode_error(err, 0)
+    let launch = Launch(
+        program: "pdf",
+        args: list.new(),
+        env: list.new(),
+        dir: "work",
+        path: "",
+        io: Streams(stdin: Piped, stdout: Piped, stderr: Piped),
+    )
+    let max_reply = order.min(limits.reply_bytes, 20 + 4 * wire.frames.MAX_PIXELS)
+    let worker = std.exec.open(tasks, e, launch, bytes max_reply, bytes 0, c, deadline_ns)
+        ?=> |err| Session(err)
+    let mut d = Document(
+        worker: Some(take worker),
+        deadline: deadline_ns,
+        facts: list.new(),
+        sent: 0,
+        left: limits,
+        failure: None,
+    )
+        ?=> |_| Passing(Allocation)
+    let failure = match exchange(mut d, take req) {
+        Ok(Opened(take facts)) => {
+            d.facts = take facts
+            return Ok(take d)
+        },
+        Ok(Final(Limit(Pages, n, asked))) => if n == room && room < int.widen(limits.pages) {
+            Final(Limit(ReplyBytes, limits.reply_bytes, 24 + 41 * asked))
+        } else {
+            Final(Limit(Pages, n, asked))
+        },
+        Ok(Final(reason)) => Final(reason),
+        Ok(_) => Passing(Protocol),
+        Error(err) => err,
+    }
+    finish(take d)?
+    Error(failure)
+}
+
+pub fn pages(doc: Document) -> View[List[wire.frames.Page]] in doc {
+    view doc.facts
+}
+
+fn check_page(d: Document, page: u32) -> Result[(), Error] {
+    ready(d)?
+    if page == 0 {
+        return Error(InvalidSelection(0, Page))
+    }
+    if int.widen(page) > list.len(d.facts) {
+        return Error(Final(NoPage(page, int.narrow(list.len(d.facts)))))
+    }
+    Ok(())
+}
+
+pub fn text(mut doc: Document, page: u32) -> Result[wire.frames.Text, Error] waits {
+    check_page(doc, page)?
+    let left = doc.left
+    if left.reply_bytes < 38 {
+        return Error(Final(Limit(ReplyBytes, left.reply_bytes, 38)))
+    }
+    let room = left.reply_bytes - 21
+    let cap = order.min(left.text_bytes, room)
+    let req = wire.frames.text_request(
+        doc.sent + 1,
+        page,
+        int.narrow(list.len(doc.facts)),
+        cap,
+        left.visited_bytes,
+        left.request_bytes,
+    )
+        ?=> |err| encode_error(err, page)
+    match exchange(mut doc, take req)? {
+        Read(Found(take value)) => {
+            doc.left.text_bytes -= string.byte_len(value)
+            Ok(Found(take value))
+        },
+        Read(take t) => Ok(take t),
+        Final(Limit(TextBytes, n, asked)) => if n == room && room < left.text_bytes {
+            Error(Final(Limit(ReplyBytes, left.reply_bytes, 21 + asked)))
+        } else {
+            Error(Final(Limit(TextBytes, n, asked)))
+        },
+        Final(reason) => Error(Final(reason)),
+        _ => Error(Passing(Protocol)),
+    }
+}
+
+pub fn render(
+    mut doc: Document,
+    page: u32,
+    scale: f64,
+    edges: image_core.image.Region,
+) -> Result[image_core.image.Rendered, Error] waits {
+    check_page(doc, page)?
+    let left = doc.left
+    let req = wire.frames.render_request(
+        doc.sent + 1,
+        page,
+        doc.facts,
+        scale,
+        edges,
+        left.pixels,
+        left.visited_bytes,
+        left.request_bytes,
+        left.reply_bytes,
+    )
+        ?=> |err| encode_error(err, page)
+    if left.reply_bytes < 38 {
+        return Error(Final(Limit(ReplyBytes, left.reply_bytes, 38)))
+    }
+    match exchange(mut doc, take req)? {
+        Painted(take rendered) => {
+            doc.left.pixels -= list.len(rendered.raster.rgba) / 4
+            Ok(take rendered)
+        },
+        Final(reason) => Error(Final(reason)),
+        _ => Error(Passing(Protocol)),
+    }
+}

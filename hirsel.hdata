@@ -9,6 +9,8 @@ pkg_v1.Workspace(
         "packages/opc/bench",
         "packages/pdf",
         "packages/pdf/bench",
+        "packages/pdf_host",
+        "packages/pdf_host/peer",
         "packages/workbook",
         "packages/workbook/bench",
         "packages/workbook/display-bench",
