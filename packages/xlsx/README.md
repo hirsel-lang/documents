@@ -32,7 +32,7 @@ the anchor is outside the result. Hidden rows and columns remain selectable.
 
 Read the raw number from `Numeric(Lexeme(s))`. The selection preserves
 style indices, number format IDs and explicit custom codes. The reader calls
-`workbook.display` on literals and cached formula values after resolving merges.
+`workbook.render` on literals and cached formula values after resolving merges.
 A missing or blank cache, an absent cell, a blank and a merged follower stay
 `Unformatted`. An unsupported display leaves the original content intact.
 The workbook reports Excel1900 or Excel1904. Formulas

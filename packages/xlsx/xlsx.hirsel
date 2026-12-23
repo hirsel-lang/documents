@@ -51,6 +51,7 @@ pub opaque type Book {
     index: Index,
     scanned: u64,
     metadata: Map[u64, Metadata],
+    compiled: Compiled,
     last: Option[workbook.Selection]
 }
 
@@ -383,6 +384,7 @@ pub fn open(take input: Bytes, caps: Limits) -> Result[Book, Error] waits {
         index: take idx,
         scanned: scanned,
         metadata: map.new(),
+        compiled: Compiled(slots: [], formats: []),
         last: None,
     ))
 }

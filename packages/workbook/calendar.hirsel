@@ -121,18 +121,16 @@ fn emit_digits(mut out: Output, value: u64, width: u64) -> Result[(), String] {
     Ok(())
 }
 
-fn calendar(
-    mut out: Output,
-    code: String,
-    x: Decimal,
-    epoch: DateSystem,
-    english: bool,
-) -> Result[(), String] {
-    let mut serial = 0u64
-    if x.first < x.point {
-        serial = int.parse_decimal_span(string.as_bytes(x.digits), x.first, x.point, 2958465)
-            ?=> |_| "date range"
-    }
+/// What a date section shows of the time: `places` digits of a second in `units`, a clock field
+/// at all, and AM or PM.
+type Clock {
+    places: u64,
+    units: u64,
+    clock: bool,
+    meridian: bool
+}
+
+fn clock_of(code: String) -> Result[Clock, String] {
     let b = string.as_bytes(code)
     let n = list.len(b)
     let mut places = 0u64
@@ -172,6 +170,23 @@ fn calendar(
             at += 1
         }
     }
+    Ok(Clock(places, units, clock, meridian))
+}
+
+fn calendar(mut out: Output, s: Section, x: Decimal, epoch: DateSystem) -> Result[(), String] {
+    let mut serial = 0u64
+    if x.first < x.point {
+        serial = int.parse_decimal_span(string.as_bytes(x.digits), x.first, x.point, 2958465)
+            ?=> |_| "date range"
+    }
+    let (places, units, clock, meridian) = match s.clock {
+        Ok(c) => (c.places, c.units, c.clock, c.meridian),
+        Error(reason) => return Error(clone(reason)),
+    }
+    let english = s.english
+    let code = string.slice(s.code, s.begin, s.end)
+    let b = string.as_bytes(code)
+    let n = list.len(b)
     let ticks = if clock {
         time_units(fraction(x), 86400 * units)
     } else {
@@ -191,7 +206,7 @@ fn calendar(
     let date = civil(serial)
     let hour = elapsed / 3600 % 24
     let mut previous = 0u8
-    at = 0
+    let mut at = 0u64
     while at < n {
         let c = int.to_ascii_lower(b[at])
         if c == b'a' && names_noon(code, at) {

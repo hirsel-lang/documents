@@ -111,7 +111,7 @@ pub fn read(
     }
     let merges = cover(l, mut out)?
     for slot in 0 .. count {
-        let shown = displayed(out.cells[slot], book.dates)
+        let shown = displayed(mut book.compiled, out.cells[slot], book.dates)
         let size = match shown {
             Exact(text) => string.byte_len(text),
             Approximate(text) => string.byte_len(text),
@@ -151,16 +151,42 @@ pub fn read(
     ))
 }
 
-fn displayed(cell: workbook.Cell, dates: workbook.DateSystem) -> workbook.Display {
+fn displayed(
+    mut compiled: Compiled,
+    cell: workbook.Cell,
+    dates: workbook.DateSystem,
+) -> workbook.Display {
     match cell.content {
-        Literal(value) => shown(value, cell.style, dates),
-        Calculated(workbook.Formula(cache: Cached(value), ..)) => shown(value, cell.style, dates),
+        Literal(value) => shown(mut compiled, value, cell.style, dates),
+        Calculated(
+            workbook.Formula(cache: Cached(value), ..),
+        ) => shown(mut compiled, value, cell.style, dates),
         _ => Unformatted,
     }
 }
 
+/// The formats compiled so far, at most one per style of the file. `slots` gives a style's place
+/// in `formats`, counted from one, or zero before its first use.
+type Compiled {
+    slots: List[u64],
+    formats: List[workbook.Format]
+}
+
+fn format_of(mut c: Compiled, at: u64, style: workbook.Style) -> View[workbook.Format] in c {
+    while list.len(c.slots) <= at {
+        list.push(mut c.slots, 0)
+    }
+    if c.slots[at] == 0 {
+        let caps = workbook.DisplayLimits(format_bytes: 1024, result_bytes: 32767)
+        list.push(mut c.formats, workbook.compile(style, caps))
+        c.slots[at] = list.len(c.formats)
+    }
+    c.formats[c.slots[at] - 1]
+}
+
 /// A binary number is formatted from the shortest decimal that gives the same double.
 fn shown(
+    mut compiled: Compiled,
     value: workbook.Value,
     style: workbook.Style,
     dates: workbook.DateSystem,
@@ -168,13 +194,13 @@ fn shown(
     if style.format_id == None {
         return Unsupported("unknown format")
     }
-    let caps = workbook.DisplayLimits(format_bytes: 1024, result_bytes: 32767)
+    let format = format_of(mut compiled, option.unwrap_or(style.index, 0), style)
     if let Numeric(n) = value {
         if let Some(decoded) = number(n) {
-            return workbook.display(Numeric(Lexeme("\(decoded)")), style, Some(dates), caps)
+            return workbook.render(Numeric(Lexeme("\(decoded)")), format, Some(dates))
         }
     }
-    workbook.display(value, style, Some(dates), caps)
+    workbook.render(value, format, Some(dates))
 }
 
 /// Builds the sheet's index on first use and returns the bytes visited for it.

@@ -46,7 +46,16 @@ let caps = workbook.DisplayLimits(format_bytes: 1024, result_bytes: 32767)
 let shown = workbook.display(Numeric(Lexeme("7")), style, Some(Excel1900), caps)
 ```
 
-This returns `Exact("0007")`. Keep the original value alongside the display. For binary values, retain the encoded bytes in the cell and pass a separate decoded decimal lexeme to the formatter.
+This returns `Exact("0007")`. `display` is `compile` followed by `render`. To show many values in one style, compile its format once and render each value with it.
+
+```hirsel
+let format = workbook.compile(style, caps)
+let shown = workbook.render(Numeric(Lexeme("7")), format, Some(Excel1900))
+```
+
+`compile` never fails. If a format cannot be used, `render` returns the reason for each value. A reader that keeps at most one compiled format per style bounds their number by its own limit on styles.
+
+Keep the original value alongside the display. For binary values, retain the encoded bytes in the cell and pass a separate decoded decimal lexeme to the formatter.
 
 A custom format overrides the built-in ID. Omit both for General. The formatter compares conditions and rounds magnitudes from decimal digits, with halves rounded up. It handles up to four sections (positive, negative, zero, text), bracketed comparisons and colours, quoted and escaped literals, grouping, decimal places, percent, scaling commas, fractions, scientific and engineering notation, and numeric dates and times. Serial 60 in Excel1900 displays 1900-02-29, a day that never existed. Excel1904 starts on 1904-01-01. Clock fields support up to three fractional second places. Elapsed hours, minutes and seconds use brackets.
 
@@ -69,4 +78,4 @@ The caller can lower both byte limits. The hard ceilings are 1024 UTF-8 bytes fo
 
 ### Display workload
 
-Pipe a single `s` or `d` into `hirsel run packages/workbook/display-bench --locked`. Both modes print every display as a line, exiting unsuccessfully on any miss or approximation. Mode `s` cycles through ten format codes. Mode `d` gives each code a unique quoted prefix. Both use 100000 consecutive values starting at 1.25 in Excel1900.
+Pipe a single `s` or `d` into `hirsel run packages/workbook/display-bench --locked`. Both modes print every display as a line, exiting unsuccessfully on any miss or approximation. Mode `s` compiles ten format codes once and cycles through them. Mode `d` gives each code a unique quoted prefix and calls `display`. Both use 100000 consecutive values starting at 1.25 in Excel1900.

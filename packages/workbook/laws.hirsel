@@ -303,6 +303,27 @@ fn sections_and_text() -> Result[(), ()] {
 }
 
 @test
+fn one_format_for_many_values() -> Result[(), ()] {
+    let format = workbook.compile(format("0.0;[Red](0);\"none\";\"id: \"@"), caps())
+    let values: List[
+        (workbook.Value, String),
+    ] = [
+        (number("250.04"), "250.0"),
+        (Text("box"), "id: box"),
+        (number("-34"), "(34)"),
+        (number("0"), "none"),
+        (number("250.05"), "250.1"),
+    ]
+    for (value, expected) in values {
+        let Exact(text) = workbook.render(value, format, None) else {
+            fail("expected \(expected)")
+        }
+        assert(text == expected)
+    }
+    Ok(())
+}
+
+@test
 fn fractions_and_exponents() -> Result[(), ()] {
     shown("1.25", "# ?/?", "1 1/4")
     shown("1.25", "# ??/??", "1  1/4 ")

@@ -94,7 +94,7 @@ available. No evaluation or formula reconstruction occurs. Style and
 format IDs are local to the table. Where several are present, the cell
 type selects the applicable ID. They have no Excel built-in meaning.
 Explicit formats report `Unsupported("Numbers format")`. For general
-values and formula caches the reader uses `workbook.display`, passing
+values and formula caches the reader uses `workbook.render`, passing
 a separate decimal lexeme for numeric cells. The encoded original is
 unchanged. Missing caches, blanks, absent cells and merged followers
 are unformatted.

@@ -482,17 +482,47 @@ fn finish_sheet(mut s: Scan, meta: Metadata) -> Result[(), Error] {
     Ok(())
 }
 
-fn displayed(cell: workbook.Cell, system: workbook.DateSystem) -> workbook.Display {
-    let limits = workbook.DisplayLimits(format_bytes: 1024, result_bytes: 32767)
-    if let Literal(value) = cell.content {
-        return workbook.display(value, cell.style, Some(system), limits)
+fn displayed(
+    mut compiled: Compiled,
+    cell: workbook.Cell,
+    system: workbook.DateSystem,
+) -> workbook.Display {
+    match cell.content {
+        Literal(value) => shown(mut compiled, value, cell.style, system),
+        Calculated(
+            workbook.Formula(cache: Cached(value), ..),
+        ) => shown(mut compiled, value, cell.style, system),
+        _ => Unformatted,
     }
-    if let Calculated(formula) = cell.content {
-        if let Cached(value) = formula.cache {
-            return workbook.display(value, cell.style, Some(system), limits)
-        }
+}
+
+/// The formats compiled so far, at most one per style of the file. `slots` gives a style's place
+/// in `formats`, counted from one, or zero before its first use.
+type Compiled {
+    slots: List[u64],
+    formats: List[workbook.Format]
+}
+
+fn format_of(mut c: Compiled, at: u64, style: workbook.Style) -> View[workbook.Format] in c {
+    while list.len(c.slots) <= at {
+        list.push(mut c.slots, 0)
     }
-    Unformatted
+    if c.slots[at] == 0 {
+        let caps = workbook.DisplayLimits(format_bytes: 1024, result_bytes: 32767)
+        list.push(mut c.formats, workbook.compile(style, caps))
+        c.slots[at] = list.len(c.formats)
+    }
+    c.formats[c.slots[at] - 1]
+}
+
+fn shown(
+    mut compiled: Compiled,
+    value: workbook.Value,
+    style: workbook.Style,
+    system: workbook.DateSystem,
+) -> workbook.Display {
+    let format = format_of(mut compiled, option.unwrap_or(style.index, 0), style)
+    workbook.render(value, format, Some(system))
 }
 
 /// Read an inclusive worksheet rectangle in row-major order. Sheet indices start
@@ -539,7 +569,7 @@ pub fn read(
     }
     finish_sheet(mut s, option.unwrap(map.get(book.metadata, sheet)))?
     for i in 0 .. n {
-        let display = displayed(s.result.cells[i], book.index.system)
+        let display = displayed(mut book.compiled, s.result.cells[i], book.index.system)
         let size = match display {
             Exact(text) => string.byte_len(text),
             Approximate(text) => string.byte_len(text),

@@ -118,20 +118,20 @@ fn attribute(data: Bytes, base: u64, flags: u32, bit: u32) -> Option[u64] {
     Some(int.widen(id))
 }
 
-fn shown(value: workbook.Value, style: workbook.Style) -> workbook.Display {
-    let limits = workbook.DisplayLimits(format_bytes: 1024, result_bytes: 32767)
+fn shown(value: workbook.Value, general: workbook.Format) -> workbook.Display {
     if let Numeric(n) = value {
         if let Some(take raw) = decimal(n) {
-            return workbook.display(Numeric(Lexeme(take raw)), style, None, limits)
+            return workbook.render(Numeric(Lexeme(take raw)), general, None)
         }
     }
-    workbook.display(value, style, None, limits)
+    workbook.render(value, general, None)
 }
 
 fn decode_cell(
     data: Bytes,
     at: workbook.Address,
     pool: Strings,
+    general: workbook.Format,
     caps: Limits,
     mut m: Meter,
 ) -> Result[Stored, Error] {
@@ -253,11 +253,11 @@ fn decode_cell(
     } else {
         match cell.content {
             Literal(v) => {
-                cell.display = shown(v, cell.style)
+                cell.display = shown(v, general)
             },
             Calculated(f) => {
                 if let Cached(v) = f.cache {
-                    cell.display = shown(v, cell.style)
+                    cell.display = shown(v, general)
                 }
             },
             _ => {},

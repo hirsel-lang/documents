@@ -248,6 +248,7 @@ fn tile_row(
     row: u64,
     columns: u64,
     pool: Strings,
+    general: workbook.Format,
     caps: Limits,
     mut index: Index,
     mut m: Meter,
@@ -292,7 +293,7 @@ fn tile_row(
             return Error(InvalidTable)
         }
         entry(mut m, caps)?
-        let stored = decode_cell(list.slice(raw, pos, next), address, pool, caps, mut m)?
+        let stored = decode_cell(list.slice(raw, pos, next), address, pool, general, caps, mut m)?
         map.insert(mut index.cells, address, take stored)
         count += 1
         next = pos
@@ -317,6 +318,9 @@ fn tiles(
     if size == 0 {
         return Error(InvalidTable)
     }
+    let limits = workbook.DisplayLimits(format_bytes: 1024, result_bytes: 32767)
+    let style = workbook.Style(index: None, format_id: None, format_code: None)
+    let general = workbook.compile(style, limits)
     let mut seen: Map[u64, bool] = map.new()
     let mut positions: Map[u64, bool] = map.new()
     let mut objects: Map[u64, bool] = map.new()
@@ -357,7 +361,17 @@ fn tiles(
             map.insert(mut seen, base + local, true)
             rows += 1
             cells += uint(row, 2, 0)?
-            tile_row(data, row, base + local + 1, info.columns, pool, o.caps, mut index, mut m)?
+            tile_row(
+                data,
+                row,
+                base + local + 1,
+                info.columns,
+                pool,
+                general,
+                o.caps,
+                mut index,
+                mut m,
+            )?
         }
         let declared = uint(fields, 3, 0)?
         if rows != uint(fields, 4, 0x100000000)? || (declared != 0 && declared != cells) {

@@ -20,17 +20,22 @@ pub fn main(input: Stdin, out: Stdout, err: Stderr, clock: Clock) -> Result[(), 
         "# ?/?",
     ]
     let caps = workbook.DisplayLimits(format_bytes: 1024, result_bytes: 32767)
+    let mut formats: List[workbook.Format] = list.with_capacity(10)
+    for code in codes {
+        let style = workbook.Style(index: None, format_id: None, format_code: Some(clone(code)))
+        list.push(mut formats, workbook.compile(style, caps))
+    }
     let mut batch = string.with_capacity(32768)
     for i in 0u64 .. 100000 {
-        let code = codes[i % 10]
-        let mask = if mode[0] == b'd' {
-            "\"\(i):\"\(code)"
-        } else {
-            clone(code)
-        }
-        let style = workbook.Style(index: None, format_id: None, format_code: Some(take mask))
         let value: workbook.Value = Numeric(Lexeme("\(i + 1).25"))
-        let Exact(text) = workbook.display(value, style, Some(Excel1900), caps) else {
+        let shown = if mode[0] == b'd' {
+            let mask = "\"\(i):\"\(codes[i % 10])"
+            let style = workbook.Style(index: None, format_id: None, format_code: Some(take mask))
+            workbook.display(value, style, Some(Excel1900), caps)
+        } else {
+            workbook.render(value, formats[i % 10], Some(Excel1900))
+        }
+        let Exact(text) = shown else {
             return Error(Exit(status: 2u8))
         }
         string.push(mut batch, text)

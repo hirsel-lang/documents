@@ -274,49 +274,50 @@ fn ratio(x: Decimal, mask: String, slash: u64, mut approx: bool) -> Result[Strin
     Ok(take out)
 }
 
-/// Writes `x` scaled by the mask's trailing commas and by `percent` into `out`.
-fn write_number(
-    mut out: Output,
-    take x: Decimal,
-    s: Section,
-    code: String,
-    sign: bool,
-) -> Result[(), String] {
-    let mask = string.slice(code, s.begin, s.end)
-    let mut end = string.byte_len(mask)
-    while end > 0 && string.as_bytes(mask)[end - 1] == b',' {
-        end -= 1
+fn shape_of(pattern: String) -> Shape {
+    if let Some(at) = string.find(pattern, 0, "/") {
+        return Fraction(at)
     }
-    let scale = (string.byte_len(mask) - end) * 3
+    if let Some(at) = string.find(pattern, 0, "E") {
+        return Exponent(at)
+    }
+    if let Some(at) = string.find(pattern, 0, "e") {
+        return Exponent(at)
+    }
+    match layout(pattern) {
+        Ok(l) => Fixed(l),
+        Error(_) => Unread,
+    }
+}
+
+/// Writes `x` scaled by the mask's trailing commas and by `percent` into `out`.
+fn write_number(mut out: Output, take x: Decimal, s: Section, sign: bool) -> Result[(), String] {
+    let scale = (s.end - s.stop) * 3
     if s.percent > 0 || scale > 0 {
         shift(mut x, s.percent * 2, scale)
     }
-    let pattern = string.slice(mask, 0, end)
-    let slash = string.find(pattern, 0, "/")
-    let mut special = slash
-    if special == None {
-        special = string.find(pattern, 0, "E")
+    let pattern = string.slice(s.code, s.begin, s.stop)
+    let l = match s.shape {
+        Fixed(found) => found,
+        Unread => return Error("format syntax"),
+        Fraction(at) => {
+            let rendered = ratio(x, pattern, at, mut out.approximate)?
+            open_number(mut out, s, sign && nonzero(rendered))?
+            return emit(mut out, rendered)
+        },
+        Exponent(at) => {
+            let rendered = scientific(take x, pattern, at)?
+            open_number(mut out, s, sign && nonzero(rendered))?
+            return emit(mut out, rendered)
+        },
     }
-    if special == None {
-        special = string.find(pattern, 0, "e")
-    }
-    if let Some(at) = special {
-        let rendered = if slash != None {
-            ratio(x, pattern, at, mut out.approximate)?
-        } else {
-            scientific(take x, pattern, at)?
-        }
-        open_number(mut out, s, code, sign && nonzero(rendered))?
-        return emit(mut out, rendered)
-    }
-    let l = layout(pattern)?
     round(mut x, l.places)
     let size = fixed_size(x, pattern, l)
     if size <= out.cap {
-        let literals = s.begin - s.first + string.byte_len(code) - s.end
-        string.reserve(mut out.text, size + string.byte_len(s.currency) + literals + 1)
+        let literals = string.byte_len(s.lead.text) + string.byte_len(s.trail.text)
+        string.reserve(mut out.text, size + literals + 1)
     }
-    open_number(mut out, s, code, sign && !is_zero(x))?
+    open_number(mut out, s, sign && !is_zero(x))?
     if size > out.cap - string.byte_len(out.text) {
         return Error("result limit")
     }
