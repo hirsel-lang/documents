@@ -264,12 +264,12 @@ fn selective_integrity_and_preflight() -> Result[(), ()] waits {
         fail("fixture")
     }
     let mut data = clone(packed)
-    let unused = option.unwrap(list.find_slice(data, b"unrelated"))
+    let unused = option.unwrap(list.find_bytes(data, 0, b"unrelated"))
     data[unused] ^= 1
     let mut caps = numbers.defaults()
     let file = result.unwrap(numbers.open(Single(clone(data)), caps))
     assert(file.members[1].records[0].identifier == 2)
-    let tile = option.unwrap(list.find_slice(data, literal(record(2))))
+    let tile = option.unwrap(list.find_bytes(data, 0, literal(record(2))))
     data[tile + 8] ^= 1
     assert(refusal(Single(take data), caps) == Archive(Checksum))
     caps.metadata.bytes = list.len(properties().body) - 1
