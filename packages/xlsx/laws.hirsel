@@ -40,6 +40,10 @@ fn package_bytes(take sheet: Bytes, take styles: Bytes) -> Bytes waits {
             b"<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'><Override PartName='/base/book' ContentType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'/></Types>",
         ),
     ]
+    pack(inputs)
+}
+
+fn pack(inputs: List[archive.zip.Input]) -> Bytes waits {
     let mut data: Bytes = list.new()
     let _ = result
         .unwrap(archive.zip.write(
@@ -503,5 +507,116 @@ fn actual_metadata_spends_the_budget() -> Result[(), ()] waits {
     let Follower = block.cells[0].content else {
         fail("last merge")
     }
+    Ok(())
+}
+
+fn template(chart: String) -> Bytes waits {
+    let office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    let extension = "http://schemas.microsoft.com/office/2006/relationships"
+    let package = "http://schemas.openxmlformats.org/package/2006/relationships"
+    let inputs: List[
+        archive.zip.Input,
+    ] = [
+        entry(
+            b"[Content_Types].xml",
+            b"<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'><Override PartName='/book' ContentType='application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml'/></Types>",
+        ),
+        entry(
+            b"_rels/.rels",
+            string.into_bytes(
+                "<Relationships xmlns='\(package)'><Relationship Id='d' Type='\(office)/officeDocument' Target='book'/></Relationships>",
+            ),
+        ),
+        entry(
+            b"book",
+            string.into_bytes(
+                "<workbook xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main' xmlns:r='\(office)'><sheets><sheet name='Plot' r:id='c'/><sheet name='Data' r:id='w'/><sheet name='Form' state='hidden' r:id='d'/><sheet name='Commands' r:id='m'/><sheet name='International' r:id='i'/></sheets></workbook>",
+            ),
+        ),
+        entry(
+            b"_rels/book.rels",
+            string.into_bytes(
+                "<Relationships xmlns='\(package)'><Relationship Id='w' Type='\(office)/worksheet' Target='one'/><Relationship Id='d' Type='\(office)/dialogsheet' Target='two'/><Relationship Id='c' Type='\(chart)' Target='three'/><Relationship Id='i' Type='\(extension)/xlIntlMacrosheet' Target='four'/><Relationship Id='m' Type='\(extension)/xlMacrosheet' Target='five'/></Relationships>",
+            ),
+        ),
+        entry(b"one", sheet("<sheetData><row><c><v>42</v></c></row></sheetData>")),
+        entry(b"two", b"<dialogsheet/>"),
+        entry(b"three", b"<chartsheet/>"),
+        entry(b"four", b"<macrosheet/>"),
+        entry(b"five", b"<macrosheet/>"),
+    ]
+    pack(inputs)
+}
+
+@test
+fn template_sheet_catalog() -> Result[(), ()] waits {
+    let raw = template("http://purl.oclc.org/ooxml/officeDocument/relationships/chartsheet")
+    let mut b = result.unwrap(xlsx.open(take raw, xlsx.defaults()))
+    let names = xlsx.sheets(b)
+    let info = xlsx.sheet_catalog(b)
+    let kinds: List[xlsx.SheetKind] = [ChartSheet, Worksheet, DialogSheet, MacroSheet, MacroSheet]
+    let labels = ["Plot", "Data", "Form", "Commands", "International"]
+    assert(list.len(info) == 5 && list.len(names) == 5)
+    assert(info[2].sheet.visibility == Hidden)
+    for i in 0u64 .. 5 {
+        assert(info[i].sheet.index == i && info[i].sheet.name == labels[i])
+        assert(names[i].name == labels[i] && info[i].kind == kinds[i])
+        if kinds[i] != Worksheet {
+            let before = xlsx.visited(b)
+            let Error(OutOfRange(NotWorksheet(tag))) = xlsx.read(mut b, i, area("A1"), 1) else {
+                fail("non-worksheet")
+            }
+            assert(tag == kinds[i] && before == xlsx.visited(b))
+        }
+    }
+    let grid = result.unwrap(xlsx.read(mut b, 1, area("A1"), 1))
+    let Literal(Numeric(Lexeme(value))) = grid.cells[0].content else {
+        fail("template data")
+    }
+    assert(grid.grid.sheet.name == "Data" && value == "42")
+    let Error(Invalid(_)) = xlsx.open(template("urn:other/chartsheet"), xlsx.defaults()) else {
+        fail("foreign relationship")
+    }
+    Ok(())
+}
+
+@test
+fn independent_part_limits() -> Result[(), ()] waits {
+    let mut pad = string.new()
+    string.push_repeat(mut pad, " ", 8192)
+    let raw = sheet("<sheetData>\(pad)<row><c><v>9</v></c></row></sheetData>")
+    let n = list.len(raw)
+    let data = fixture(take raw)
+    let mut caps = xlsx.defaults()
+    assert(caps.archive_caps.entry_bytes == 16777216 && caps.xml_caps.max_bytes == 16777216)
+    caps.archive_caps.entry_bytes = n - 1
+    let Error(Archive(EntryLimit)) = xlsx.open(clone(data), caps) else {
+        fail("archive_caps.entry_bytes")
+    }
+    caps.archive_caps.entry_bytes = n
+    caps.archive_caps.total_bytes = n
+    let Error(Archive(TotalLimit)) = xlsx.open(clone(data), caps) else {
+        fail("archive_caps.total_bytes")
+    }
+    caps.archive_caps.total_bytes = list.len(data)
+    caps.xml_caps.max_bytes = n - 1
+    let mut short = result.unwrap(xlsx.open(clone(data), caps))
+    let before = xlsx.visited(short)
+    let Error(Limit(label, allowed, asked)) = xlsx.read(mut short, 0, area("A1"), 1) else {
+        fail("xml_caps.max_bytes")
+    }
+    assert(label == "xml_bytes" && allowed == n - 1 && asked == n)
+    assert(before == xlsx.visited(short))
+    caps.xml_caps.max_bytes = n
+    caps.xml_caps.max_steps = n - 1
+    let mut tight = result.unwrap(xlsx.open(clone(data), caps))
+    let Error(Xml(part, StepLimit)) = xlsx.read(mut tight, 0, area("A1"), 1) else {
+        fail("xml_caps.max_steps")
+    }
+    assert(part == "Grid/X")
+    caps.xml_caps.max_steps = n * 8
+    let mut b = result.unwrap(xlsx.open(take data, caps))
+    let value = result.unwrap(xlsx.read(mut b, 0, area("A1"), 1))
+    assert(value.visited == n)
     Ok(())
 }

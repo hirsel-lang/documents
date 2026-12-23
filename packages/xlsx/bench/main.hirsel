@@ -18,9 +18,16 @@ fn refusal(err: Stderr, failure: xlsx.Error) -> Exit waits {
         Invalid(part) => "invalid \(part)",
         Unsupported(part) => "unsupported \(part)",
         Limit(name, _, _) => "limit \(name)",
+        Package(MetadataLimit(_, _)) => "limit xml_caps.max_bytes (metadata)",
+        Package(Xml(_, StepLimit)) => "limit xml_caps.max_steps (metadata)",
         Package(_) => "package",
+        Archive(EntryLimit) => "limit archive_caps.entry_bytes",
+        Archive(TotalLimit) => "limit archive_caps.total_bytes",
+        Archive(StepLimit) => "limit archive_caps.steps",
         Archive(_) => "archive",
+        Xml(part, StepLimit) => "limit xml_caps.max_steps \(part)",
         Xml(part, _) => "xml \(part)",
+        OutOfRange(NotWorksheet(_)) => "not a worksheet",
         OutOfRange(_) => "range",
     }
     let _ = stderr.write(err, "\(reason)\n")
@@ -39,7 +46,9 @@ pub fn main(
         Some(text) => clone(text),
         None => string.new(),
     }
-    if mode != "" && mode != "read" && mode != "cached" && mode != "metadata" {
+    let twice = mode == "" || mode == "large"
+    let metadata = mode == "metadata" || mode == "catalog"
+    if !twice && !metadata && mode != "read" && mode != "cached" {
         return Error(Exit(status: 1u8))
     }
     let mut buffer: Bytes = list.with_capacity(65536)
@@ -61,11 +70,22 @@ pub fn main(
     let request = result.unwrap(string.from_utf8(clone(list.slice(buffer, 0, at))))
     let area = result.unwrap(workbook.area(request))
     let body = clone(list.slice(buffer, at + 1, list.len(buffer)))
-    let mut book = xlsx.open(take body, xlsx.defaults()) ?=> |e| refusal(err, e)
+    let mut caps = xlsx.defaults()
+    if mode == "large" {
+        caps.archive_caps.entry_bytes = 134217728
+        caps.archive_caps.total_bytes = 268435456
+        caps.xml_caps.max_bytes = 134217728
+        caps.xml_caps.max_steps = 1073741824
+    }
+    let mut book = xlsx.open(take body, caps) ?=> |e| refusal(err, e)
     let mut returned = 0u64
     let mut first: Option[u64] = None
-    if mode == "" || mode == "metadata" {
-        let names = json_line(xlsx.sheets(book))
+    if twice || metadata {
+        let names = if mode == "catalog" {
+            json_line(xlsx.sheet_catalog(book))
+        } else {
+            json_line(xlsx.sheets(book))
+        }
         let opened = xlsx.visited(book)
         let header = "\(names)\n\(opened)\n"
         stdout.write(out, header) ?=> |_| Exit(status: 2u8)
@@ -80,9 +100,9 @@ pub fn main(
         prior = 1
         start = core.host.mono_ns(clock)
     }
-    let reads = if mode == "" {
+    let reads = if twice {
         2u64
-    } else if mode == "metadata" {
+    } else if metadata {
         0u64
     } else {
         1u64

@@ -1,19 +1,30 @@
 # hirsel.ai/xlsx
 
-Read a rectangular selection from an XLSX workbook in memory. The package
+Read a rectangular selection from an XLSX workbook or XLTX template in memory. The package
 uses the shared workbook types, OPC relationships, selective ZIP directory
 and streaming XML reader. It requires no file or network grants.
 
 ```hirsel
 let mut book = result.unwrap(xlsx.open(take bytes, xlsx.defaults()))
-let names = xlsx.sheets(book)
+let tabs = xlsx.sheet_catalog(book)
 let area = result.unwrap(workbook.area("B2:D8"))
-let cells = result.unwrap(xlsx.read(mut book, names[0].index, area, 21))
+for tab in tabs {
+    if tab.kind == Worksheet {
+        let cells = result.unwrap(xlsx.read(mut book, tab.sheet.index, area, 21))
+    }
+}
 ```
 
 Check errors when handling untrusted input. Sheet indices follow workbook
-order from zero. Addresses start at one. The grid ends at XFD1048576.
-`OutOfRange` identifies `MissingSheet`, `OutsideGrid` or `ReversedArea`.
+order from zero. Both `sheets` and `sheet_catalog` preserve the name,
+index and visibility of every tab. The catalog also identifies `Worksheet`,
+`ChartSheet`, `DialogSheet` and `MacroSheet` (including international
+macro sheets). Only a worksheet supports selections. On any other tab,
+`read` returns `OutOfRange(NotWorksheet(kind))` without reading that part.
+Dialog and macro sheets can contain cells that this reader cannot access.
+
+Addresses start at one. The grid ends at XFD1048576.
+`OutOfRange` also identifies `MissingSheet`, `OutsideGrid` or `ReversedArea`.
 An unused position inside the grid is `Absent`. Explicit blanks, merged
 followers, empty text and missing formula caches are separate cases.
 A merge intersecting the request retains its full rectangle, even when
@@ -29,7 +40,7 @@ keep their source text when present, shared index and independent cache.
 The reader never evaluates a formula, expands shared formulas, runs macros
 or opens an external target. Rich strings combine text runs without
 phonetic annotations. The reader accepts Strict and Transitional sheet XML.
-It requires an ordinary XLSX workbook and worksheet relationships.
+It follows internal sheet relationships and rejects unknown sheet kinds.
 It does not validate the full schema or all values outside the selection.
 
 ## Work and limits
@@ -56,6 +67,31 @@ format plus code, 8 per style, 32 per merge and 24 per column span.
 Column spans must be ordered and disjoint. ZIP, package and XML failures
 retain their source error. XML limits apply per part.
 
+For a large worksheet, budget for the largest expanded part, the whole
+archive and the XML work. Both per-part byte defaults are 16 MiB. For
+example, these limits allow a 100 MB sheet in a small compressed workbook.
+
+```hirsel
+let mut caps = xlsx.defaults()
+caps.archive_caps.entry_bytes = 134217728
+caps.archive_caps.total_bytes = 268435456
+caps.xml_caps.max_bytes = 134217728
+caps.xml_caps.max_steps = 1073741824
+let mut book = result.unwrap(xlsx.open(take bytes, caps))
+```
+
+| Field | Default | Refusal |
+| --- | ---: | --- |
+| `archive_caps.entry_bytes` | 16 MiB | `Archive(EntryLimit)` |
+| `archive_caps.total_bytes` | 64 MiB | `Archive(TotalLimit)` |
+| `xml_caps.max_bytes` | 16 MiB | `Limit("xml_bytes", allowed, asked)` for a sheet |
+| `xml_caps.max_steps` | 134217728 | `Xml(part, StepLimit)` |
+
+The total must cover all declared members and, separately, all scans.
+The reader keeps the input ZIP, bounded indexes and selection in memory.
+It streams worksheet XML in chunks. The example leaves input size, ZIP
+ratio, selection and index limits unchanged.
+
 A conflicting ZIP name can appear in the directory. Reading that worksheet
 returns `Archive(NameConflict(name))` before any of its bytes reach the
 parser. The name is the requested central directory key. An unrelated
@@ -72,6 +108,8 @@ that range on sheet zero. The second read exercises the selection cache.
 For a single operation pass one argument to the executable. `metadata`
 returns only the first two lines, `read` returns the complete first selection
 and `cached` primes the selection and returns the complete second selection.
+`catalog` emits sheet kinds with metadata. `large` emits all four lines
+with the four expanded limits shown above.
 Use the same input in every mode. The work record on stderr counts expanded
 member bytes, including open for a cold operation. On a hit it measures
 only the second call and output. Process counters include the priming call.
@@ -94,6 +132,7 @@ No upstream workbook, test source or implementation is included.
 
 | Source cases | Native tests |
 | --- | --- |
+| test_xlsx_sheets_metadata, test_xlsx_chart_sheet_range | template_sheet_catalog |
 | test_xlsx_unescape_excel_xml, test_xlsx_rich_text_shared_strings, test_xlsx_skip_phonetic_text | escaped_runs_and_cached_text, sparse_renamed_parts |
 | test_xlsx_v_whitespace, test_xlsx_empty_s_attribute, test_xlsx_bool_cell_values | padded_tokens_and_invalid_indices |
 | test_xlsx_worksheet_range_does_not_overflow, test_xlsx_oversized_sparse_range | dimensions_are_advisory, range_before_scan |
@@ -101,5 +140,5 @@ No upstream workbook, test source or implementation is included.
 | testNegativeZero, testCurrencyStringWithoutLanguageInfo, testDateWindowing | workbook decimal_ties_and_quoted_symbols, serial_display |
 
 The worksheet reader preserves source formula text and shared indices.
-Expansion, evaluation, charts, pivot tables, drawings, theme colors and
+Expansion, evaluation, chart contents, pivot tables, drawings, theme colors and
 deserialization into application records are outside this API.

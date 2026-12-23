@@ -506,6 +506,10 @@ pub fn read(
     if sheet >= list.len(book.index.sheets) {
         return Error(OutOfRange(MissingSheet))
     }
+    let tag = book.index.targets[sheet].kind
+    if tag != Worksheet {
+        return Error(OutOfRange(NotWorksheet(tag)))
+    }
     if outside(area.first) || outside(area.last) {
         return Error(OutOfRange(OutsideGrid))
     }
@@ -561,7 +565,7 @@ fn scan_sheet(
 ) -> Result[(), Error] waits {
     scan_until(
         mut dir,
-        idx.paths[sheet],
+        idx.targets[sheet].path,
         caps.xml_caps,
         "worksheet",
         mut scanned,

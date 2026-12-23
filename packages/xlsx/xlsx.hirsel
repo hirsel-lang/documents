@@ -6,7 +6,20 @@ pub type Limits {
     text_bytes: u64
 }
 
-pub type RangeIssue: key + codec + send = MissingSheet | ReversedArea | OutsideGrid
+pub type SheetKind: key + codec + send = Worksheet | ChartSheet | DialogSheet | MacroSheet
+
+pub type SheetInfo: codec + send {
+    sheet: workbook.Sheet,
+    kind: SheetKind
+}
+
+/// NotWorksheet means this reader cannot select cells there. A dialog or
+/// macro sheet may contain cells. The refusal does not mean it is empty.
+pub type RangeIssue: key + codec + send =
+    MissingSheet
+    | ReversedArea
+    | OutsideGrid
+    | NotWorksheet(SheetKind)
 
 pub type Error =
     Package(opc.Error)
@@ -17,9 +30,14 @@ pub type Error =
     | OutOfRange(RangeIssue)
     | Limit(String, u64, u64)
 
+type SheetTarget {
+    path: String,
+    kind: SheetKind
+}
+
 type Index {
     sheets: List[workbook.Sheet],
-    paths: List[String],
+    targets: List[SheetTarget],
     system: workbook.DateSystem,
     strings: List[String],
     styles: List[u64],
@@ -50,11 +68,23 @@ pub fn defaults() -> Limits {
 }
 
 pub fn revision() -> String {
-    "xlsx/1.1.1"
+    "xlsx/1.2.0"
 }
 
 pub fn sheets(book: Book) -> List[workbook.Sheet] {
     clone(book.index.sheets)
+}
+
+/// All sheets in workbook order. Only Worksheet supports read.
+pub fn sheet_catalog(book: Book) -> List[SheetInfo] {
+    let mut result: List[SheetInfo] = list.with_capacity(list.len(book.index.sheets))
+    for sheet in book.index.sheets {
+        list.push(
+            mut result,
+            SheetInfo(sheet: clone(sheet), kind: book.index.targets[sheet.index].kind),
+        )
+    }
+    take result
 }
 
 pub fn date_system(book: Book) -> workbook.DateSystem {
@@ -76,6 +106,23 @@ fn charge(mut used: u64, amount: u64, cap: u64, name: String) -> Result[(), Erro
 
 fn kind(link: opc.Relationship, suffix: String) -> bool {
     link.kind == "\(REL)/\(suffix)" || link.kind == "\(STRICT_REL)/\(suffix)"
+}
+
+fn sheet_kind(link: opc.Relationship) -> Option[SheetKind] {
+    if kind(link, "worksheet") {
+        return Some(Worksheet)
+    }
+    if kind(link, "chartsheet") {
+        return Some(ChartSheet)
+    }
+    if kind(link, "dialogsheet") {
+        return Some(DialogSheet)
+    }
+    if link.kind == "http://schemas.microsoft.com/office/2006/relationships/xlMacrosheet"
+        || link.kind == "http://schemas.microsoft.com/office/2006/relationships/xlIntlMacrosheet" {
+        return Some(MacroSheet)
+    }
+    None
 }
 
 fn target(link: opc.Relationship) -> Result[String, Error] {
@@ -111,11 +158,11 @@ fn sheet_id(node: xml.Element) -> Result[String, Error] {
 fn add_sheet(
     mut idx: Index,
     node: xml.Element,
-    paths: Map[String, String],
+    targets: Map[String, SheetTarget],
     cap: u64,
 ) -> Result[(), Error] {
     let id = sheet_id(node)?
-    let Some(path) = map.get(paths, id) else {
+    let Some(dest) = map.get(targets, id) else {
         return Error(Invalid("worksheet relationship"))
     }
     let name = field(node, "name", "")
@@ -132,10 +179,15 @@ fn add_sheet(
     } else {
         return Error(Invalid("sheet visibility"))
     }
-    charge(mut idx.bytes, 64 + string.byte_len(name) + string.byte_len(path), cap, "index_bytes")?
+    charge(
+        mut idx.bytes,
+        64 + string.byte_len(name) + string.byte_len(dest.path),
+        cap,
+        "index_bytes",
+    )?
     let i = list.len(idx.sheets)
     list.push(mut idx.sheets, workbook.Sheet(index: i, name: take name, visibility: visibility))
-    list.push(mut idx.paths, string.from(path))
+    list.push(mut idx.targets, clone(dest))
     Ok(())
 }
 
@@ -261,25 +313,26 @@ pub fn open(take input: Bytes, caps: Limits) -> Result[Book, Error] waits {
     let Some(mime) = opc.content_type(types, part) else {
         return Error(Invalid("workbook content type"))
     }
-    if mime != "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml" {
+    if mime != "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
+        && mime != "application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml" {
         return Error(Unsupported(string.from(mime)))
     }
     let links = opc.relationships(mut dir, Some(string.from(part)), caps.xml_caps)
         ?=> |e| Package(e)
     let mut scanned = opc.visited(types) + root.visited + links.visited
-    let mut paths: Map[String, String] = map.new()
+    let mut targets: Map[String, SheetTarget] = map.new()
     for link in links.links {
-        if kind(link, "worksheet") {
+        if let Some(tag) = sheet_kind(link) {
             let path = target(link)?
             if let None = archive.zip.lookup(dir, string.as_bytes(path)) {
                 return Error(Invalid(take path))
             }
-            map.insert(mut paths, string.from(link.id), take path)
+            map.insert(mut targets, string.from(link.id), SheetTarget(path: take path, kind: tag))
         }
     }
     let mut idx = Index(
         sheets: [],
-        paths: [],
+        targets: [],
         system: Excel1900,
         strings: [],
         styles: [],
@@ -300,7 +353,7 @@ pub fn open(take input: Bytes, caps: Limits) -> Result[Book, Error] waits {
                     }
                 }
                 if path == "/workbook/sheets/sheet" {
-                    add_sheet(mut idx, node, paths, caps.index_bytes)?
+                    add_sheet(mut idx, node, targets, caps.index_bytes)?
                 }
             }
             Ok(())
