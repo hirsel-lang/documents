@@ -1,0 +1,155 @@
+const MAX: u64 = 18446744073709551615
+
+fn address(row: u64, column: u64) -> workbook.Address {
+    workbook.Address(row: row, column: column)
+}
+
+fn example(label: String, row: u64, column: u64) {
+    let at = address(row, column)
+    assert(result.unwrap(workbook.a1(at)) == label)
+    assert(workbook.parse_a1(label) == Ok(at))
+}
+
+@test
+fn column_carries() -> Result[(), ()] {
+    example("A1", 1, 1)
+    example("Z10", 10, 26)
+    example("AA99", 99, 27)
+    example("AZ100", 100, 52)
+    example("BA101", 101, 53)
+    example("ZZ1000", 1000, 702)
+    example("AAA5", 5, 703)
+    example("IV65536", 65536, 256)
+    example("XFD1048576", 1048576, 16384)
+    example("GKGWBYLWRXTLPO18446744073709551615", MAX, MAX)
+    assert(workbook.parse_a1("xFd7") == Ok(address(7, 16384)))
+    Ok(())
+}
+
+@test
+fn invalid_or_truncated_address() -> Result[(), ()] {
+    for label in [
+        "",
+        "AA",
+        "2",
+        "0A",
+        "A0",
+        "A01",
+        "A-1",
+        "A+1",
+        " A1",
+        "A1 ",
+        "A1B",
+        "A2:B3",
+        "$A$2",
+        "Ä2",
+        "A１",
+        "A18446744073709551616",
+        "GKGWBYLWRXTLPP1",
+    ] {
+        assert(workbook.parse_a1(label) == Error(InvalidAddress))
+    }
+    assert(workbook.a1(address(0, 1)) == Error(InvalidAddress))
+    assert(workbook.a1(address(1, 0)) == Error(InvalidAddress))
+    Ok(())
+}
+
+fn span(first: workbook.Address, last: workbook.Address) -> workbook.Region {
+    workbook.Region(first: first, last: last)
+}
+
+@test
+fn inclusive_cell_budget() -> Result[(), ()] {
+    let area = span(address(13, 27), address(15, 30))
+    assert(workbook.cell_count(area, 12) == Ok(12))
+    assert(workbook.cell_count(area, 11) == Error(CellLimit))
+    let far = span(address(MAX, MAX), address(MAX, MAX))
+    assert(workbook.cell_count(far, 1) == Ok(1))
+    assert(workbook.cell_count(far, 0) == Error(CellLimit))
+    assert(workbook.cell_count(span(address(1, 1), address(MAX, 1)), MAX) == Ok(MAX))
+    assert(workbook.cell_count(span(address(1, 1), address(MAX, 2)), MAX) == Error(CellLimit))
+    assert(workbook.cell_count(span(address(1, 0), address(2, 1)), MAX) == Error(InvalidAddress))
+    assert(workbook.cell_count(span(address(2, 1), address(1, 2)), MAX) == Error(ReversedRange))
+    assert(workbook.cell_count(span(address(1, 2), address(2, 1)), MAX) == Error(ReversedRange))
+    Ok(())
+}
+
+fn cell(at: workbook.Address, take content: workbook.Content) -> workbook.Cell {
+    workbook.Cell(
+        address: at,
+        original_a1: None,
+        content: take content,
+        style: workbook.Style(index: None, format_id: None, format_code: None),
+        display: Unformatted,
+    )
+}
+
+@test
+fn table_local_lookup() -> Result[(), ()] {
+    let mut selected = workbook.Selection(
+        grid: workbook.Grid(
+            sheet: workbook.Sheet(index: 0, name: "Inventory"),
+            table: Some(workbook.Table(index: 1, name: Some("Parts"))),
+        ),
+        region: span(address(5, 8), address(6, 9)),
+        hidden_rows: [6],
+        hidden_columns: [],
+        merges: [span(address(5, 7), address(5, 8))],
+        cells: [
+            cell(address(5, 8), Follower),
+            cell(address(5, 9), Blank),
+            cell(address(6, 8), Absent),
+            cell(
+                address(6, 9),
+                Calculated(workbook.Formula(
+                    text: Some("1-1"),
+                    tokens: None,
+                    shared_index: None,
+                    cache: Cached(Numeric(Lexeme("0.00"))),
+                )),
+            ),
+        ],
+    )
+    let Some(a) = workbook.cell_at(selected, address(5, 8)) else {
+        fail("missing follower")
+    }
+    let Follower = a.content else {
+        fail("clipped merge")
+    }
+    let Some(b) = workbook.cell_at(selected, address(5, 9)) else {
+        fail("missing blank")
+    }
+    let Blank = b.content else {
+        fail("explicit blank")
+    }
+    let Some(c) = workbook.cell_at(selected, address(6, 8)) else {
+        fail("missing position")
+    }
+    let Absent = c.content else {
+        fail("absent position")
+    }
+    let Some(d) = workbook.cell_at(selected, address(6, 9)) else {
+        fail("missing formula")
+    }
+    let Calculated(formula) = d.content else {
+        fail("formula")
+    }
+    let Cached(Numeric(Lexeme(zero))) = formula.cache else {
+        fail("cached zero")
+    }
+    assert(zero == "0.00")
+    for at in [address(5, 7), address(5, 10), address(4, 8), address(7, 8)] {
+        if let Some(_) = workbook.cell_at(selected, at) {
+            fail("outside selection")
+        }
+    }
+    selected.cells[1].address = address(6, 8)
+    if let Some(_) = workbook.cell_at(selected, address(5, 9)) {
+        fail("misaddressed slot")
+    }
+    selected.region.last = address(MAX, MAX)
+    if let Some(_) = workbook.cell_at(selected, address(5, 8)) {
+        fail("invalid dimensions")
+    }
+    Ok(())
+}

@@ -1,0 +1,73 @@
+pub type Address: key + ordered {
+    row: u64,
+    column: u64
+}
+
+pub type Region: key {
+    first: Address,
+    last: Address
+}
+
+pub type RangeError: key = InvalidAddress | ReversedRange | CellLimit
+
+const MAX: u64 = 18446744073709551615
+
+/// Parse a single local address. File-specific grid limits belong to the reader.
+pub fn parse_a1(text: String) -> Result[Address, RangeError] noalloc {
+    let b = string.as_bytes(text)
+    let n = list.len(b)
+    let mut at = 0u64
+    let mut column = 0u64
+    while at < n && int.is_ascii_alpha(b[at]) {
+        let digit: u64 = int.widen(int.to_ascii_upper(b[at]) - b'A' + 1)
+        if column > (MAX - digit) / 26 {
+            return Error(InvalidAddress)
+        }
+        column = column * 26 + digit
+        at += 1
+    }
+    if column == 0 || at == n || b[at] == b'0' {
+        return Error(InvalidAddress)
+    }
+    let row = int.parse_decimal_span(b, at, n, MAX) ?=> |_| InvalidAddress
+    Ok(Address(row: row, column: column))
+}
+
+pub fn a1(address: Address) -> Result[String, RangeError] {
+    if address.column == 0 || address.row == 0 {
+        return Error(InvalidAddress)
+    }
+    let mut column = address.column
+    let mut letters: Inline[u8, 14] = [0; 14]
+    let mut start = 14u64
+    while column > 0 {
+        column -= 1
+        start -= 1
+        letters[start] = b'A' + int.narrow(column % 26)
+        column /= 26
+    }
+    let mut out = string.with_capacity(34 - start)
+    for i in start .. 14 {
+        string.push_char(mut out, option.unwrap(char.from_u32(int.widen(letters[i]))))
+    }
+    string.push_uint(mut out, address.row, 10, 0, '0')
+    Ok(take out)
+}
+
+/// Check the inclusive area before reserving any cells.
+pub fn cell_count(area: Region, limit: u64) -> Result[u64, RangeError] noalloc {
+    let first = area.first
+    let last = area.last
+    if first.row == 0 || first.column == 0 || last.row == 0 || last.column == 0 {
+        return Error(InvalidAddress)
+    }
+    if first.row > last.row || first.column > last.column {
+        return Error(ReversedRange)
+    }
+    let height = last.row - first.row + 1
+    let width = last.column - first.column + 1
+    if height > limit / width {
+        return Error(CellLimit)
+    }
+    Ok(height * width)
+}

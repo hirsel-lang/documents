@@ -1,0 +1,18 @@
+pkg_v1.Package(
+    name: "hirsel.ai/workbook",
+    version: "1.0.0",
+    min_hirsel: "0.5.0",
+    description: Some("Workbook cells, table-local coordinates and bounded rectangular selections."),
+    topics: Some(["spreadsheet", "workbook"]),
+    charge: ChargeV1,
+    sources: [("cells.hirsel", "workbook"), ("address.hirsel", "workbook")],
+    dependencies: [
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+    ],
+    tests: Some(Tests(
+        sources: [("laws.hirsel", "tests")],
+        root_limit: Some(33554432),
+        grants: [],
+        runs: [],
+    )),
+)

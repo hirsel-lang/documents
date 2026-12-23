@@ -1,0 +1,23 @@
+pub fn main(out: Stdout) -> Result[(), Exit] waits {
+    let rows: List[u64] = [1, 9, 10, 999, 1000, 1048576]
+    for row in rows {
+        let span = workbook.Region(
+            first: workbook.Address(row: row, column: 1),
+            last: workbook.Address(row: row, column: 16384),
+        )
+        let width = result.unwrap(workbook.cell_count(span, 16384))
+        let mut line = string.with_capacity(196608)
+        for offset in 0u64 .. width {
+            let at = workbook.Address(row: row, column: offset + 1)
+            let label = result.unwrap(workbook.a1(at))
+            assert(workbook.parse_a1(label) == Ok(at))
+            if offset > 0 {
+                string.push_char(mut line, '\t')
+            }
+            string.push(mut line, label)
+        }
+        string.push_char(mut line, '\n')
+        stdout.write(out, line) ?=> |_| Exit(status: 2u8)
+    }
+    Ok(())
+}

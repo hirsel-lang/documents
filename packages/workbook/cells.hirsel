@@ -1,0 +1,82 @@
+pub type Sheet {
+    index: u64,
+    name: String
+}
+
+pub type Table {
+    index: u64,
+    name: Option[String]
+}
+
+pub type Grid {
+    sheet: Sheet,
+    table: Option[Table]
+}
+
+pub type Number = Lexeme(String) | Encoded(String, Bytes)
+
+pub type Value =
+    Text(String)
+    | Numeric(Number)
+    | Boolean(bool)
+    | ErrorValue(String)
+    | DateTime(String)
+    | Duration(Number)
+
+pub type Cache = Missing | CachedBlank | Cached(Value)
+
+pub type Formula {
+    text: Option[String],
+    tokens: Option[Bytes],
+    shared_index: Option[u64],
+    cache: Cache
+}
+
+pub type Content = Absent | Blank | Follower | Literal(Value) | Calculated(Formula)
+
+pub type Style {
+    index: Option[u64],
+    format_id: Option[u64],
+    format_code: Option[String]
+}
+
+pub type Display = Unformatted | Exact(String) | Approximate(String) | Unsupported(String)
+
+pub type Cell {
+    address: Address,
+    original_a1: Option[String],
+    content: Content,
+    style: Style,
+    display: Display
+}
+
+pub type Selection {
+    grid: Grid,
+    region: Region,
+    hidden_rows: List[u64],
+    hidden_columns: List[u64],
+    merges: List[Region],
+    cells: List[Cell]
+}
+
+/// Returns an Absent cell for an empty position in the selection. Out-of-range
+/// addresses, inconsistent dimensions and misaddressed slots have no result.
+pub fn cell_at(selection: Selection, at: Address) -> Option[View[Cell]] in selection noalloc {
+    let area = selection.region
+    let size = list.len(selection.cells)
+    if cell_count(area, size) != Ok(size) {
+        return None
+    }
+    if at.row < area.first.row
+        || at.row > area.last.row
+        || at.column < area.first.column
+        || at.column > area.last.column {
+        return None
+    }
+    let width = area.last.column - area.first.column + 1
+    let index = (at.row - area.first.row) * width + (at.column - area.first.column)
+    if selection.cells[index].address != at {
+        return None
+    }
+    Some(selection.cells[index])
+}

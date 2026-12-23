@@ -1,0 +1,23 @@
+// hirsel.lock: written by hirsel; do not edit.
+pkg_v1.Lock(
+    packages: [
+        ("hirsel.ai/workbook@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "packages/workbook",
+            ),
+            edges: ["std@1"],
+        )),
+        ("local/workbook_coordinates@0", LockRow(
+            kind: Member(
+                version: "0.0.0",
+                dir: "packages/workbook/bench",
+            ),
+            edges: ["hirsel.ai/workbook@1", "std@1"],
+        )),
+        ("std@1", LockRow(
+            kind: Toolchain,
+            edges: [],
+        )),
+    ],
+)
