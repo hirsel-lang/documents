@@ -1,4 +1,47 @@
-pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
+fn json_line[T: codec](value: T) -> String {
+    let format: std.json.Format[T] = result.unwrap(std.json.typed())
+    let mut wire: Bytes = list.new()
+    let _ = result.unwrap(std.json.encode_wire(mut wire, format, value))
+    let mut data: Bytes = list.with_capacity(list.len(wire))
+    let _ = result.unwrap(std.json.write_typed(
+        format,
+        wire,
+        scoped fn(b: u8) {
+            list.push(mut data, b)
+        },
+    ))
+    result.unwrap(string.from_utf8(take data))
+}
+
+fn refusal(err: Stderr, failure: xlsx.Error) -> Exit waits {
+    let reason = match failure {
+        Invalid(part) => "invalid \(part)",
+        Unsupported(part) => "unsupported \(part)",
+        Limit(name, _, _) => "limit \(name)",
+        Package(_) => "package",
+        Archive(_) => "archive",
+        Xml(part, _) => "xml \(part)",
+        OutOfRange(_) => "range",
+    }
+    let _ = stderr.write(err, "\(reason)\n")
+    Exit(status: 3u8)
+}
+
+pub fn main(
+    argv: Args,
+    input: Stdin,
+    out: Stdout,
+    err: Stderr,
+    clock: Clock,
+) -> Result[(), Exit] waits {
+    let mut start = core.host.mono_ns(clock)
+    let mode = match args.get(argv, 0) {
+        Some(text) => clone(text),
+        None => string.new(),
+    }
+    if mode != "" && mode != "read" && mode != "cached" && mode != "metadata" {
+        return Error(Exit(status: 1u8))
+    }
     let mut buffer: Bytes = list.with_capacity(65536)
     while result.unwrap(stdin.read(input, mut buffer, Never)) != 0 {
         if list.len(buffer) > 67108936 {
@@ -18,14 +61,47 @@ pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
     let request = result.unwrap(string.from_utf8(clone(list.slice(buffer, 0, at))))
     let area = result.unwrap(workbook.area(request))
     let body = clone(list.slice(buffer, at + 1, list.len(buffer)))
-    let mut book = result.unwrap(xlsx.open(take body, xlsx.defaults()))
-    let names = result.unwrap(std.json.text(xlsx.sheets(book)))
-    let opened = xlsx.visited(book)
-    stdout.write(out, "\(names)\n\(opened)\n") ?=> |_| Exit(status: 2u8)
-    for _ in 0u64 .. 2 {
-        let selection = result.unwrap(xlsx.read(mut book, 0, area, 16384))
-        let encoded = result.unwrap(std.json.text(selection))
-        stdout.write(out, "\(encoded)\n") ?=> |_| Exit(status: 2u8)
+    let mut book = xlsx.open(take body, xlsx.defaults()) ?=> |e| refusal(err, e)
+    let mut returned = 0u64
+    let mut first: Option[u64] = None
+    if mode == "" || mode == "metadata" {
+        let names = json_line(xlsx.sheets(book))
+        let opened = xlsx.visited(book)
+        let header = "\(names)\n\(opened)\n"
+        stdout.write(out, header) ?=> |_| Exit(status: 2u8)
+        first = Some(core.host.mono_ns(clock) - start)
+        returned = string.byte_len(header)
     }
+    let mut prior = 0u64
+    let mut before = 0u64
+    if mode == "cached" {
+        let _ = xlsx.read(mut book, 0, area, 16384) ?=> |e| refusal(err, e)
+        before = xlsx.visited(book)
+        prior = 1
+        start = core.host.mono_ns(clock)
+    }
+    let reads = if mode == "" {
+        2u64
+    } else if mode == "metadata" {
+        0u64
+    } else {
+        1u64
+    }
+    for _ in 0 .. reads {
+        let selection = xlsx.read(mut book, 0, area, 16384) ?=> |e| refusal(err, e)
+        let encoded = json_line(selection)
+        stdout.write(out, "\(encoded)\n") ?=> |_| Exit(status: 2u8)
+        if let None = first {
+            first = Some(core.host.mono_ns(clock) - start)
+        }
+        returned += string.byte_len(encoded) + 1
+    }
+    let elapsed = core.host.mono_ns(clock) - start
+    let visited = xlsx.visited(book) - before
+    let hit = prior == 1 && visited == 0
+    let mut line = "hirsel-perf {\"helpers\":[],\"cache_hit\":\(hit),\"prior_ops\":\(prior)"
+    string.push(mut line, ",\"visited_bytes\":\(visited),\"returned_bytes\":\(returned)")
+    string.push(mut line, ",\"first_ns\":\(option.unwrap(first)),\"elapsed_ns\":\(elapsed)}\n")
+    stderr.write(err, line) ?=> |_| Exit(status: 4u8)
     Ok(())
 }

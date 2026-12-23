@@ -50,7 +50,7 @@ pub fn defaults() -> Limits {
 }
 
 pub fn revision() -> String {
-    "xlsx/1.1.0"
+    "xlsx/1.1.1"
 }
 
 pub fn sheets(book: Book) -> List[workbook.Sheet] {
@@ -160,6 +160,55 @@ fn style_event(mut idx: Index, path: String, event: xml.Event, cap: u64) -> Resu
     Ok(())
 }
 
+// ST_Xstring escapes are UTF-16 code units. Decode once per XML text
+// element, after collecting its chunks but before joining rich text runs.
+fn escape_unit(b: Bytes, i: u64) -> Option[u32] noalloc {
+    if i + 7 > list.len(b) || b[i] != b'_' || b[i + 1] != b'x' || b[i + 6] != b'_' {
+        return None
+    }
+    let mut unit = 0u32
+    for j in i + 2 .. i + 6 {
+        let digit = std.hex.digit(b[j])
+        if digit > 15 {
+            return None
+        }
+        unit = unit * 16 + int.widen(digit)
+    }
+    Some(unit)
+}
+
+fn append_text(mut out: String, raw: String) -> Result[(), Error] {
+    let b = string.as_bytes(raw)
+    let mut at = 0u64
+    let mut start = 0u64
+    while at + 7 <= list.len(b) {
+        if let Some(unit) = escape_unit(b, at) {
+            string.push(mut out, string.slice(raw, start, at))
+            at += 7
+            let mut scalar = unit
+            if unit >= 55296 && unit <= 56319 {
+                let Some(low) = escape_unit(b, at) else {
+                    return Error(Invalid("text escape"))
+                }
+                if low < 56320 || low > 57343 {
+                    return Error(Invalid("text escape"))
+                }
+                scalar = 65536 + (unit - 55296) * 1024 + (low - 56320)
+                at += 7
+            }
+            let Some(ch) = char.from_u32(scalar) else {
+                return Error(Invalid("text escape"))
+            }
+            string.push_char(mut out, ch)
+            start = at
+        } else {
+            at += 1
+        }
+    }
+    string.push(mut out, string.slice(raw, start, list.len(b)))
+    Ok(())
+}
+
 fn strings(
     mut dir: archive.zip.Directory,
     part: String,
@@ -168,6 +217,7 @@ fn strings(
     mut scanned: u64,
 ) -> Result[(), Error] waits {
     let mut current = string.new()
+    let mut run = string.new()
     scan(
         mut dir,
         part,
@@ -178,10 +228,14 @@ fn strings(
             if let Text(s) = event {
                 if path == "/sst/si/t" || path == "/sst/si/r/t" {
                     charge(mut idx.bytes, string.byte_len(s), caps.index_bytes, "index_bytes")?
-                    string.push(mut current, s)
+                    string.push(mut run, s)
                 }
             }
             if let End(_) = event {
+                if path == "/sst/si/t" || path == "/sst/si/r/t" {
+                    append_text(mut current, run)?
+                    run = string.new()
+                }
                 if path == "/sst/si" {
                     charge(mut idx.bytes, 24, caps.index_bytes, "index_bytes")?
                     list.push(mut idx.strings, string.from(current))

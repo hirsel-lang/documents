@@ -3,6 +3,13 @@ fn entry(take name: Bytes, take body: Bytes) -> archive.zip.Input {
 }
 
 fn fixture(take sheet: Bytes) -> Bytes waits {
+    package_bytes(
+        take sheet,
+        b"<styleSheet xmlns='http://purl.oclc.org/ooxml/spreadsheetml/main'><numFmts><numFmt numFmtId='165' formatCode='00000'/></numFmts><cellXfs><xf numFmtId='0'/><xf numFmtId='165'/></cellXfs></styleSheet>",
+    )
+}
+
+fn package_bytes(take sheet: Bytes, take styles: Bytes) -> Bytes waits {
     let inputs: List[
         archive.zip.Input,
     ] = [
@@ -13,12 +20,9 @@ fn fixture(take sheet: Bytes) -> Bytes waits {
         ),
         entry(
             b"base/t",
-            b"<sst xmlns='http://purl.oclc.org/ooxml/spreadsheetml/main'><si><r><t>Part</t></r><rPh><t>ignored</t></rPh><r><t xml:space='preserve'> A</t></r></si></sst>",
+            b"<sst xmlns='http://purl.oclc.org/ooxml/spreadsheetml/main'><si><r><t>P_x0061_rt</t></r><rPh><t>ignored</t></rPh><r><t xml:space='preserve'> A</t></r></si></sst>",
         ),
-        entry(
-            b"base/f",
-            b"<styleSheet xmlns='http://purl.oclc.org/ooxml/spreadsheetml/main'><numFmts><numFmt numFmtId='165' formatCode='00000'/></numFmts><cellXfs><xf numFmtId='0'/><xf numFmtId='165'/></cellXfs></styleSheet>",
-        ),
+        entry(b"base/f", take styles),
         entry(
             b"base/_rels/book.rels",
             b"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='b' Type='http://purl.oclc.org/ooxml/officeDocument/relationships/worksheet' Target='/other'/><Relationship Id='a' Type='http://purl.oclc.org/ooxml/officeDocument/relationships/worksheet' Target='../grid/x'/><Relationship Id='s' Type='http://purl.oclc.org/ooxml/officeDocument/relationships/sharedStrings' Target='t'/><Relationship Id='f' Type='http://purl.oclc.org/ooxml/officeDocument/relationships/styles' Target='f'/></Relationships>",
@@ -386,6 +390,118 @@ fn invalid_cell_facts() -> Result[(), ()] waits {
         let Error(Invalid(_)) = xlsx.read(mut b, 0, area("A1:D1"), 4) else {
             fail("invalid selection")
         }
+    }
+    Ok(())
+}
+
+@test
+fn escaped_runs_and_cached_text() -> Result[(), ()] waits {
+    let mut b = book(
+        "<sheetData><row><c t='inlineStr'><is><r><t>α_x005F_x0041__x000D_</t></r><r><t>_xD83D__xDE00__x00</t></r><r><t>41_</t></r></is></c><c t='str'><f>A1</f><v>_x0042_&amp;_x000a_</v></c></row></sheetData>",
+    )
+    let block = result.unwrap(xlsx.read(mut b, 0, area("A1:B1"), 2))
+    let Literal(Text(first)) = block.cells[0].content else {
+        fail("inline runs")
+    }
+    assert(first == "α_x0041_\r😀_x0041_")
+    let Calculated(c) = block.cells[1].content else {
+        fail("formula")
+    }
+    let Cached(Text(text)) = c.cache else {
+        fail("cache")
+    }
+    assert(text == "B&\n")
+    for raw in ["_xD800_", "_xDC00_", "_xD800__x0041_"] {
+        let mut bad = book("<sheetData><row><c t='str'><v>\(raw)</v></c></row></sheetData>")
+        let Error(Invalid(why)) = xlsx.read(mut bad, 0, area("A1"), 1) else {
+            fail("surrogate")
+        }
+        assert(why == "text escape")
+    }
+    Ok(())
+}
+
+@test
+fn padded_tokens_and_invalid_indices() -> Result[(), ()] waits {
+    let mut b = book(
+        "<sheetData><row><c s='' t='s'><v> 0 </v></c><c><v> +000.0700 </v></c><c t='b'><v>True</v></c><c t='b'><v>FALSE</v></c></row></sheetData>",
+    )
+    let block = result.unwrap(xlsx.read(mut b, 0, area("A1:D1"), 4))
+    let Literal(Text(shared)) = block.cells[0].content else {
+        fail("shared string")
+    }
+    assert(shared == "Part A" && block.cells[0].style.index == None)
+    let Literal(Numeric(Lexeme(raw))) = block.cells[1].content else {
+        fail("number")
+    }
+    assert(raw == "+000.0700")
+    let Literal(Boolean(true)) = block.cells[2].content else {
+        fail("true")
+    }
+    let Literal(Boolean(false)) = block.cells[3].content else {
+        fail("false")
+    }
+    for value in ["1", "4294967295", "4294967296", "-1", "1.0", "9999999999999999999999999"] {
+        let mut bad = book("<sheetData><row><c t='s'><v>\(value)</v></c></row></sheetData>")
+        let Error(Invalid(_)) = xlsx.read(mut bad, 0, area("A1"), 1) else {
+            fail("index")
+        }
+    }
+    Ok(())
+}
+
+@test
+fn dimensions_are_advisory() -> Result[(), ()] waits {
+    let mut tiny = book("<dimension ref='A1:XFD1048576'/><sheetData/>")
+    let one = result.unwrap(xlsx.read(mut tiny, 0, area("XFD1048576"), 1))
+    let Absent = one.cells[0].content else {
+        fail("empty corner")
+    }
+    let Error(Limit(name, 1, _)) = xlsx.read(mut tiny, 0, area("A1:XFD1048576"), 1) else {
+        fail("unbounded")
+    }
+    assert(name == "cells")
+    let mut small = book(
+        "<dimension ref='A1'/><sheetData><row r='1048576'><c r='XFD1048576'><v>9</v></c></row></sheetData>",
+    )
+    let last = result.unwrap(xlsx.read(mut small, 0, area("XFD1048576"), 1))
+    let Literal(Numeric(Lexeme(raw))) = last.cells[0].content else {
+        fail("corner")
+    }
+    assert(raw == "9")
+    Ok(())
+}
+
+@test
+fn actual_metadata_spends_the_budget() -> Result[(), ()] waits {
+    let mut styles = string.from(
+        "<styleSheet xmlns='http://purl.oclc.org/ooxml/spreadsheetml/main'><cellXfs count='1'>",
+    )
+    string.push_repeat(mut styles, "<xf numFmtId='0'/>", 4096)
+    string.push(mut styles, "</cellXfs></styleSheet>")
+    let mut caps = xlsx.defaults()
+    caps.index_bytes = 16384
+    let Error(
+        Limit(key, 16384, asked),
+    ) = xlsx.open(package_bytes(sheet("<sheetData/>"), string.into_bytes(take styles)), caps) else {
+        fail("styles")
+    }
+    assert(key == "index_bytes" && asked > 16384 && asked <= 16392)
+    let mut body = string.from("<sheetData/><mergeCells count='1'>")
+    for r in 1u64 .. 4097 {
+        string.push(mut body, "<mergeCell ref='A\(r):B\(r)'/>")
+    }
+    string.push(mut body, "</mergeCells>")
+    let mut limited = result.unwrap(xlsx.open(fixture(sheet(body)), caps))
+    let Error(Limit(reason, 16384, used)) = xlsx.read(mut limited, 0, area("B4096"), 1) else {
+        fail("merges")
+    }
+    assert(reason == "index_bytes" && used > 16384 && used <= 16416)
+    let mut b = book(body)
+    let block = result.unwrap(xlsx.read(mut b, 0, area("B4096"), 1))
+    assert(block.merges == [area("A4096:B4096")])
+    let Follower = block.cells[0].content else {
+        fail("last merge")
     }
     Ok(())
 }

@@ -1,4 +1,7 @@
-pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
+pub fn main(input: Stdin, out: Stdout, err: Stderr, clock: Clock) -> Result[(), Exit] waits {
+    let start = core.host.mono_ns(clock)
+    let mut returned = 0u64
+    let mut first = 0u64
     let mut mode: Bytes = list.with_capacity(1)
     if result.unwrap(stdin.read(input, mut mode, Never)) != 1
         || (mode[0] != b's' && mode[0] != b'd') {
@@ -34,8 +37,17 @@ pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
         string.push_char(mut batch, '\n')
         if i % 1000 == 999 {
             stdout.write(out, batch) ?=> |_| Exit(status: 3u8)
+            if i == 999 {
+                first = core.host.mono_ns(clock) - start
+            }
+            returned += string.byte_len(batch)
             batch = string.with_capacity(32768)
         }
     }
+    let elapsed = core.host.mono_ns(clock) - start
+    let mut line = "hirsel-perf {\"helpers\":[],\"cache_hit\":false,\"prior_ops\":0"
+    string.push(mut line, ",\"visited_bytes\":1,\"returned_bytes\":\(returned)")
+    string.push(mut line, ",\"first_ns\":\(first),\"elapsed_ns\":\(elapsed)}\n")
+    stderr.write(err, line) ?=> |_| Exit(status: 4u8)
     Ok(())
 }

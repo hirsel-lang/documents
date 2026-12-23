@@ -10,6 +10,7 @@ type Pending {
     style: Option[u64],
     has_value: bool,
     value: String,
+    run: String,
     has_formula: bool,
     formula: String,
     shared: Option[u64]
@@ -53,6 +54,7 @@ fn empty() -> Pending {
         style: None,
         has_value: false,
         value: "",
+        run: "",
         has_formula: false,
         formula: "",
         shared: None,
@@ -146,14 +148,19 @@ fn value(p: Pending, idx: Index, mut used: u64, cap: u64) -> Result[workbook.Cac
     if !p.has_value {
         return Ok(Missing)
     }
-    if p.kind == "str" || p.kind == "inlineStr" {
+    if p.kind == "str" {
+        let mut text = string.new()
+        append_text(mut text, p.value)?
+        return Ok(Cached(Text(take text)))
+    }
+    if p.kind == "inlineStr" {
         return Ok(Cached(Text(string.from(p.value))))
     }
     if p.value == "" {
         return Ok(CachedBlank)
     }
     if p.kind == "s" {
-        let n = number(p.value)?
+        let n = number(string.trim_ascii(p.value))?
         if n >= list.len(idx.strings) {
             return Error(Invalid("shared string index"))
         }
@@ -162,7 +169,11 @@ fn value(p: Pending, idx: Index, mut used: u64, cap: u64) -> Result[workbook.Cac
         return Ok(Cached(Text(string.from(s))))
     }
     if p.kind == "b" {
-        return Ok(Cached(Boolean(flag(p.value)?)))
+        let raw = string.trim_ascii(p.value)
+        if string.eq_ignore_ascii_case(raw, "true") || string.eq_ignore_ascii_case(raw, "false") {
+            return Ok(Cached(Boolean(string.eq_ignore_ascii_case(raw, "true"))))
+        }
+        return Ok(Cached(Boolean(flag(raw)?)))
     }
     if p.kind == "e" {
         return Ok(Cached(ErrorValue(string.from(p.value))))
@@ -173,10 +184,11 @@ fn value(p: Pending, idx: Index, mut used: u64, cap: u64) -> Result[workbook.Cac
     if p.kind != "n" {
         return Error(Unsupported(string.from(p.kind)))
     }
-    if !decimal(p.value) {
+    let token = string.trim_ascii(p.value)
+    if !decimal(token) {
         return Error(Invalid("numeric cell"))
     }
-    Ok(Cached(Numeric(Lexeme(string.from(p.value)))))
+    Ok(Cached(Numeric(Lexeme(string.from(token)))))
 }
 
 fn content(p: Pending, idx: Index, mut used: u64, cap: u64) -> Result[workbook.Content, Error] {
@@ -224,7 +236,9 @@ fn start_cell(mut s: Scan, node: xml.Element) -> Result[(), Error] {
     s.pending.original = take original
     s.pending.kind = field(node, "t", "n")
     if let Some(raw) = attr(node, "s") {
-        s.pending.style = Some(number(raw)?)
+        if raw != "" {
+            s.pending.style = Some(number(raw)?)
+        }
     }
     Ok(())
 }
@@ -252,14 +266,22 @@ fn capture(mut s: Scan, path: String, event: xml.Event, idx: Index, cap: u64) ->
             charge(mut s.used, string.byte_len(text), cap, "text_bytes")?
             string.push(mut s.pending.formula, text)
         }
-        if path == "/worksheet/sheetData/row/c/v"
-            || path == "/worksheet/sheetData/row/c/is/t"
-            || path == "/worksheet/sheetData/row/c/is/r/t" {
+        if path == "/worksheet/sheetData/row/c/v" {
             charge(mut s.used, string.byte_len(text), cap, "text_bytes")?
             string.push(mut s.pending.value, text)
         }
+        if path == "/worksheet/sheetData/row/c/is/t"
+            || path == "/worksheet/sheetData/row/c/is/r/t" {
+            charge(mut s.used, string.byte_len(text), cap, "text_bytes")?
+            string.push(mut s.pending.run, text)
+        }
     }
     if let End(_) = event {
+        if path == "/worksheet/sheetData/row/c/is/t"
+            || path == "/worksheet/sheetData/row/c/is/r/t" {
+            append_text(mut s.pending.value, s.pending.run)?
+            s.pending.run = string.new()
+        }
         if path == "/worksheet/sheetData/row/c" {
             let i = offset(s.result.region, s.pending.at)
             let data = content(s.pending, idx, mut s.used, cap)?
