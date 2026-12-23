@@ -6,14 +6,15 @@
 #include <stdint.h>
 
 enum {
-    OPEN = 1, TEXT = 2,
-    REQUEST = 23, TEXT_SIZE = 31, RESPONSE = 20, FACT = 41,
+    OPEN = 1, TEXT = 2, RENDER = 3,
+    REQUEST = 23, TEXT_SIZE = 31, RENDER_SIZE = 55, RESPONSE = 20, FACT = 41,
+    MAX_DIMENSION = 65535, MAX_PIXELS = 16 * 1024 * 1024,
     MAX_INPUT = 25 * 1024 * 1024, MAX_PAGES = 65536, MAX_TEXT = 16 * 1024 * 1024
 };
 enum status { SUCCESS, FINAL, PASSING };
 enum refusal { DAMAGED = 1, PROTECTED, UNSUPPORTED, FORMS, NO_PAGE, LIMIT, EXTRACTION };
 enum failure { ALLOCATION = 1, INTERNAL };
-enum budget { INPUT_BYTES = 1, PAGES, VISITED_BYTES, TEXT_BYTES };
+enum budget { INPUT_BYTES = 1, PAGES, VISITED_BYTES, TEXT_BYTES, PIXELS, DIMENSION = 9 };
 enum text_tag { FOUND, EMPTY, UNMAPPABLE };
 
 struct request {
@@ -21,6 +22,8 @@ struct request {
     uint64_t id, visits;
     uint32_t pages_or_index;
     uint64_t text_bytes;
+    uint32_t full_w, full_h, x, y, w, h;
+    uint64_t pixels;
 };
 
 struct reply {

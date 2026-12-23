@@ -1,12 +1,26 @@
 pkg_v1.Package(
     name: "hirsel.ai/pdf",
     version: "1.0.0",
-    min_hirsel: "0.5.0",
-    description: Some("PDF worker protocol and page facts."),
+    min_hirsel: "0.6.0",
+    description: Some("PDF worker protocol, page facts and rendering."),
     topics: Some(["pdf"]),
     charge: ChargeV1,
-    sources: [("frames.hirsel", "frames")],
+    sources: [("frames.hirsel", "frames"), ("render.hirsel", "frames")],
     dependencies: [
+        (
+            "image_core",
+            Published(
+                package: "hirsel.ai/image_core",
+                major: 1,
+                root: "sha256:de532e89d1b698d5eb9ac3e9baa0ab704550e4b32dd9442d0b6eefac4aab345b",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/codecs",
+                    rev: "f5f7bc3a0d451e6bb2dafb3d3f2ee68c84d612d4",
+                    dir: Some("image_core"),
+                ),
+                authority: [],
+            ),
+        ),
         ("std", Toolchain(package: "std", major: 1, authority: [])),
     ],
     tests: Some(Tests(

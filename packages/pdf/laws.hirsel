@@ -195,3 +195,116 @@ fn limit_matches_request() -> Result[(), ()] {
     reject(t, text)
     Ok(())
 }
+
+fn sheet(rotation: u8) -> frames.Page {
+    let v = frames.Box(left: -10.0, bottom: 20.0, right: -2.0, top: 24.0)
+    let swapped = rotation == 1 || rotation == 3
+    frames.Page(
+        width_pt: if swapped {
+            4.0
+        } else {
+            8.0
+        },
+        height_pt: if swapped {
+            8.0
+        } else {
+            4.0
+        },
+        rotation,
+        media: v,
+        visible: v,
+    )
+}
+
+@test
+fn visible_points_after_rotation() -> Result[(), ()] {
+    let middle = image_core.image.Region(left: 25.0, top: 25.0, right: 75.0, bottom: 75.0)
+    let mut body = bytes_of("0101030000000000000002000000000000000000")
+    for _ in 0u64 .. 8 {
+        list.append(mut body, b"\x80\x80\xff\xff")
+    }
+    let turns: List[u8] = [0, 1, 2, 3]
+    for turn in turns {
+        let r = result
+            .unwrap(frames.render_request(2, 1, [sheet(turn)], 1.0, middle, 8, 99000000, 55, 52))
+        if turn == 1 {
+            assert(
+                r.body
+                    == bytes_of(
+                        "01010300000000000000020000000005e69ec0000000010000000400000008000000010000000200000002000000040000000000000008",
+                    ),
+            )
+        }
+        let Painted(viewed) = result.unwrap(frames.decode(r.expected, body)).answer else {
+            fail("render")
+        }
+        let t = viewed.transform
+        assert(viewed.raster.width == t.area.width && viewed.raster.height == t.area.height)
+        assert(viewed.raster.rgba == list.slice(body, 20, 52))
+        let first = image_core.image.Rect(x: 0, y: 0, width: 1, height: 1)
+        let e = result.unwrap(image_core.image.source_area(t, first))
+        let x: f64 = if turn < 2 {
+            -8.0
+        } else {
+            -5.0
+        }
+        let y: f64 = if turn == 0 || turn == 3 {
+            23.0
+        } else {
+            22.0
+        }
+        assert(float.eq(e.left, x) && float.eq(e.right, x + 1.0))
+        assert(float.eq(e.top, y) && float.eq(e.bottom, y - 1.0))
+        boundaries(r, body)
+        let mut bad = clone(body)
+        bad[51] = 254
+        reject(r, bad)
+        final_answer(r, bytes_of("010103000000000000000201000000000000000004"), Forms)
+    }
+    Ok(())
+}
+
+@test
+fn region_rounding_and_budgets() -> Result[(), ()] {
+    let pages: List[frames.Page] = [sheet(0)]
+    let edges = image_core.image.Region(left: 9.0, top: 19.0, right: 99.0, bottom: 100.0)
+    // 8 by 4 at 1.26 rounds up to 11 by 6. The region spans [0,11) by [1,6).
+    let req = result.unwrap(frames.render_request(2, 1, pages, 1.26, edges, 55, 0, 55, 240))
+    assert(
+        list.slice(req.body, 23, 47)
+            == bytes_of("0000000b0000000600000000000000010000000b00000005"),
+    )
+    let Error(
+        Over(Limit(Pixels, 54, 55)),
+    ) = frames.render_request(2, 1, pages, 1.26, edges, 54, 0, 55, 240) else {
+        fail("pixels")
+    }
+    let Error(
+        Over(Limit(ReplyBytes, 239, 240)),
+    ) = frames.render_request(2, 1, pages, 1.26, edges, 55, 0, 55, 239) else {
+        fail("bytes")
+    }
+    let Error(
+        Over(Limit(RequestBytes, 54, 55)),
+    ) = frames.render_request(2, 1, pages, 1.26, edges, 55, 0, 54, 240) else {
+        fail("header")
+    }
+    let Error(
+        Over(Limit(Dimension, 65535, 65536)),
+    ) = frames.render_request(2, 1, pages, 8192.0, edges, 55, 0, 55, 240) else {
+        fail("dimension")
+    }
+    let Error(
+        Over(NoPage(2, 1)),
+    ) = frames.render_request(2, 2, pages, 1.26, edges, 55, 0, 55, 240) else {
+        fail("page")
+    }
+    let Error(BadRequest) = frames.render_request(2, 1, pages, 0.0, edges, 55, 0, 55, 240) else {
+        fail("scale")
+    }
+    let empty = image_core.image.Region(left: 10.0, top: 0.0, right: 10.0, bottom: 100.0)
+    let Error(BadRequest) = frames.render_request(2, 1, pages, 1.0, empty, 55, 0, 55, 240) else {
+        fail("empty")
+    }
+    Ok(())
+}

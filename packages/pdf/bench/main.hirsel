@@ -106,7 +106,7 @@ pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
         if n == 0 {
             break
         }
-        if n + list.len(data) > 8192 {
+        if n + list.len(data) > 4194304 {
             return Error(Exit(status: 65))
         }
         list.append(mut data, list.slice(part, 0, n))
@@ -118,7 +118,91 @@ pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
     visited += denied(mut c, Damaged)
     visited += denied(mut c, Protected)
     visited += denied(mut c, Unsupported)
+    visited += render(mut c)
     result.unwrap(std.cursor.end(c))
     stdout.write(out, "visited \(visited)\n") ?=> |_| Exit(status: 74)
     Ok(())
+}
+
+fn render(mut c: std.cursor.Cursor) -> u64 {
+    let open = frame(mut c)
+    let file = list.slice(open, 23, list.len(open))
+    let req = result.unwrap(pdf.frames.open_request(file, 40, 100000000, 2048))
+    assert(req.body == open)
+    let records = result.unwrap(std.cursor.take_bytes(mut c, 11 * (4 + 55)))
+    let mut sent = std.cursor.new(records)
+    let reply = result.unwrap(pdf.frames.decode(req.expected, frame(mut c)))
+    let Opened(pages) = reply.answer else {
+        fail("page facts")
+    }
+    assert(list.len(pages) == 6)
+    let mut visited = reply.visited
+    let ids: List[u32] = [1, 2, 3, 4, 6, 5]
+    let checks: List[u32] = [0x98712990, 0xb5f2b9df, 0xe938d794, 0x87fc133d, 0xb1548862]
+    let mut id = 2u64
+    for k in 0u64 .. 6 {
+        let p = ids[k]
+        let full = result
+            .unwrap(pdf.frames.render_request(
+            id,
+            p,
+            pages,
+            1.5,
+            image_core.image.Region(left: 0.0, top: 0.0, right: 100.0, bottom: 100.0),
+            16777216,
+            101000000 - id * 1000000,
+            55,
+            540020,
+        ))
+        assert(full.body == frame(mut sent))
+        let body = result.unwrap(std.cursor.take_frame(mut c, U32Be, 540020))
+        let page = result.unwrap(pdf.frames.decode(full.expected, body))
+        visited += page.visited
+        if p == 5 {
+            let Final(Forms) = page.answer else {
+                fail("widget")
+            }
+            break
+        }
+        let Painted(whole) = page.answer else {
+            fail("full page")
+        }
+        let pixels = view whole.raster.rgba
+        assert(std.crc32.update(0, pixels, 0, list.len(pixels)) == checks[k])
+        id += 1
+        let crop = result
+            .unwrap(pdf.frames.render_request(
+            id,
+            p,
+            pages,
+            1.5,
+            image_core.image.Region(left: 28.0, top: 20.0, right: 90.0, bottom: 80.0),
+            50220,
+            101000000 - id * 1000000,
+            55,
+            200900,
+        ))
+        assert(crop.body == frame(mut sent))
+        let cut = result.unwrap(std.cursor.take_frame(mut c, U32Be, 200900))
+        let partial = result.unwrap(pdf.frames.decode(crop.expected, cut))
+        visited += partial.visited
+        let Painted(part) = partial.answer else {
+            fail("region")
+        }
+        let a = part.transform.area
+        let stride: u64 = int.widen(whole.raster.width)
+        let x: u64 = int.widen(a.x)
+        let y: u64 = int.widen(a.y)
+        let w: u64 = int.widen(a.width)
+        let h: u64 = int.widen(a.height)
+        for row in 0u64 .. h {
+            let start = 4 * ((y + row) * stride + x)
+            assert(
+                list.slice(part.raster.rgba, 4 * row * w, 4 * (row + 1) * w)
+                    == list.slice(pixels, start, start + 4 * w),
+            )
+        }
+        id += 1
+    }
+    visited
 }

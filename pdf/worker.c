@@ -1,6 +1,8 @@
 // One document per process. No path input, form environment or script engine.
 #include "frames.h"
+#include "fpdf_annot.h"
 #include "fpdf_edit.h"
+#include "fpdf_progressive.h"
 #include "fpdf_formfill.h"
 #include "fpdf_text.h"
 #include "fpdf_transformpage.h"
@@ -229,6 +231,85 @@ static struct reply read_text(struct document *doc, struct request req) {
     return r;
 }
 
+static FPDF_BOOL uninterrupted(IFSDK_PAUSE *pause) {
+    (void)pause;
+    return 0;
+}
+
+static struct reply paint(struct source *source, FPDF_PAGE page, struct request req,
+                          uint32_t bytes) {
+    int count = FPDFPage_GetAnnotCount(page);
+    if (count < 0) return refused(DAMAGED);
+    for (int i = 0; i < count; ++i) {
+        FPDF_ANNOTATION a = FPDFPage_GetAnnot(page, i);
+        if (!a) return refused(DAMAGED);
+        int type = FPDFAnnot_GetSubtype(a);
+        FPDFPage_CloseAnnot(a);
+        if (type == FPDF_ANNOT_WIDGET) return refused(FORMS);
+    }
+
+    if (source->denied) return failure(INTERNAL);
+    uint8_t *rgba = malloc(bytes);
+    if (!rgba) return failure(ALLOCATION);
+    // PDFium can rasterize a clipped glyph differently. Give every pixel
+    // the same device origin and clip in both the whole and partial views.
+    enum { TILE = 256, GUARD = 16, SIDE = TILE + 2 * GUARD };
+    static uint8_t scratch[SIDE * SIDE * 4];
+    FPDF_BITMAP bitmap = FPDFBitmap_CreateEx(SIDE, SIDE, FPDFBitmap_BGRx, scratch, SIDE * 4);
+    if (!bitmap) {
+        free(rgba);
+        return failure(ALLOCATION);
+    }
+    IFSDK_PAUSE pause = {.version = 1, .NeedToPauseNow = uninterrupted};
+    uint32_t right = req.x + req.w, bottom = req.y + req.h;
+    for (uint32_t y = req.y / TILE * TILE; y < bottom; y += TILE) {
+        for (uint32_t x = req.x / TILE * TILE; x < right; x += TILE) {
+            memset(scratch, 255, sizeof scratch);
+            int status = FPDF_RenderPageBitmap_Start(bitmap, page, GUARD - (int)x, GUARD - (int)y,
+                                                     req.full_w, req.full_h, 0, FPDF_ANNOT, &pause);
+            while (status == FPDF_RENDER_TOBECONTINUED)
+                status = FPDF_RenderPage_Continue(page, &pause);
+            FPDF_RenderPage_Close(page);
+            if (status != FPDF_RENDER_DONE || source->denied) {
+                FPDFBitmap_Destroy(bitmap);
+                free(rgba);
+                return failure(INTERNAL);
+            }
+            uint32_t left = x < req.x ? req.x : x;
+            uint32_t top = y < req.y ? req.y : y;
+            for (uint32_t j = top; j < bottom && j < y + TILE; ++j) {
+                uint8_t *dst = rgba + ((j - req.y) * req.w + left - req.x) * 4;
+                const uint8_t *src = scratch + ((j - y + GUARD) * SIDE + left - x + GUARD) * 4;
+                for (uint32_t i = left; i < right && i < x + TILE; ++i) {
+                    dst[0] = src[2];
+                    dst[1] = src[1];
+                    dst[2] = src[0];
+                    dst[3] = 255;
+                    src += 4;
+                    dst += 4;
+                }
+            }
+        }
+    }
+    FPDFBitmap_Destroy(bitmap);
+    return (struct reply){.payload = rgba, .size = bytes};
+}
+
+static struct reply render(struct document *doc, struct request req) {
+    _Static_assert(MAX_PIXELS <= (UINT32_MAX - RESPONSE) / 4, "RGBA reply must fit u32");
+    if (req.pages_or_index > doc->count)
+        return (struct reply){.status = FINAL, .reason = NO_PAGE, .allowed = doc->count};
+    uint32_t dim = req.full_w > req.full_h ? req.full_w : req.full_h;
+    if (dim > MAX_DIMENSION) return limit(DIMENSION, MAX_DIMENSION, dim);
+    uint64_t pixels = (uint64_t)req.w * req.h;
+    if (pixels > req.pixels) return limit(PIXELS, req.pixels, pixels);
+    FPDF_PAGE page = FPDF_LoadPage(doc->handle, (int)req.pages_or_index - 1);
+    if (!page) return refused(DAMAGED);
+    struct reply r = paint(&doc->src, page, req, (uint32_t)(pixels * 4));
+    FPDF_ClosePage(page);
+    return r;
+}
+
 static bool send_reply(struct request req, uint64_t visited, struct reply r) {
     uint8_t header[MAX_HEADER];
     size_t n = encode(header, req, visited, r);
@@ -242,13 +323,13 @@ static bool send_reply(struct request req, uint64_t visited, struct reply r) {
 static int serve(struct document *doc) {
     uint64_t remaining = UINT64_MAX;
     for (uint64_t next = 1; ; ++next) {
-        uint8_t buf[TEXT_SIZE];
+        uint8_t buf[RENDER_SIZE];
         size_t got = fread(buf, 1, 4, stdin);
         if (!got && feof(stdin) && !ferror(stdin)) return 0;
         if (got != 4) return 1;
         uint32_t size = read32(buf);
         if (!valid_size(size, next)) return 1;
-        size_t fixed = next == 1 ? REQUEST : TEXT_SIZE;
+        size_t fixed = next == 1 ? REQUEST : size;
         struct request req;
         if (fread(buf, 1, fixed, stdin) != fixed ||
             !decode(buf, size, next, remaining, &req)) return 1;
@@ -266,7 +347,7 @@ static int serve(struct document *doc) {
             }
             r = open_document(doc, req.pages_or_index);
         } else {
-            r = read_text(doc, req);
+            r = req.op == RENDER ? render(doc, req) : read_text(doc, req);
         }
         // A short read can look recoverable to PDFium. Never keep a document
         // or publish any result from a call that hit this boundary.

@@ -22,26 +22,40 @@ pub type Page: send + codec {
 
 pub type Text: send + codec = Found(String) | Empty | Unmappable
 
-pub type Budget: key + send + codec = InputBytes | Pages | VisitedBytes | TextBytes | RequestBytes
+pub type Budget: key + send + codec =
+    InputBytes
+    | Pages
+    | VisitedBytes
+    | TextBytes
+    | Pixels
+    | ReplyBytes
+    | RequestBytes
+    | Dimension
 
 pub type Refusal: key + send + codec =
     Damaged
     | Protected
     | Unsupported
+    | Forms
     | NoPage(u32, u32)
     | Limit(Budget, u64, u64)
     | Extraction
 
 pub type Failure: key + send = Protocol | Allocation | Internal
 
-pub type Answer: send = Opened(List[Page]) | Read(Text) | Final(Refusal) | Passing(Failure)
+pub type Answer: send =
+    Opened(List[Page])
+    | Read(Text)
+    | Painted(image_core.image.Rendered)
+    | Final(Refusal)
+    | Passing(Failure)
 
 pub type Reply: send {
     visited: u64,
     answer: Answer
 }
 
-type Operation = Open(u32) | TextPage(u32, u32, u64)
+type Operation = Open(u32) | TextPage(u32, u32, u64) | Render(image_core.image.SourceTransform, u64)
 
 pub opaque type Expected {
     id: u64,
@@ -184,6 +198,7 @@ fn success(mut c: std.cursor.Cursor, op: Operation) -> Result[Answer, std.cursor
             }
             Ok(Opened(take pages))
         },
+        Render(transform, size) => pixels(mut c, transform, size),
         TextPage(page, count, cap) => {
             if page > count {
                 return Error(Invalid)
@@ -228,6 +243,7 @@ fn exceeded(
         return Ok(Limit(VisitedBytes, allowed, asked))
     }
     match expected.op {
+        Render(_, _) => return Error(Invalid),
         Open(cap) => {
             if kind == 2 && allowed == int.widen(cap) && asked <= 2147483647 {
                 return Ok(Limit(Pages, allowed, asked))
@@ -252,6 +268,11 @@ fn refusal(
         return exceeded(mut c, expected, visited)
     }
     match expected.op {
+        Render(_, _) => match reason {
+            1 => Ok(Damaged),
+            4 => Ok(Forms),
+            _ => Error(Invalid),
+        },
         Open(_) => match reason {
             1 => Ok(Damaged),
             2 => Ok(Protected),
@@ -283,7 +304,8 @@ fn parse(expected: Expected, body: Bytes) -> Result[Reply, std.cursor.Error] {
     let visited: u64 = std.cursor.take_be(mut c)?
     let wanted: u8 = match expected.op {
         Open(_) => 1,
-        TextPage(_, _, _) => 2
+        TextPage(_, _, _) => 2,
+        Render(_, _) => 3,
     }
     if version != 1
         || codec_id != 1

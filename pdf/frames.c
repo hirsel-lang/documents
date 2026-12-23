@@ -13,17 +13,30 @@ static uint64_t read64(const uint8_t *p) {
 
 bool valid_size(uint32_t size, uint64_t next) {
     if (next == 1) return size >= REQUEST && size <= REQUEST + MAX_INPUT;
-    return next != 0 && size == TEXT_SIZE;
+    return next != 0 && (size == TEXT_SIZE || size == RENDER_SIZE);
 }
 
 // The caller reads only the fixed fields here. The rest of Open is opaque.
 bool decode(const uint8_t *p, uint32_t size, uint64_t next, uint64_t remaining,
             struct request *out) {
     if (!valid_size(size, next) || p[0] != 1 || p[1] != 1 ||
-        p[2] != (next == 1 ? OPEN : TEXT) || read64(p + 3) != next ||
+        p[2] != (next == 1 ? OPEN : size == TEXT_SIZE ? TEXT : RENDER) || read64(p + 3) != next ||
         read64(p + 11) > remaining) return false;
-    *out = (struct request){p[2], next, read64(p + 11), read32(p + 19), 0};
+    *out = (struct request){.op = p[2], .id = next, .visits = read64(p + 11),
+                            .pages_or_index = read32(p + 19)};
     if (next == 1) return out->pages_or_index <= MAX_PAGES;
+    if (out->op == RENDER) {
+        out->full_w = read32(p + 23);
+        out->full_h = read32(p + 27);
+        out->x = read32(p + 31);
+        out->y = read32(p + 35);
+        out->w = read32(p + 39);
+        out->h = read32(p + 43);
+        out->pixels = read64(p + 47);
+        return out->pages_or_index && out->w && out->h && out->x < out->full_w &&
+               out->y < out->full_h && out->w <= out->full_w - out->x &&
+               out->h <= out->full_h - out->y && out->pixels <= MAX_PIXELS;
+    }
     out->text_bytes = read64(p + 23);
     return out->pages_or_index != 0 && out->text_bytes <= MAX_TEXT;
 }

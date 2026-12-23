@@ -1,0 +1,114 @@
+pub const MAX_DIMENSION: u64 = 65535
+
+pub const MAX_PIXELS: u64 = 16777216
+
+fn dimension(points: f32, scale: f64) -> Result[u32, EncodeError] {
+    let n: u64 = float.to_int(float.ceil(float.widen(points) * scale)) ?=> |_| BadRequest
+    if n == 0 {
+        return Error(BadRequest)
+    }
+    if n > MAX_DIMENSION {
+        return Error(Over(Limit(Dimension, MAX_DIMENSION, n)))
+    }
+    Ok(int.narrow(n))
+}
+
+/// Scale is displayed pixels per point. Both byte budgets count frame bodies.
+pub fn render_request(
+    id: u64,
+    page: u32,
+    pages: List[Page],
+    scale: f64,
+    edges: image_core.image.Region,
+    max_pixels: u64,
+    visits: u64,
+    remaining: u64,
+    reply_bytes: u64,
+) -> Result[Request, EncodeError] {
+    let count = list.len(pages)
+    if id < 2
+        || page == 0
+        || count == 0
+        || count > int.widen(MAX_PAGES)
+        || !std.float.is_finite(scale)
+        || !float.gt(scale, 0.0) {
+        return Error(BadRequest)
+    }
+    let index: u64 = int.widen(page)
+    if index > count {
+        return Error(Over(NoPage(page, int.narrow(count))))
+    }
+    let p = pages[index - 1]
+    let orientation: u8 = match p.rotation {
+        0 => 1,
+        1 => 6,
+        2 => 3,
+        3 => 8,
+        _ => return Error(BadRequest),
+    }
+    let displayed = image_core.image.Size(
+        width: dimension(p.width_pt, scale)?,
+        height: dimension(p.height_pt, scale)?,
+    )
+    let area = image_core.image.region_rect(displayed, edges) ?=> |_| BadRequest
+    let cap = order.min(max_pixels, MAX_PIXELS)
+    let w: u64 = int.widen(area.width)
+    let h: u64 = int.widen(area.height)
+    let n = w * h
+    if n > cap {
+        return Error(Over(Limit(Pixels, cap, n)))
+    }
+    if remaining < 55 {
+        return Error(Over(Limit(RequestBytes, remaining, 55)))
+    }
+    if reply_bytes < 20 + 4 * n {
+        return Error(Over(Limit(ReplyBytes, reply_bytes, 20 + 4 * n)))
+    }
+    let v = p.visible
+    let transform = image_core.image.SourceTransform(
+        pixels: image_core.image.Size(width: area.width, height: area.height),
+        area,
+        displayed,
+        orientation,
+        source: image_core.image.SourceEdges(
+            left: float.widen(v.left),
+            top: float.widen(v.top),
+            right: float.widen(v.right),
+            bottom: float.widen(v.bottom),
+        ),
+    )
+    let mut body = header(3, id, visits, 55)
+    list.put_word_be(mut body, page)
+    list.put_word_be(mut body, displayed.width)
+    list.put_word_be(mut body, displayed.height)
+    list.put_word_be(mut body, area.x)
+    list.put_word_be(mut body, area.y)
+    list.put_word_be(mut body, area.width)
+    list.put_word_be(mut body, area.height)
+    list.put_word_be(mut body, cap)
+    Ok(Request(body: take body, expected: Expected(id, visits, op: Render(transform, n * 4))))
+}
+
+fn pixels(
+    mut c: std.cursor.Cursor,
+    transform: image_core.image.SourceTransform,
+    size: u64,
+) -> Result[Answer, std.cursor.Error] {
+    if std.cursor.remaining(c) != size {
+        return Error(Invalid)
+    }
+    let data = std.cursor.take_bytes(mut c, size)?
+    let mut i = 3u64
+    while i < size {
+        if data[i] != 255 {
+            return Error(Invalid)
+        }
+        i += 4
+    }
+    let raster = image_core.image.Raster(
+        width: transform.area.width,
+        height: transform.area.height,
+        rgba: clone(data),
+    )
+    Ok(Painted(image_core.image.Rendered(raster: take raster, transform)))
+}

@@ -20,6 +20,19 @@ while loading pages for their geometry. A text result distinguishes native
 text, an empty page, missing Unicode mapping and extraction failure. Preserve
 line endings and whitespace.
 
+For `frames.render_request`, pass the pages from Open, a positive scale
+in pixels per point and an `image_core.image.Region` in displayed percent.
+Use (0, 0, 100, 100) for the full page. Full dimensions round up. Starts
+round down and ends round up. The pixel budget applies to the selected
+rectangle. Pass remaining request and reply bytes excluding the outer lengths.
+The request needs 55 bytes and a successful reply needs 20 plus four bytes
+per pixel. The session must still bound error replies before allocation.
+
+`Painted` contains an `image_core.image.Rendered`. Use
+`image_core.image.source_area` with its transform and a rectangle in raster
+pixels to recover edges in original page points (y increases upwards).
+A widget on the requested page refuses that render as `Forms`.
+
 Run `hirsel test packages/pdf --all` from the workspace root. The laws check
 the wire layout against hand-encoded fields, each cut of fixed-length replies,
 trailing data, geometry, UTF-8, budget and error details. The
