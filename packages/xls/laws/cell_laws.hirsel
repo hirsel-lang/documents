@@ -330,6 +330,15 @@ fn hidden_rows_and_columns_are_marked_and_still_read() -> Result[(), xls.Error] 
     Ok(())
 }
 
+fn shown_as(cell: workbook.Cell) -> String {
+    match cell.display {
+        Unformatted => "",
+        Exact(text) => "=\(text)",
+        Approximate(text) => "~\(text)",
+        Unsupported(reason) => "?\(reason)",
+    }
+}
+
 @test
 fn only_the_first_cell_of_a_merge_keeps_its_value() -> Result[(), xls.Error] {
     let mut cells: Bytes = list.new()
@@ -389,6 +398,11 @@ fn styles_lead_to_formats_and_the_workbook_to_its_date_system() -> Result[(), xl
         assert(style.index == Some(i))
         assert((style.format_id, clone(style.format_code)) == expected[i])
     }
+    // Day 7 of the 1904 system is 8 January.
+    let shown = ["~7", "?locale", "=0007", "=8/1", "?unknown format"]
+    for i in 0u64 .. 5 {
+        assert(shown_as(s.cells[i]) == shown[i])
+    }
     let plain = select(one_sheet(list.new(), cells), "A1:D1")?
     assert(plain.date_system == Some(Excel1900))
     Ok(())
@@ -433,17 +447,21 @@ fn limits_bound_the_region_and_the_copied_text() -> Result[(), xls.Error] {
     list.fill(mut table, 100, 0x61)
     let mut globals: Bytes = list.new()
     record(mut globals, 0x00fc, table)
+    let mut style: Bytes = list.new()
+    list.fill(mut style, 20, 0)
+    record(mut globals, 0x00e0, style)
     let mut cells: Bytes = list.new()
     shared_cell(mut cells, 0, 0, 0)
     shared_cell(mut cells, 0, 1, 0)
     let mut book = xls.open(one_sheet(globals, cells), xls.limits())?
     let mut budget = xls.limits()
-    budget.text_bytes = 200
+    // Each cell has its text and the same text as shown.
+    budget.text_bytes = 400
     budget.cells = 2
     let _ = xls.read(mut book, 0, area_of("A1:B1"), budget)?
     assert(refused(xls.read(mut book, 0, area_of("A1:C1"), budget)) == Region(CellLimit))
-    budget.text_bytes = 199
-    assert(refused(xls.read(mut book, 0, area_of("A1:B1"), budget)) == TextLimit(allowed: 199))
+    budget.text_bytes = 399
+    assert(refused(xls.read(mut book, 0, area_of("A1:B1"), budget)) == TextLimit(allowed: 399))
     let _ = xls.read(mut book, 0, area_of("IV65536:IV65536"), budget)?
     assert(refused(xls.read(mut book, 0, area_of("IW1:IW1"), budget)) == OutsideGrid)
     assert(refused(xls.read(mut book, 0, area_of("A65537:A65537"), budget)) == OutsideGrid)

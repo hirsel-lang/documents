@@ -1,8 +1,8 @@
 //! Excel 97-2003 workbooks (MS-XLS), read from a byte string. No formula, macro or link is run.
 
 /// `sheets` bounds the sheet list and `cells` the area of one `read`. `text_bytes` bounds the
-/// strings, format codes and formulas that one `read` copies into its result, because many cells
-/// can refer to one long string.
+/// strings, format codes, formulas and display text that one `read` puts into its result, because
+/// many cells can refer to one long string.
 pub type Limits {
     container: ole2.Limits,
     sheets: u64,

@@ -110,6 +110,17 @@ pub fn read(
         }
     }
     let merges = cover(l, mut out)?
+    for slot in 0 .. count {
+        let shown = displayed(out.cells[slot], book.dates)
+        let size = match shown {
+            Exact(text) => string.byte_len(text),
+            Approximate(text) => string.byte_len(text),
+            Unsupported(reason) => string.byte_len(reason),
+            Unformatted => 0u64
+        }
+        charge(mut out, size)?
+        out.cells[slot].display = take shown
+    }
     let mut hidden_rows: List[u64] = list.new()
     for row in area.first.row .. area.last.row + 1 {
         let hidden = if row <= list.len(l.hidden_rows) {
@@ -138,6 +149,32 @@ pub fn read(
         merges: take merges,
         cells: take cells,
     ))
+}
+
+fn displayed(cell: workbook.Cell, dates: workbook.DateSystem) -> workbook.Display {
+    match cell.content {
+        Literal(value) => shown(value, cell.style, dates),
+        Calculated(workbook.Formula(cache: Cached(value), ..)) => shown(value, cell.style, dates),
+        _ => Unformatted,
+    }
+}
+
+/// A binary number is formatted from the shortest decimal that gives the same double.
+fn shown(
+    value: workbook.Value,
+    style: workbook.Style,
+    dates: workbook.DateSystem,
+) -> workbook.Display {
+    if style.format_id == None {
+        return Unsupported("unknown format")
+    }
+    let caps = workbook.DisplayLimits(format_bytes: 1024, result_bytes: 32767)
+    if let Numeric(n) = value {
+        if let Some(decoded) = number(n) {
+            return workbook.display(Numeric(Lexeme("\(decoded)")), style, Some(dates), caps)
+        }
+    }
+    workbook.display(value, style, Some(dates), caps)
 }
 
 /// Builds the sheet's index on first use and returns the bytes visited for it.
