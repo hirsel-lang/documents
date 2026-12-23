@@ -10,5 +10,7 @@ pkg_v1.Workspace(
         "packages/workbook",
         "packages/workbook/bench",
         "packages/xls",
+        "packages/xlsx",
+        "packages/xlsx/bench",
     ],
 )

@@ -1,0 +1,544 @@
+const ROWS: u64 = 1048576
+
+const COLS: u64 = 16384
+
+type Pending {
+    active: bool,
+    at: workbook.Address,
+    original: Option[String],
+    kind: String,
+    style: Option[u64],
+    has_value: bool,
+    value: String,
+    has_formula: bool,
+    formula: String,
+    shared: Option[u64]
+}
+
+type Column {
+    lo: u64,
+    hi: u64,
+    hidden: bool
+}
+
+type Metadata {
+    ordered: bool,
+    merges: List[workbook.Region],
+    columns: List[Column],
+    bytes: u64
+}
+
+type Scan {
+    meta: Metadata,
+    verified: bool,
+    prefix: bool,
+    row: u64,
+    column: u64,
+    pending: Pending,
+    used: u64,
+    result: workbook.Selection,
+    seen: List[bool],
+    covered: List[bool],
+    hidden: List[bool],
+    columns: List[bool],
+    data: bool
+}
+
+fn empty() -> Pending {
+    Pending(
+        active: false,
+        at: workbook.Address(row: 0, column: 0),
+        original: None,
+        kind: "",
+        style: None,
+        has_value: false,
+        value: "",
+        has_formula: false,
+        formula: "",
+        shared: None,
+    )
+}
+
+fn outside(at: workbook.Address) -> bool {
+    at.row == 0 || at.row > ROWS || at.column == 0 || at.column > COLS
+}
+
+fn inside(area: workbook.Region, at: workbook.Address) -> bool {
+    at.row >= area.first.row
+        && at.row <= area.last.row
+        && at.column >= area.first.column
+        && at.column <= area.last.column
+}
+
+fn offset(area: workbook.Region, at: workbook.Address) -> u64 {
+    (at.row - area.first.row) * (area.last.column - area.first.column + 1)
+        + at.column -
+        area.first.column
+}
+
+fn style(
+    idx: Index,
+    source: Option[u64],
+    mut used: u64,
+    cap: u64,
+) -> Result[workbook.Style, Error] {
+    let n = match source {
+        Some(i) => i,
+        None => 0u64
+    }
+    if n >= list.len(idx.styles) {
+        if n != 0 {
+            return Error(Invalid("style index"))
+        }
+        return Ok(workbook.Style(index: source, format_id: None, format_code: None))
+    }
+    let id = idx.styles[n]
+    let mut format_code: Option[String] = None
+    if let Some(code) = map.get(idx.codes, id) {
+        charge(mut used, string.byte_len(code), cap, "text_bytes")?
+        format_code = Some(string.from(code))
+    }
+    Ok(workbook.Style(index: source, format_id: Some(id), format_code: take format_code))
+}
+
+// Validate the decimal spelling without rounding it or imposing a binary exponent range.
+fn decimal(s: String) -> bool {
+    let b = string.as_bytes(s)
+    let n = list.len(b)
+    let mut i = 0u64
+    if i < n && (b[i] == b'+' || b[i] == b'-') {
+        i += 1
+    }
+    let start = i
+    while i < n && int.is_ascii_digit(b[i]) {
+        i += 1
+    }
+    let whole = i > start
+    if i < n && b[i] == b'.' {
+        i += 1
+        let point = i
+        while i < n && int.is_ascii_digit(b[i]) {
+            i += 1
+        }
+        if !whole && i == point {
+            return false
+        }
+    } else if !whole {
+        return false
+    }
+    if i < n && (b[i] == b'e' || b[i] == b'E') {
+        i += 1
+        if i < n && (b[i] == b'+' || b[i] == b'-') {
+            i += 1
+        }
+        let exponent = i
+        while i < n && int.is_ascii_digit(b[i]) {
+            i += 1
+        }
+        if i == exponent {
+            return false
+        }
+    }
+    i == n
+}
+
+fn value(p: Pending, idx: Index, mut used: u64, cap: u64) -> Result[workbook.Cache, Error] {
+    if !p.has_value {
+        return Ok(Missing)
+    }
+    if p.kind == "str" || p.kind == "inlineStr" {
+        return Ok(Cached(Text(string.from(p.value))))
+    }
+    if p.value == "" {
+        return Ok(CachedBlank)
+    }
+    if p.kind == "s" {
+        let n = number(p.value)?
+        if n >= list.len(idx.strings) {
+            return Error(Invalid("shared string index"))
+        }
+        let s = idx.strings[n]
+        charge(mut used, string.byte_len(s), cap, "text_bytes")?
+        return Ok(Cached(Text(string.from(s))))
+    }
+    if p.kind == "b" {
+        return Ok(Cached(Boolean(flag(p.value)?)))
+    }
+    if p.kind == "e" {
+        return Ok(Cached(ErrorValue(string.from(p.value))))
+    }
+    if p.kind == "d" {
+        return Ok(Cached(DateTime(string.from(p.value))))
+    }
+    if p.kind != "n" {
+        return Error(Unsupported(string.from(p.kind)))
+    }
+    if !decimal(p.value) {
+        return Error(Invalid("numeric cell"))
+    }
+    Ok(Cached(Numeric(Lexeme(string.from(p.value)))))
+}
+
+fn content(p: Pending, idx: Index, mut used: u64, cap: u64) -> Result[workbook.Content, Error] {
+    let stored = value(p, idx, mut used, cap)?
+    if p.has_formula {
+        let text: Option[String] = if p.formula == "" {
+            None
+        } else {
+            Some(string.from(p.formula))
+        }
+        return Ok(Calculated(workbook.Formula(
+            text: take text,
+            tokens: None,
+            shared_index: p.shared,
+            cache: take stored,
+        )))
+    }
+    if let Cached(take data) = stored {
+        return Ok(Literal(take data))
+    }
+    Ok(Blank)
+}
+
+fn start_cell(mut s: Scan, node: xml.Element) -> Result[(), Error] {
+    let original = attr(node, "r")
+    let at = match original {
+        Some(label) => workbook.parse_a1(label) ?=> |_| Invalid("cell address"),
+        None => workbook.Address(row: s.row, column: s.column + 1),
+    }
+    if outside(at) || at.row != s.row {
+        return Error(Invalid("cell coordinates"))
+    }
+    s.column = at.column
+    if !inside(s.result.region, at) {
+        return Ok(())
+    }
+    let i = offset(s.result.region, at)
+    if s.seen[i] {
+        return Error(Invalid("duplicate cell"))
+    }
+    s.seen[i] = true
+    s.pending = empty()
+    s.pending.active = true
+    s.pending.at = at
+    s.pending.original = take original
+    s.pending.kind = field(node, "t", "n")
+    if let Some(raw) = attr(node, "s") {
+        s.pending.style = Some(number(raw)?)
+    }
+    Ok(())
+}
+
+fn capture(mut s: Scan, path: String, event: xml.Event, idx: Index, cap: u64) -> Result[(), Error] {
+    if let Start(node) = event {
+        if path == "/worksheet/sheetData/row/c/f" {
+            if s.pending.has_formula {
+                return Error(Invalid("duplicate formula"))
+            }
+            s.pending.has_formula = true
+            if let Some(si) = attr(node, "si") {
+                s.pending.shared = Some(number(si)?)
+            }
+        }
+        if path == "/worksheet/sheetData/row/c/v" || path == "/worksheet/sheetData/row/c/is" {
+            if s.pending.has_value {
+                return Error(Invalid("duplicate value"))
+            }
+            s.pending.has_value = true
+        }
+    }
+    if let Text(text) = event {
+        if path == "/worksheet/sheetData/row/c/f" {
+            charge(mut s.used, string.byte_len(text), cap, "text_bytes")?
+            string.push(mut s.pending.formula, text)
+        }
+        if path == "/worksheet/sheetData/row/c/v"
+            || path == "/worksheet/sheetData/row/c/is/t"
+            || path == "/worksheet/sheetData/row/c/is/r/t" {
+            charge(mut s.used, string.byte_len(text), cap, "text_bytes")?
+            string.push(mut s.pending.value, text)
+        }
+    }
+    if let End(_) = event {
+        if path == "/worksheet/sheetData/row/c" {
+            let i = offset(s.result.region, s.pending.at)
+            let data = content(s.pending, idx, mut s.used, cap)?
+            let fmt = style(idx, s.pending.style, mut s.used, cap)?
+            s.result.cells[i].original_a1 = clone(s.pending.original)
+            s.result.cells[i].content = take data
+            s.result.cells[i].style = take fmt
+            s.pending.active = false
+        }
+    }
+    Ok(())
+}
+
+fn merge(mut s: Scan, span: workbook.Region) -> Result[(), Error] {
+    let area = s.result.region
+    let a = std.order.max(area.first.row, span.first.row)
+    let b = std.order.min(area.last.row, span.last.row)
+    let left = std.order.max(area.first.column, span.first.column)
+    let right = std.order.min(area.last.column, span.last.column)
+    if a > b || left > right {
+        return Ok(())
+    }
+    for r in a .. b + 1 {
+        for c in left .. right + 1 {
+            let at = workbook.Address(row: r, column: c)
+            let i = offset(area, at)
+            if s.covered[i] {
+                return Error(Invalid("overlapping merges"))
+            }
+            s.covered[i] = true
+        }
+    }
+    list.push(mut s.result.merges, span)
+    Ok(())
+}
+
+fn sheet_event(
+    mut s: Scan,
+    path: String,
+    event: xml.Event,
+    idx: Index,
+    caps: Limits,
+) -> Result[(), Error] {
+    if let Start(node) = event {
+        let area = s.result.region
+        if path == "/worksheet/sheetData" {
+            if s.data {
+                return Error(Invalid("duplicate sheetData"))
+            }
+            s.data = true
+        }
+        if path == "/worksheet/sheetData/row" {
+            let prior = s.row
+            s.row = if let Some(r) = attr(node, "r") {
+                number(r)?
+            } else {
+                s.row + 1
+            }
+            if s.row == 0 || s.row > ROWS {
+                return Error(Invalid("row number"))
+            }
+            if s.row <= prior {
+                s.meta.ordered = false
+            }
+            s.column = 0
+            if s.row >= area.first.row
+                && s.row <= area.last.row
+                && flag(field(node, "hidden", "0"))? {
+                s.hidden[s.row - area.first.row] = true
+            }
+        }
+        if path == "/worksheet/sheetData/row/c" {
+            return start_cell(mut s, node)
+        }
+        if !s.verified && path == "/worksheet/mergeCells/mergeCell" {
+            let span = workbook.area(field(node, "ref", "")) ?=> |_| Invalid("merge reference")
+            if outside(span.last) {
+                return Error(Invalid("merge coordinates"))
+            }
+            charge(mut s.meta.bytes, 32, caps.index_bytes, "index_bytes")?
+            list.push(mut s.meta.merges, span)
+        }
+        if !s.verified && path == "/worksheet/cols/col" {
+            let lo = number(field(node, "min", ""))?
+            let hi = number(field(node, "max", ""))?
+            if lo == 0 || hi < lo || hi > COLS {
+                return Error(Invalid("column span"))
+            }
+            if let Some(previous) = list.last(s.meta.columns) {
+                if previous.hi >= lo {
+                    return Error(Invalid("overlapping or unordered columns"))
+                }
+            }
+            let hidden = flag(field(node, "hidden", "0"))?
+            charge(mut s.meta.bytes, 24, caps.index_bytes, "index_bytes")?
+            list.push(mut s.meta.columns, Column(lo: lo, hi: hi, hidden: hidden))
+        }
+    }
+    if s.pending.active {
+        capture(mut s, path, event, idx, caps.text_bytes)?
+    }
+    Ok(())
+}
+
+fn bits(n: u64) -> List[bool] {
+    let mut flags: List[bool] = list.with_capacity(n)
+    for _ in 0 .. n {
+        list.push(mut flags, false)
+    }
+    take flags
+}
+
+fn selection(
+    sheet: workbook.Sheet,
+    system: workbook.DateSystem,
+    area: workbook.Region,
+    size: u64,
+) -> Scan {
+    let mut cells: List[workbook.Cell] = list.with_capacity(size)
+    for r in area.first.row .. area.last.row + 1 {
+        for c in area.first.column .. area.last.column + 1 {
+            list.push(
+                mut cells,
+                workbook.Cell(
+                    address: workbook.Address(row: r, column: c),
+                    original_a1: None,
+                    content: Absent,
+                    style: workbook.Style(index: None, format_id: None, format_code: None),
+                    display: Unformatted,
+                ),
+            )
+        }
+    }
+    let result = workbook.Selection(
+        grid: workbook.Grid(sheet: clone(sheet), table: None),
+        date_system: Some(system),
+        visited: 0,
+        region: area,
+        hidden_rows: [],
+        hidden_columns: [],
+        merges: [],
+        cells: take cells,
+    )
+    Scan(
+        meta: Metadata(ordered: true, merges: [], columns: [], bytes: 0),
+        verified: false,
+        prefix: false,
+        row: 0,
+        column: 0,
+        pending: empty(),
+        used: 0,
+        result: take result,
+        seen: bits(size),
+        covered: bits(size),
+        hidden: bits(area.last.row - area.first.row + 1),
+        columns: bits(area.last.column - area.first.column + 1),
+        data: false,
+    )
+}
+
+fn finish_sheet(mut s: Scan, meta: Metadata) -> Result[(), Error] {
+    if !s.data {
+        return Error(Invalid("missing sheetData"))
+    }
+    let area = s.result.region
+    for span in meta.merges {
+        merge(mut s, span)?
+    }
+    for col in meta.columns {
+        let begin = std.order.max(col.lo, area.first.column)
+        let end = std.order.min(col.hi, area.last.column)
+        if begin <= end {
+            for c in begin .. end + 1 {
+                s.columns[c - area.first.column] = col.hidden
+            }
+        }
+    }
+    for i in 0 .. list.len(s.hidden) {
+        if s.hidden[i] {
+            list.push(mut s.result.hidden_rows, i + area.first.row)
+        }
+    }
+    for i in 0 .. list.len(s.columns) {
+        if s.columns[i] {
+            list.push(mut s.result.hidden_columns, i + area.first.column)
+        }
+    }
+    for span in s.result.merges {
+        if inside(area, span.first) {
+            s.covered[offset(area, span.first)] = false
+        }
+    }
+    for i in 0 .. list.len(s.covered) {
+        if s.covered[i] {
+            s.result.cells[i].content = Follower
+        }
+    }
+    Ok(())
+}
+
+/// Read an inclusive worksheet rectangle in row-major order. Sheet indices start
+/// at zero. The tighter of the job and call cell limits applies even on cache hits.
+pub fn read(
+    mut book: Book,
+    sheet: u64,
+    area: workbook.Region,
+    max_cells: u64,
+) -> Result[workbook.Selection, Error] waits {
+    if sheet >= list.len(book.index.sheets) {
+        return Error(OutOfRange(MissingSheet))
+    }
+    if outside(area.first) || outside(area.last) {
+        return Error(OutOfRange(OutsideGrid))
+    }
+    let n = workbook.cell_count(area, ROWS * COLS) ?=> |_| OutOfRange(ReversedArea)
+    let cap = std.order.min(book.caps.max_cells, max_cells)
+    if n > cap {
+        return Error(Limit("cells", cap, n))
+    }
+    if let Some(previous) = book.last {
+        if previous.grid.sheet.index == sheet && previous.region == area {
+            let mut found = clone(previous)
+            found.visited = 0
+            return Ok(take found)
+        }
+    }
+    let mut s = selection(book.index.sheets[sheet], book.index.system, area, n)
+    s.meta.bytes = book.index.bytes
+    if let Some(meta) = map.get(book.metadata, sheet) {
+        s.verified = true
+        s.prefix = meta.ordered
+    }
+    let before = book.scanned
+    scan_sheet(mut book.dir, mut book.scanned, book.index, book.caps, sheet, mut s)?
+    if !s.verified {
+        book.index.bytes = s.meta.bytes
+        map.insert(mut book.metadata, sheet, clone(s.meta))
+    }
+    finish_sheet(mut s, option.unwrap(map.get(book.metadata, sheet)))?
+    s.result.visited = book.scanned - before
+    book.last = Some(clone(s.result))
+    let Scan(result: take answer, ..) = take s
+    Ok(take answer)
+}
+
+fn scan_sheet(
+    mut dir: archive.zip.Directory,
+    mut scanned: u64,
+    idx: Index,
+    caps: Limits,
+    sheet: u64,
+    mut s: Scan,
+) -> Result[(), Error] waits {
+    scan_until(
+        mut dir,
+        idx.paths[sheet],
+        caps.xml_caps,
+        "worksheet",
+        mut scanned,
+        scoped fn(path: String, event: xml.Event) -> Result[bool, Error] {
+            sheet_event(mut s, path, event, idx, caps)?
+            // Only a complete, verified scan of this immutable member enables a prefix.
+            if s.prefix {
+                if let Start(_) = event {
+                    if path == "/worksheet/sheetData/row" && s.row > s.result.region.last.row {
+                        return Ok(true)
+                    }
+                }
+                if let End(_) = event {
+                    return Ok(
+                        path == "/worksheet/sheetData"
+                            || (
+                                path == "/worksheet/sheetData/row"
+                                    && s.row >= s.result.region.last.row
+                            ),
+                    )
+                }
+            }
+            Ok(false)
+        },
+    )
+}

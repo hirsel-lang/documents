@@ -1,0 +1,338 @@
+fn entry(take name: Bytes, take body: Bytes) -> archive.zip.Input {
+    archive.zip.Input(name: take name, method: Store, body: take body)
+}
+
+fn fixture(take sheet: Bytes) -> Bytes waits {
+    let inputs: List[
+        archive.zip.Input,
+    ] = [
+        entry(b"Grid/X", take sheet),
+        entry(
+            b"other",
+            b"<worksheet xmlns='http://purl.oclc.org/ooxml/spreadsheetml/main'><sheetData/></worksheet>",
+        ),
+        entry(
+            b"base/t",
+            b"<sst xmlns='http://purl.oclc.org/ooxml/spreadsheetml/main'><si><r><t>Part</t></r><rPh><t>ignored</t></rPh><r><t xml:space='preserve'> A</t></r></si></sst>",
+        ),
+        entry(
+            b"base/f",
+            b"<styleSheet xmlns='http://purl.oclc.org/ooxml/spreadsheetml/main'><numFmts><numFmt numFmtId='165' formatCode='00000'/></numFmts><cellXfs><xf numFmtId='0'/><xf numFmtId='165'/></cellXfs></styleSheet>",
+        ),
+        entry(
+            b"base/_rels/book.rels",
+            b"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='b' Type='http://purl.oclc.org/ooxml/officeDocument/relationships/worksheet' Target='/other'/><Relationship Id='a' Type='http://purl.oclc.org/ooxml/officeDocument/relationships/worksheet' Target='../grid/x'/><Relationship Id='s' Type='http://purl.oclc.org/ooxml/officeDocument/relationships/sharedStrings' Target='t'/><Relationship Id='f' Type='http://purl.oclc.org/ooxml/officeDocument/relationships/styles' Target='f'/></Relationships>",
+        ),
+        entry(
+            b"base/book",
+            b"<workbook xmlns='http://purl.oclc.org/ooxml/spreadsheetml/main' xmlns:q='http://purl.oclc.org/ooxml/officeDocument/relationships'><workbookPr date1904='true'/><sheets><sheet name='Stock' q:id='a' state='hidden'/><sheet name='Spare' q:id='b' state='veryHidden'/></sheets></workbook>",
+        ),
+        entry(
+            b"_rels/.rels",
+            b"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='d' Type='http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument' Target='base/book'/></Relationships>",
+        ),
+        entry(
+            b"[Content_Types].xml",
+            b"<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'><Override PartName='/base/book' ContentType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'/></Types>",
+        ),
+    ]
+    let mut data: Bytes = list.new()
+    let _ = result
+        .unwrap(archive.zip.write(
+        inputs,
+        archive.limits.defaults(),
+        false,
+        scoped fn(chunk: Bytes) -> Result[(), archive.limits.Error] {
+            list.append(mut data, chunk)
+            Ok(())
+        },
+    ))
+    take data
+}
+
+fn sheet(body: String) -> Bytes {
+    string.into_bytes(
+        "<worksheet xmlns='http://purl.oclc.org/ooxml/spreadsheetml/main'>\(body)</worksheet>",
+    )
+}
+
+fn book(body: String) -> xlsx.Book waits {
+    result.unwrap(xlsx.open(fixture(sheet(body)), xlsx.defaults()))
+}
+
+fn area(label: String) -> workbook.Region {
+    result.unwrap(workbook.area(label))
+}
+
+@test
+fn sparse_renamed_parts() -> Result[(), ()] waits {
+    let mut b = book(
+        "<dimension ref='A1:XFD1048576'/><sheetData><row r='4' hidden='1'><c r='B4' t='s'><v>0</v></c><c s='1'><v>7.00</v></c><c r='E4' s='1'/><c r='F4' t='inlineStr'><is><r><t>A&amp;</t></r><r><t>B</t></r></is></c><c t='b'><v>0</v></c></row><row r='1048576'><c r='XFD1048576' t='d'><v>2020-03-01</v></c></row></sheetData><cols><col min='2' max='3' hidden='true'/></cols>",
+    )
+    let names = xlsx.sheets(b)
+    assert(list.len(names) == 2 && names[0].name == "Stock" && names[1].name == "Spare")
+    assert(
+        names[0].visibility == Hidden
+            && names[1].visibility == VeryHidden
+            && xlsx.date_system(b) == Excel1904,
+    )
+    let block = result.unwrap(xlsx.read(mut b, 0, area("B4:G4"), 6))
+    assert(block.hidden_rows == [4] && block.hidden_columns == [2, 3])
+    assert(block.date_system == Some(Excel1904))
+    let Literal(Text(first)) = block.cells[0].content else {
+        fail("rich shared")
+    }
+    assert(first == "Part A")
+    let Literal(Numeric(Lexeme(raw))) = block.cells[1].content else {
+        fail("number")
+    }
+    assert(
+        raw == "7.00"
+            && block.cells[1].original_a1 == None
+            && block.cells[1].style.format_code == Some("00000"),
+    )
+    let Absent = block.cells[2].content else {
+        fail("gap")
+    }
+    let Blank = block.cells[3].content else {
+        fail("styled blank")
+    }
+    assert(block.cells[3].style.index == Some(1))
+    let Literal(Text(inline)) = block.cells[4].content else {
+        fail("rich inline")
+    }
+    assert(inline == "A&B")
+    let Literal(Boolean(false)) = block.cells[5].content else {
+        fail("false")
+    }
+    let far = result.unwrap(xlsx.read(mut b, 0, area("XFD1048576"), 1))
+    let Literal(DateTime(date)) = far.cells[0].content else {
+        fail("far corner")
+    }
+    assert(date == "2020-03-01")
+    let empty = result.unwrap(xlsx.read(mut b, 1, area("XFD1048576"), 1))
+    let Absent = empty.cells[0].content else {
+        fail("empty sheet")
+    }
+    Ok(())
+}
+
+@test
+fn formula_cache_states() -> Result[(), ()] waits {
+    let mut b = book(
+        "<sheetData><row><c><f t='shared' si='5'>1-1</f><v>0</v></c><c><f t='shared' si='5'/></c><c t='e'><f>1/0</f><v>#DIV/0!</v></c><c t='str'><f>F1</f><v/></c><c><f>1</f><v/></c></row></sheetData>",
+    )
+    let block = result.unwrap(xlsx.read(mut b, 0, area("A1:E1"), 5))
+    let Calculated(a) = block.cells[0].content else {
+        fail("formula")
+    }
+    assert(a.shared_index == Some(5) && a.text == Some("1-1"))
+    let Cached(Numeric(Lexeme(zero))) = a.cache else {
+        fail("zero")
+    }
+    assert(zero == "0")
+    let Calculated(second) = block.cells[1].content else {
+        fail("shared")
+    }
+    assert(second.shared_index == Some(5) && second.text == None)
+    let Missing = second.cache else {
+        fail("missing")
+    }
+    let Calculated(c) = block.cells[2].content else {
+        fail("error")
+    }
+    let Cached(ErrorValue(msg)) = c.cache else {
+        fail("cached error")
+    }
+    assert(msg == "#DIV/0!" && c.text == Some("1/0"))
+    let Calculated(d) = block.cells[3].content else {
+        fail("empty")
+    }
+    let Cached(Text(text)) = d.cache else {
+        fail("empty string")
+    }
+    assert(text == "")
+    let Calculated(e) = block.cells[4].content else {
+        fail("blank")
+    }
+    let CachedBlank = e.cache else {
+        fail("cached blank")
+    }
+    Ok(())
+}
+
+@test
+fn range_before_scan() -> Result[(), ()] waits {
+    let mut b = book("<sheetData/>")
+    let n = xlsx.visited(b)
+    let span = area("B2:L4")
+    let Error(Limit(name, 32, 33)) = xlsx.read(mut b, 0, span, 32) else {
+        fail("cell limit")
+    }
+    assert(name == "cells")
+    let Error(OutOfRange(MissingSheet)) = xlsx.read(mut b, 2, span, 33) else {
+        fail("sheet")
+    }
+    let Error(OutOfRange(OutsideGrid)) = xlsx.read(mut b, 0, area("XFE1"), 1) else {
+        fail("column")
+    }
+    let Error(OutOfRange(OutsideGrid)) = xlsx.read(mut b, 0, area("A1048577"), 1) else {
+        fail("row")
+    }
+    let reverse = workbook.Region(first: span.last, last: span.first)
+    let Error(OutOfRange(ReversedArea)) = xlsx.read(mut b, 0, reverse, 33) else {
+        fail("order")
+    }
+    assert(xlsx.visited(b) == n)
+    let block = result.unwrap(xlsx.read(mut b, 0, span, 33))
+    assert(list.len(block.cells) == 33)
+    for i in 0u64 .. 33 {
+        assert(block.cells[i].address == workbook.Address(row: 2 + i / 11, column: 2 + i % 11))
+        let Absent = block.cells[i].content else {
+            fail("absent")
+        }
+    }
+    let Error(Limit(_, 32, 33)) = xlsx.read(mut b, 0, span, 32) else {
+        fail("cached limit")
+    }
+    Ok(())
+}
+
+@test
+fn verified_prefix_and_late_metadata() -> Result[(), ()] waits {
+    let mut padding = string.new()
+    string.push_repeat(mut padding, "x", 70000)
+    let raw = sheet(
+        "<sheetData><row hidden='1'><c t='s'><v>0</v></c></row><row><c t='inlineStr'><is><t>\(padding)</t></is></c></row></sheetData><mergeCells><mergeCell ref='A1:D1'/></mergeCells><cols><col min='2' max='9' hidden='1'/></cols>",
+    )
+    let size = list.len(raw)
+    let mut b = result.unwrap(xlsx.open(fixture(take raw), xlsx.defaults()))
+    let n = xlsx.visited(b)
+    let first = result.unwrap(xlsx.read(mut b, 0, area("A1"), 1))
+    assert(first.visited == size && first.merges == [area("A1:D1")])
+    let Literal(Text(a)) = first.cells[0].content else {
+        fail("anchor")
+    }
+    assert(a == "Part A")
+    let other = result.unwrap(xlsx.read(mut b, 0, area("C1:D1"), 2))
+    assert(other.visited > 0 && other.visited < size)
+    assert(
+        other.hidden_rows == [1] && other.hidden_columns == [3, 4] && other.merges == first.merges,
+    )
+    let Follower = other.cells[0].content else {
+        fail("clipped")
+    }
+    let Follower = other.cells[1].content else {
+        fail("follower")
+    }
+    let hit = result.unwrap(xlsx.read(mut b, 0, area("C1:D1"), 2))
+    assert(hit.visited == 0 && xlsx.visited(b) == n + size + other.visited)
+    let Follower = hit.cells[1].content else {
+        fail("repeat")
+    }
+    Ok(())
+}
+
+@test
+fn non_monotone_rows() -> Result[(), ()] waits {
+    let mut b = book(
+        "<sheetData><row r='3'><c><v>9</v></c></row><row r='1'><c><v>5</v></c></row></sheetData>",
+    )
+    let high = result.unwrap(xlsx.read(mut b, 0, area("A3"), 1))
+    let low = result.unwrap(xlsx.read(mut b, 0, area("A1"), 1))
+    let Literal(Numeric(Lexeme(v))) = low.cells[0].content else {
+        fail("out of order")
+    }
+    assert(v == "5" && high.visited == low.visited)
+    Ok(())
+}
+
+@test
+fn damaged_tail_never_publishes() -> Result[(), ()] waits {
+    let body = sheet("<sheetData><row><c><v>3</v></c></row></sheetData>")
+    let mut data = fixture(clone(body))
+    let at = 30
+        + list.len(b"Grid/X")
+        + list.len(body) -
+        list.len(b"</v></c></row></sheetData></worksheet>") -
+        1
+    assert(data[at] == b'3')
+    data[at] = b'4'
+    let mut b = result.unwrap(xlsx.open(take data, xlsx.defaults()))
+    for _ in 0u64 .. 2 {
+        let Error(Archive(Checksum)) = xlsx.read(mut b, 0, area("A1"), 1) else {
+            fail("unverified result")
+        }
+    }
+    let mut cut = clone(body)
+    list.truncate(mut cut, list.len(body) - 1)
+    let mut broken = result.unwrap(xlsx.open(fixture(take cut), xlsx.defaults()))
+    let Error(Xml(path, _)) = xlsx.read(mut broken, 0, area("A1"), 1) else {
+        fail("truncated XML")
+    }
+    assert(path == "Grid/X")
+    Ok(())
+}
+
+@test
+fn bounded_index_and_expansion() -> Result[(), ()] waits {
+    let mut caps = xlsx.defaults()
+    caps.index_bytes = 1
+    let Error(Limit(name, 1, asked)) = xlsx.open(fixture(sheet("<sheetData/>")), caps) else {
+        fail("index")
+    }
+    assert(name == "index_bytes" && asked > 1)
+    caps = xlsx.defaults()
+    caps.text_bytes = 6
+    let mut b = result
+        .unwrap(xlsx.open(
+        fixture(sheet("<sheetData><row><c t='s'><v>0</v></c></row></sheetData>")),
+        caps,
+    ))
+    let Error(Limit(text, 6, 7)) = xlsx.read(mut b, 0, area("A1"), 1) else {
+        fail("expanded text")
+    }
+    assert(text == "text_bytes")
+    Ok(())
+}
+
+@test
+fn text_and_decimal_boundaries() -> Result[(), ()] waits {
+    let mut xml = string.from(
+        "<worksheet xmlns='http://purl.oclc.org/ooxml/spreadsheetml/main'><sheetData><row><c t='inlineStr'><is><t>",
+    )
+    let n = 32767 - string.byte_len(xml)
+    string.push_repeat(mut xml, "x", n)
+    string.push(
+        mut xml,
+        "é&amp;z</t></is></c><c><v>+000.1250E-03</v></c></row></sheetData></worksheet>",
+    )
+    let mut b = result.unwrap(xlsx.open(fixture(string.into_bytes(take xml)), xlsx.defaults()))
+    let block = result.unwrap(xlsx.read(mut b, 0, area("A1:B1"), 2))
+    let Literal(Text(text)) = block.cells[0].content else {
+        fail("UTF-8")
+    }
+    assert(string.byte_len(text) == n + 4 && string.slice(text, n, n + 4) == "é&z")
+    let Literal(Numeric(Lexeme(raw))) = block.cells[1].content else {
+        fail("decimal spelling")
+    }
+    assert(raw == "+000.1250E-03")
+    Ok(())
+}
+
+@test
+fn invalid_cell_facts() -> Result[(), ()] waits {
+    for body in [
+        "<sheetData><row><c t='s'><v>1</v></c></row></sheetData>",
+        "<sheetData><row><c><v>1e+</v></c></row></sheetData>",
+        "<sheetData><row><c s='3'/></row></sheetData>",
+        "<sheetData><row><c/><c r='A1'/></row></sheetData>",
+        "<sheetData/><mergeCells><mergeCell ref='A1:C1'/><mergeCell ref='B1:D1'/></mergeCells>",
+    ] {
+        let mut b = book(body)
+        let Error(Invalid(_)) = xlsx.read(mut b, 0, area("A1:D1"), 4) else {
+            fail("invalid selection")
+        }
+    }
+    Ok(())
+}

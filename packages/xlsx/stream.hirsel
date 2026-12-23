@@ -1,0 +1,159 @@
+const MAIN: String = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+const STRICT: String = "http://purl.oclc.org/ooxml/spreadsheetml/main"
+
+const REL: String = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+const STRICT_REL: String = "http://purl.oclc.org/ooxml/officeDocument/relationships"
+
+fn attr(node: xml.Element, key: String) -> Option[String] {
+    for a in node.attributes {
+        if a.name.namespace_uri == "" && a.name.local == key {
+            return Some(string.from(a.value))
+        }
+    }
+    None
+}
+
+fn field(node: xml.Element, key: String, fallback: String) -> String {
+    if let Some(take s) = attr(node, key) {
+        return take s
+    }
+    string.from(fallback)
+}
+
+fn number(s: String) -> Result[u64, Error] {
+    Ok(
+        int.parse_decimal_span(string.as_bytes(s), 0, string.byte_len(s), 4294967295)
+            ?=> |_| Invalid("unsigned integer"),
+    )
+}
+
+fn flag(s: String) -> Result[bool, Error] {
+    if s == "1" || s == "true" {
+        return Ok(true)
+    }
+    if s == "0" || s == "false" {
+        return Ok(false)
+    }
+    Error(Invalid("boolean"))
+}
+
+type Cursor {
+    path: String,
+    offsets: List[u64],
+    namespace: String
+}
+
+fn consume(
+    mut cursor: Cursor,
+    events: List[xml.Event],
+    root: String,
+    accept: scoped fn(String, xml.Event) -> Result[bool, Error],
+) -> Result[bool, Error] {
+    for event in events {
+        if let Start(node) = event {
+            let uri = node.name.namespace_uri
+            if list.len(cursor.offsets) == 0 {
+                if node.name.local != root || (uri != MAIN && uri != STRICT) {
+                    return Error(Invalid(string.from(root)))
+                }
+                cursor.namespace = string.from(uri)
+            }
+            list.push(mut cursor.offsets, string.byte_len(cursor.path))
+            string.push_char(mut cursor.path, '/')
+            if uri == cursor.namespace {
+                string.push(mut cursor.path, node.name.local)
+            }
+        }
+        if accept(cursor.path, event)? {
+            return Ok(true)
+        }
+        if let End(_) = event {
+            let i = list.len(cursor.offsets) - 1
+            let n = list.remove(mut cursor.offsets, i)
+            string.truncate(mut cursor.path, n)
+        }
+    }
+    Ok(false)
+}
+
+fn scan_until(
+    mut dir: archive.zip.Directory,
+    path: String,
+    caps: xml.Limits,
+    root: String,
+    mut visited_bytes: u64,
+    accept: scoped fn(String, xml.Event) -> Result[bool, Error],
+) -> Result[(), Error] waits {
+    let Some(member) = archive.zip.lookup(dir, string.as_bytes(path)) else {
+        return Error(Invalid(string.from(path)))
+    }
+    if member.size > caps.max_bytes {
+        return Error(Limit("xml_bytes", caps.max_bytes, member.size))
+    }
+    let mut parser = xml.stream(caps)
+    let mut cursor = Cursor(path: "", offsets: [], namespace: "")
+    let mut stopped = false
+    let mut failure: Option[Error] = None
+    let status = archive.zip.stream_part(
+        mut dir,
+        string.as_bytes(path),
+        scoped fn(chunk: Bytes) -> Result[(), archive.limits.Error] {
+            visited_bytes += list.len(chunk)
+            match xml.feed(mut parser, chunk) {
+                Error(take e) => {
+                    failure = Some(Xml(string.from(path), take e))
+                },
+                Ok(events) => {
+                    match consume(mut cursor, events, root, accept) {
+                        Error(take e) => {
+                            failure = Some(take e)
+                        },
+                        Ok(done) => {
+                            stopped = done
+                        },
+                    }
+                },
+            }
+            if stopped {
+                return Error(Invalid)
+            }
+            if let Some(_) = failure {
+                return Error(Invalid)
+            }
+            Ok(())
+        },
+    )
+    if let Some(take e) = failure {
+        return Error(take e)
+    }
+    if stopped && status == Error(Invalid) {
+        return Ok(())
+    }
+    status ?=> |e| Archive(e)
+    let tail = xml.finish(mut parser) ?=> |e| Xml(string.from(path), e)
+    let _ = consume(mut cursor, tail, root, accept)?
+    Ok(())
+}
+
+fn scan(
+    mut dir: archive.zip.Directory,
+    path: String,
+    caps: xml.Limits,
+    root: String,
+    mut visited_bytes: u64,
+    accept: scoped fn(String, xml.Event) -> Result[(), Error],
+) -> Result[(), Error] waits {
+    scan_until(
+        mut dir,
+        path,
+        caps,
+        root,
+        mut visited_bytes,
+        scoped fn(at: String, event: xml.Event) -> Result[bool, Error] {
+            accept(at, event)?
+            Ok(false)
+        },
+    )
+}

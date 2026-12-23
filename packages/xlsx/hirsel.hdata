@@ -1,0 +1,50 @@
+pkg_v1.Package(
+    name: "hirsel.ai/xlsx",
+    version: "1.0.0",
+    min_hirsel: "0.5.0",
+    description: Some("Streaming spreadsheet selections from Office Open XML packages."),
+    topics: Some(["spreadsheet", "xlsx"]),
+    charge: ChargeV1,
+    sources: [("xlsx.hirsel", "xlsx"), ("stream.hirsel", "xlsx"), ("sheet.hirsel", "xlsx")],
+    dependencies: [
+        ("opc", Path(package: "hirsel.ai/opc", major: 1, path: "../opc", authority: [])),
+        (
+            "workbook",
+            Path(package: "hirsel.ai/workbook", major: 1, path: "../workbook", authority: []),
+        ),
+        (
+            "archive",
+            Published(
+                package: "hirsel.ai/archive",
+                major: 1,
+                root: "sha256:c1546f0c0c5ae86f637ea7f80efcf4871d93712fed0a1e8156130adf5201f89e",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/archive",
+                    rev: "ffdc06d6e2950bfc2b22bf0542524b32abc4b778",
+                ),
+                authority: [],
+            ),
+        ),
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+        (
+            "xml",
+            Published(
+                package: "hirsel.ai/xml",
+                major: 1,
+                root: "sha256:4dda57bcc24a6276363a30db711dce2c96b3e05bd3facdced8e94a8e2b2bc54e",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/formats",
+                    rev: "ec548ea0aaa2f52af0f7c07788de7d48fe270f97",
+                    dir: Some("packages/xml"),
+                ),
+                authority: [],
+            ),
+        ),
+    ],
+    tests: Some(Tests(
+        sources: [("laws.hirsel", "tests")],
+        root_limit: Some(67108864),
+        grants: [],
+        runs: [],
+    )),
+)

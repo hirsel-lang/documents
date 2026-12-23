@@ -25,10 +25,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/plist",
                 major: 1,
-                root: "sha256:079a4a821b8ae14d64d7a5c2ca98ed714d29b6046e8cb8bcfe945aa2326406da",
+                root: "sha256:e640dd0d6360bfcef668a76c7afbf10c83d4016f59892864b1602fb6c21fda99",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/formats",
-                    rev: "12675ec782b6d20f4d26be916886586a8ca7a6ac",
+                    rev: "ec548ea0aaa2f52af0f7c07788de7d48fe270f97",
                     dir: Some("packages/plist"),
                 ),
                 authority: [],

@@ -1,0 +1,281 @@
+pub type Limits {
+    archive_caps: archive.limits.Limits,
+    xml_caps: xml.Limits,
+    index_bytes: u64,
+    max_cells: u64,
+    text_bytes: u64
+}
+
+pub type RangeIssue: key + codec + send = MissingSheet | ReversedArea | OutsideGrid
+
+pub type Error =
+    Package(opc.Error)
+    | Archive(archive.limits.Error)
+    | Xml(String, xml.Error)
+    | Invalid(String)
+    | Unsupported(String)
+    | OutOfRange(RangeIssue)
+    | Limit(String, u64, u64)
+
+type Index {
+    sheets: List[workbook.Sheet],
+    paths: List[String],
+    system: workbook.DateSystem,
+    strings: List[String],
+    styles: List[u64],
+    codes: Map[u64, String],
+    bytes: u64
+}
+
+pub opaque type Book {
+    dir: archive.zip.Directory,
+    caps: Limits,
+    index: Index,
+    scanned: u64,
+    metadata: Map[u64, Metadata],
+    last: Option[workbook.Selection]
+}
+
+pub fn defaults() -> Limits {
+    let mut caps = xml.defaults()
+    caps.max_bytes = 16777216
+    caps.max_steps = 134217728
+    Limits(
+        archive_caps: archive.limits.defaults(),
+        xml_caps: caps,
+        index_bytes: 8388608,
+        max_cells: 16384,
+        text_bytes: 4194304,
+    )
+}
+
+pub fn revision() -> String {
+    "xlsx/1.0.0"
+}
+
+pub fn sheets(book: Book) -> List[workbook.Sheet] {
+    clone(book.index.sheets)
+}
+
+pub fn date_system(book: Book) -> workbook.DateSystem {
+    book.index.system
+}
+
+/// Cumulative expanded bytes delivered by member reads, including open and failed scans.
+pub fn visited(book: Book) -> u64 {
+    book.scanned
+}
+
+fn charge(mut used: u64, amount: u64, cap: u64, name: String) -> Result[(), Error] {
+    if amount > cap - used {
+        return Error(Limit(string.from(name), cap, used + amount))
+    }
+    used += amount
+    Ok(())
+}
+
+fn kind(link: opc.Relationship, suffix: String) -> bool {
+    link.kind == "\(REL)/\(suffix)" || link.kind == "\(STRICT_REL)/\(suffix)"
+}
+
+fn target(link: opc.Relationship) -> Result[String, Error] {
+    if let Internal(path, None) = link.target {
+        return Ok(string.from(path))
+    }
+    Error(Unsupported("external or fragmented part"))
+}
+
+fn unique(links: opc.Relationships, suffix: String) -> Result[Option[String], Error] {
+    let mut found: Option[String] = None
+    for link in links.links {
+        if kind(link, suffix) {
+            if let Some(_) = found {
+                return Error(Invalid(string.from(suffix)))
+            }
+            found = Some(target(link)?)
+        }
+    }
+    Ok(take found)
+}
+
+fn sheet_id(node: xml.Element) -> Result[String, Error] {
+    for a in node.attributes {
+        let uri = a.name.namespace_uri
+        if a.name.local == "id" && (uri == REL || uri == STRICT_REL) {
+            return Ok(string.from(a.value))
+        }
+    }
+    Error(Invalid("sheet relationship"))
+}
+
+fn add_sheet(
+    mut idx: Index,
+    node: xml.Element,
+    paths: Map[String, String],
+    cap: u64,
+) -> Result[(), Error] {
+    let id = sheet_id(node)?
+    let Some(path) = map.get(paths, id) else {
+        return Error(Invalid("worksheet relationship"))
+    }
+    let name = field(node, "name", "")
+    if name == "" {
+        return Error(Invalid("sheet name"))
+    }
+    let state = field(node, "state", "visible")
+    let visibility: workbook.Visibility = if state == "hidden" {
+        Hidden
+    } else if state == "veryHidden" {
+        VeryHidden
+    } else if state == "visible" {
+        Visible
+    } else {
+        return Error(Invalid("sheet visibility"))
+    }
+    charge(mut idx.bytes, 64 + string.byte_len(name) + string.byte_len(path), cap, "index_bytes")?
+    let i = list.len(idx.sheets)
+    list.push(mut idx.sheets, workbook.Sheet(index: i, name: take name, visibility: visibility))
+    list.push(mut idx.paths, string.from(path))
+    Ok(())
+}
+
+fn style_event(mut idx: Index, path: String, event: xml.Event, cap: u64) -> Result[(), Error] {
+    if let Start(node) = event {
+        if path == "/styleSheet/numFmts/numFmt" {
+            let id = number(field(node, "numFmtId", ""))?
+            let Some(take code) = attr(node, "formatCode") else {
+                return Error(Invalid("format code"))
+            }
+            if map.contains(idx.codes, id) {
+                return Error(Invalid("duplicate format"))
+            }
+            charge(mut idx.bytes, 32 + string.byte_len(code), cap, "index_bytes")?
+            map.insert(mut idx.codes, id, take code)
+        }
+        if path == "/styleSheet/cellXfs/xf" {
+            charge(mut idx.bytes, 8, cap, "index_bytes")?
+            list.push(mut idx.styles, number(field(node, "numFmtId", "0"))?)
+        }
+    }
+    Ok(())
+}
+
+fn strings(
+    mut dir: archive.zip.Directory,
+    part: String,
+    caps: Limits,
+    mut idx: Index,
+    mut scanned: u64,
+) -> Result[(), Error] waits {
+    let mut current = string.new()
+    scan(
+        mut dir,
+        part,
+        caps.xml_caps,
+        "sst",
+        mut scanned,
+        scoped fn(path: String, event: xml.Event) -> Result[(), Error] {
+            if let Text(s) = event {
+                if path == "/sst/si/t" || path == "/sst/si/r/t" {
+                    charge(mut idx.bytes, string.byte_len(s), caps.index_bytes, "index_bytes")?
+                    string.push(mut current, s)
+                }
+            }
+            if let End(_) = event {
+                if path == "/sst/si" {
+                    charge(mut idx.bytes, 24, caps.index_bytes, "index_bytes")?
+                    list.push(mut idx.strings, string.from(current))
+                    current = string.new()
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
+/// Index workbook metadata without reading any worksheet. No formula or link is evaluated.
+pub fn open(take input: Bytes, caps: Limits) -> Result[Book, Error] waits {
+    if list.len(input) > caps.archive_caps.input_bytes {
+        return Error(Limit("input_bytes", caps.archive_caps.input_bytes, list.len(input)))
+    }
+    let mut dir = archive.zip.directory(take input, caps.archive_caps, 0) ?=> |e| Archive(e)
+    let types = opc.content_types(mut dir, caps.xml_caps) ?=> |e| Package(e)
+    let root = opc.relationships(mut dir, None, caps.xml_caps) ?=> |e| Package(e)
+    let Some(take part) = unique(root, "officeDocument")? else {
+        return Error(Invalid("officeDocument"))
+    }
+    let Some(mime) = opc.content_type(types, part) else {
+        return Error(Invalid("workbook content type"))
+    }
+    if mime != "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml" {
+        return Error(Unsupported(string.from(mime)))
+    }
+    let links = opc.relationships(mut dir, Some(string.from(part)), caps.xml_caps)
+        ?=> |e| Package(e)
+    let mut scanned = opc.visited(types) + root.visited + links.visited
+    let mut paths: Map[String, String] = map.new()
+    for link in links.links {
+        if kind(link, "worksheet") {
+            let path = target(link)?
+            if let None = archive.zip.lookup(dir, string.as_bytes(path)) {
+                return Error(Invalid(take path))
+            }
+            map.insert(mut paths, string.from(link.id), take path)
+        }
+    }
+    let mut idx = Index(
+        sheets: [],
+        paths: [],
+        system: Excel1900,
+        strings: [],
+        styles: [],
+        codes: map.new(),
+        bytes: 0,
+    )
+    scan(
+        mut dir,
+        part,
+        caps.xml_caps,
+        "workbook",
+        mut scanned,
+        scoped fn(path: String, event: xml.Event) -> Result[(), Error] {
+            if let Start(node) = event {
+                if path == "/workbook/workbookPr" {
+                    if flag(field(node, "date1904", "0"))? {
+                        idx.system = Excel1904
+                    }
+                }
+                if path == "/workbook/sheets/sheet" {
+                    add_sheet(mut idx, node, paths, caps.index_bytes)?
+                }
+            }
+            Ok(())
+        },
+    )?
+    if list.len(idx.sheets) == 0 {
+        return Error(Invalid("no sheets"))
+    }
+    if let Some(style_part) = unique(links, "styles")? {
+        scan(
+            mut dir,
+            style_part,
+            caps.xml_caps,
+            "styleSheet",
+            mut scanned,
+            scoped fn(path: String, event: xml.Event) -> Result[(), Error] {
+                style_event(mut idx, path, event, caps.index_bytes)
+            },
+        )?
+    }
+    if let Some(text_part) = unique(links, "sharedStrings")? {
+        strings(mut dir, text_part, caps, mut idx, mut scanned)?
+    }
+    Ok(Book(
+        dir: take dir,
+        caps: caps,
+        index: take idx,
+        scanned: scanned,
+        metadata: map.new(),
+        last: None,
+    ))
+}

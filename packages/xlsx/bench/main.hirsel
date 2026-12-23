@@ -1,0 +1,31 @@
+pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
+    let mut buffer: Bytes = list.with_capacity(65536)
+    while result.unwrap(stdin.read(input, mut buffer, Never)) != 0 {
+        if list.len(buffer) > 67108936 {
+            return Error(Exit(status: 1u8))
+        }
+        if list.len(buffer) == list.capacity(buffer) {
+            list.reserve(mut buffer, 65536)
+        }
+    }
+    let mut at = 0u64
+    while at < list.len(buffer) && buffer[at] != b'\n' {
+        at += 1
+    }
+    if at == list.len(buffer) {
+        return Error(Exit(status: 1u8))
+    }
+    let request = result.unwrap(string.from_utf8(clone(list.slice(buffer, 0, at))))
+    let area = result.unwrap(workbook.area(request))
+    let body = clone(list.slice(buffer, at + 1, list.len(buffer)))
+    let mut book = result.unwrap(xlsx.open(take body, xlsx.defaults()))
+    let names = result.unwrap(std.json.text(xlsx.sheets(book)))
+    let opened = xlsx.visited(book)
+    stdout.write(out, "\(names)\n\(opened)\n") ?=> |_| Exit(status: 2u8)
+    for _ in 0u64 .. 2 {
+        let selection = result.unwrap(xlsx.read(mut book, 0, area, 16384))
+        let encoded = result.unwrap(std.json.text(selection))
+        stdout.write(out, "\(encoded)\n") ?=> |_| Exit(status: 2u8)
+    }
+    Ok(())
+}
