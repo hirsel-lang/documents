@@ -1,21 +1,26 @@
-pub type Sheet {
+pub type Visibility: key + codec + send = Visible | Hidden | VeryHidden
+
+pub type DateSystem: key + codec + send = Excel1900 | Excel1904
+
+pub type Sheet: codec + send {
     index: u64,
-    name: String
+    name: String,
+    visibility: Visibility
 }
 
-pub type Table {
+pub type Table: codec + send {
     index: u64,
     name: Option[String]
 }
 
-pub type Grid {
+pub type Grid: codec + send {
     sheet: Sheet,
     table: Option[Table]
 }
 
-pub type Number = Lexeme(String) | Encoded(String, Bytes)
+pub type Number: codec + send = Lexeme(String) | Encoded(String, Bytes)
 
-pub type Value =
+pub type Value: codec + send =
     Text(String)
     | Numeric(Number)
     | Boolean(bool)
@@ -23,26 +28,30 @@ pub type Value =
     | DateTime(String)
     | Duration(Number)
 
-pub type Cache = Missing | CachedBlank | Cached(Value)
+pub type Cache: codec + send = Missing | CachedBlank | Cached(Value)
 
-pub type Formula {
+pub type Formula: codec + send {
     text: Option[String],
     tokens: Option[Bytes],
     shared_index: Option[u64],
     cache: Cache
 }
 
-pub type Content = Absent | Blank | Follower | Literal(Value) | Calculated(Formula)
+pub type Content: codec + send = Absent | Blank | Follower | Literal(Value) | Calculated(Formula)
 
-pub type Style {
+pub type Style: codec + send {
     index: Option[u64],
     format_id: Option[u64],
     format_code: Option[String]
 }
 
-pub type Display = Unformatted | Exact(String) | Approximate(String) | Unsupported(String)
+pub type Display: codec + send =
+    Unformatted
+    | Exact(String)
+    | Approximate(String)
+    | Unsupported(String)
 
-pub type Cell {
+pub type Cell: codec + send {
     address: Address,
     original_a1: Option[String],
     content: Content,
@@ -50,8 +59,10 @@ pub type Cell {
     display: Display
 }
 
-pub type Selection {
+pub type Selection: codec + send {
     grid: Grid,
+    date_system: Option[DateSystem],
+    visited: u64,
     region: Region,
     hidden_rows: List[u64],
     hidden_columns: List[u64],

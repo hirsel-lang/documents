@@ -88,9 +88,11 @@ fn cell(at: workbook.Address, take content: workbook.Content) -> workbook.Cell {
 fn table_local_lookup() -> Result[(), ()] {
     let mut selected = workbook.Selection(
         grid: workbook.Grid(
-            sheet: workbook.Sheet(index: 0, name: "Inventory"),
+            sheet: workbook.Sheet(index: 0, name: "Inventory", visibility: Visible),
             table: Some(workbook.Table(index: 1, name: Some("Parts"))),
         ),
+        date_system: None,
+        visited: 0,
         region: span(address(5, 8), address(6, 9)),
         hidden_rows: [6],
         hidden_columns: [],
@@ -150,6 +152,60 @@ fn table_local_lookup() -> Result[(), ()] {
     selected.region.last = address(MAX, MAX)
     if let Some(_) = workbook.cell_at(selected, address(5, 8)) {
         fail("invalid dimensions")
+    }
+    Ok(())
+}
+
+@test
+fn local_area_syntax() -> Result[(), ()] {
+    let block = span(address(4, 26), address(5, 28))
+    assert(workbook.area("z4:ab5") == Ok(block))
+    assert(workbook.area_a1(block) == Ok("Z4:AB5"))
+    let one = span(address(50, 8), address(50, 8))
+    assert(workbook.area("H50") == Ok(one))
+    assert(workbook.area_a1(result.unwrap(workbook.area("H50:H50"))) == Ok("H50"))
+    for text in [":", "A1:", ":A2", "A1:B", "A1:B2:C3", "A1::C3", "A1: B2", "A1:C0", "A1:Ä8"] {
+        assert(workbook.area(text) == Error(InvalidAddress))
+    }
+    assert(workbook.area("B2:C1") == Error(ReversedRange))
+    assert(workbook.area_a1(span(address(1, 3), address(2, 1))) == Error(ReversedRange))
+    let huge = result.unwrap(workbook.area("A1:B18446744073709551615"))
+    assert(workbook.cell_count(huge, MAX) == Error(CellLimit))
+    Ok(())
+}
+
+@test
+fn stored_selection_facts() -> Result[(), ()] {
+    let codec: std.codec.Codec[workbook.Selection] = std.codec.of()
+    let selected = workbook.Selection(
+        grid: workbook.Grid(
+            sheet: workbook.Sheet(index: 3, name: "Stock", visibility: VeryHidden),
+            table: None,
+        ),
+        date_system: Some(Excel1904),
+        visited: 8193,
+        region: span(address(2, 3), address(2, 3)),
+        hidden_rows: [],
+        hidden_columns: [3],
+        merges: [],
+        cells: [cell(address(2, 3), Literal(Numeric(Lexeme("0"))))],
+    )
+    let mut data: Bytes = list.new()
+    result.unwrap(std.codec.encode(codec, mut data, selected))
+    let stored = result.unwrap(std.codec.decode(codec, data))
+    assert(stored.grid.sheet.visibility == VeryHidden)
+    assert(stored.date_system == Some(Excel1904))
+    assert(stored.visited == 8193)
+    let Some(c) = workbook.cell_at(stored, address(2, 3)) else {
+        fail("missing serial")
+    }
+    let Literal(Numeric(Lexeme(raw))) = c.content else {
+        fail("changed serial type")
+    }
+    assert(raw == "0")
+    list.truncate(mut data, list.len(data) - 1)
+    if let Ok(_) = std.codec.decode(codec, data) {
+        fail("truncated selection")
     }
     Ok(())
 }

@@ -4,21 +4,28 @@ Shared data for spreadsheet readers. The package requires no grants. It neither 
 
 ## Coordinates
 
-Sheet indices start at zero in file order. Table indices start at zero within each sheet. Names may repeat. A grid with a table uses coordinates local to that table. A sheet grid has no table.
+Sheet indices start at zero in file order. Table indices start at zero within each sheet. Names may repeat. Sheet visibility distinguishes visible, hidden and very hidden sheets. A grid with a table uses coordinates local to that table. A sheet grid has no table.
 
 Rows and columns start at one. `parse_a1` accepts ASCII column letters followed by a positive decimal row without leading zeros. `a1` writes uppercase letters. Both coordinates must fit in a `u64`. A reader applies any smaller limits imposed by its format. Keep the original address spelling separately when the file supplies it.
 
 ```hirsel
-let first = result.unwrap(workbook.parse_a1("Z4"))
-let last = result.unwrap(workbook.parse_a1("AB5"))
-let area = workbook.Region(first: first, last: last)
+let area = result.unwrap(workbook.area("z4:ab5"))
+assert(workbook.area_a1(area) == Ok("Z4:AB5"))
 assert(workbook.cell_count(area, 6) == Ok(6))
 assert(workbook.cell_count(area, 5) == Error(CellLimit))
 ```
 
+`area` also accepts one address. `area_a1` writes a single address for a one-cell region. Both reject reversed ranges.
+
 Check the inclusive area against the remaining cell budget before allocating. A selection contains only the requested rectangle in row-major order. Include the hidden row and column indices in that rectangle and the full extents of intersecting merges. The first address of each merge is its anchor, even when outside the selection.
 
 `cell_at` borrows a cell in constant time. It returns `None` outside the rectangle, on mismatched dimensions or if the slot holds another address. An in-range position without a stored cell returns a cell with `Absent` content.
+
+## Read results
+
+A selection owns its cells and metadata and supports `send` and `codec`. Its `date_system` is `Some(Excel1900)` or `Some(Excel1904)` for Excel serial dates. Use `None` when neither system applies. A serial stays numeric even when its style requests a date.
+
+`visited` counts input bytes visited during this read, including rescans. An index hit that touches no input bytes reports zero. Charge each read to the job once, independently of the size of the returned selection.
 
 ## Cell facts
 

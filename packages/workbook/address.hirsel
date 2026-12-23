@@ -1,9 +1,9 @@
-pub type Address: key + ordered {
+pub type Address: key + ordered + codec + send {
     row: u64,
     column: u64
 }
 
-pub type Region: key {
+pub type Region: key + codec + send {
     first: Address,
     last: Address
 }
@@ -11,6 +11,8 @@ pub type Region: key {
 pub type RangeError: key = InvalidAddress | ReversedRange | CellLimit
 
 const MAX: u64 = 18446744073709551615
+
+const MAX_A1_BYTES: u64 = 14 + 20
 
 /// Parse a single local address. File-specific grid limits belong to the reader.
 pub fn parse_a1(text: String) -> Result[Address, RangeError] noalloc {
@@ -46,7 +48,7 @@ pub fn a1(address: Address) -> Result[String, RangeError] {
         letters[start] = b'A' + int.narrow(column % 26)
         column /= 26
     }
-    let mut out = string.with_capacity(34 - start)
+    let mut out = string.with_capacity(MAX_A1_BYTES - start)
     for i in start .. 14 {
         string.push_char(mut out, option.unwrap(char.from_u32(int.widen(letters[i]))))
     }
@@ -54,8 +56,7 @@ pub fn a1(address: Address) -> Result[String, RangeError] {
     Ok(take out)
 }
 
-/// Check the inclusive area before reserving any cells.
-pub fn cell_count(area: Region, limit: u64) -> Result[u64, RangeError] noalloc {
+fn validate(area: Region) -> Result[(), RangeError] noalloc {
     let first = area.first
     let last = area.last
     if first.row == 0 || first.column == 0 || last.row == 0 || last.column == 0 {
@@ -64,6 +65,41 @@ pub fn cell_count(area: Region, limit: u64) -> Result[u64, RangeError] noalloc {
     if first.row > last.row || first.column > last.column {
         return Error(ReversedRange)
     }
+    Ok(())
+}
+
+/// Parse one address or an inclusive rectangle without expanding it.
+pub fn area(text: String) -> Result[Region, RangeError] noalloc {
+    let n = list.len(string.as_bytes(text))
+    if n > MAX_A1_BYTES * 2 + 1 {
+        return Error(InvalidAddress)
+    }
+    let Some(i) = string.find(text, 0, ":") else {
+        let at = parse_a1(text)?
+        return Ok(Region(first: at, last: at))
+    }
+    let first = parse_a1(string.slice(text, 0, i))?
+    let last = parse_a1(string.slice(text, i + 1, n))?
+    let span = Region(first: first, last: last)
+    validate(span)?
+    Ok(span)
+}
+
+pub fn area_a1(span: Region) -> Result[String, RangeError] {
+    validate(span)?
+    let mut label = a1(span.first)?
+    if span.first != span.last {
+        string.push_char(mut label, ':')
+        string.push(mut label, a1(span.last)?)
+    }
+    Ok(take label)
+}
+
+/// Check the inclusive area before reserving any cells.
+pub fn cell_count(area: Region, limit: u64) -> Result[u64, RangeError] noalloc {
+    validate(area)?
+    let first = area.first
+    let last = area.last
     let height = last.row - first.row + 1
     let width = last.column - first.column + 1
     if height > limit / width {

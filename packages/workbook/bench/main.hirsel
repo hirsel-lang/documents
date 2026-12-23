@@ -5,6 +5,8 @@ pub fn main(out: Stdout) -> Result[(), Exit] waits {
             first: workbook.Address(row: row, column: 1),
             last: workbook.Address(row: row, column: 16384),
         )
+        let label = result.unwrap(workbook.area_a1(span))
+        assert(workbook.area(label) == Ok(span))
         let width = result.unwrap(workbook.cell_count(span, 16384))
         let mut line = string.with_capacity(196608)
         for offset in 0u64 .. width {
