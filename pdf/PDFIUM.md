@@ -59,9 +59,12 @@ Refuse a missing or unverifiable dependency or missing confinement.
 
 Allow no inherited environment, network, user files, scratch, external
 fonts or subprocesses. Use only document fonts and built-in fonts.
-Reject forms before page processing. Never initialize form filling,
-JavaScript, XFA or extensions. The presence of an exported stub such as
-`FPDF_LoadXFA` does not indicate feature support.
+Reject XFA at open. A document with ordinary AcroForm fields still permits
+page facts and native page text. Refuse rendering a page with widgets as
+`Forms` because the [page renderer](https://pdfium.googlesource.com/pdfium/+/5f9b5daac01fad24c0d6604d120922ce10a7b910/fpdfsdk/cpdfsdk_renderpage.cpp#80)
+skips their appearances even with `FPDF_ANNOT`. Keep form filling, JavaScript,
+XFA and extensions inactive. An exported stub such as `FPDF_LoadXFA` does
+not indicate feature support.
 
 ## Redistribution
 
