@@ -164,6 +164,13 @@ pkg_v1.Lock(
             ),
             edges: ["hirsel.ai/workbook@1", "std@1"],
         )),
+        ("local/workbook_display@0", LockRow(
+            kind: Member(
+                version: "0.0.0",
+                dir: "packages/workbook/display-bench",
+            ),
+            edges: ["hirsel.ai/workbook@1", "std@1"],
+        )),
         ("local/xls_cells@0", LockRow(
             kind: Member(
                 version: "0.0.0",

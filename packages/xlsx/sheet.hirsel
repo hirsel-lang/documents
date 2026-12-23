@@ -460,6 +460,19 @@ fn finish_sheet(mut s: Scan, meta: Metadata) -> Result[(), Error] {
     Ok(())
 }
 
+fn displayed(cell: workbook.Cell, system: workbook.DateSystem) -> workbook.Display {
+    let limits = workbook.DisplayLimits(format_bytes: 1024, result_bytes: 32767)
+    if let Literal(value) = cell.content {
+        return workbook.display(value, cell.style, Some(system), limits)
+    }
+    if let Calculated(formula) = cell.content {
+        if let Cached(value) = formula.cache {
+            return workbook.display(value, cell.style, Some(system), limits)
+        }
+    }
+    Unformatted
+}
+
 /// Read an inclusive worksheet rectangle in row-major order. Sheet indices start
 /// at zero. The tighter of the job and call cell limits applies even on cache hits.
 pub fn read(
@@ -499,6 +512,17 @@ pub fn read(
         map.insert(mut book.metadata, sheet, clone(s.meta))
     }
     finish_sheet(mut s, option.unwrap(map.get(book.metadata, sheet)))?
+    for i in 0 .. n {
+        let display = displayed(s.result.cells[i], book.index.system)
+        let size = match display {
+            Exact(text) => string.byte_len(text),
+            Approximate(text) => string.byte_len(text),
+            Unsupported(reason) => string.byte_len(reason),
+            Unformatted => 0u64
+        }
+        charge(mut s.used, size, book.caps.text_bytes, "text_bytes")?
+        s.result.cells[i].display = take display
+    }
     s.result.visited = book.scanned - before
     book.last = Some(clone(s.result))
     let Scan(result: take answer, ..) = take s

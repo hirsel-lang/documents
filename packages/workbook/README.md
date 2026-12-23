@@ -37,3 +37,36 @@ A selection owns its cells and metadata and supports `send` and `codec`. Its `da
 ## Coordinate workload
 
 Run `hirsel run packages/workbook/bench` to emit six tab-separated rows of A1 labels. The program checks each row's area, writes every column from A to XFD and parses every label back to its original address. The rows are 1, 9, 10, 999, 1000 and 1048576. Output uses LF with a final newline.
+
+## Display text
+
+```hirsel
+let style = workbook.Style(index: None, format_id: None, format_code: Some("0000"))
+let caps = workbook.DisplayLimits(format_bytes: 1024, result_bytes: 32767)
+let shown = workbook.display(Numeric(Lexeme("7")), style, Some(Excel1900), caps)
+```
+
+This returns `Exact("0007")`. Keep the original value alongside the display. For binary values, retain the encoded bytes in the cell and pass a separate decoded decimal lexeme to the formatter.
+
+A custom format overrides the built-in ID. Omit both for General. The formatter compares conditions and rounds magnitudes from decimal digits, with halves rounded up. It handles up to four sections (positive, negative, zero, text), bracketed comparisons and colours, quoted and escaped literals, grouping, decimal places, percent, scaling commas, fractions, scientific and engineering notation, and numeric dates and times. Serial 60 in Excel1900 displays 1900-02-29, a day that never existed. Excel1904 starts on 1904-01-01. Clock fields support up to three fractional second places. Elapsed hours, minutes and seconds use brackets.
+
+Numeric punctuation follows the invariant format syntax. A currency symbol must come from the format. Month and weekday names and AM/PM need an explicit US English tag (`[$-409]`, `[$-0409]` or `[$-en-US]`). The formatter never consults host settings. General numbers, width-dependent spacing and fill, inexact fraction fits and a clock rounded into the next day return `Approximate`. No physical column width is assumed.
+
+The caller can lower both byte limits. The hard ceilings are 1024 UTF-8 bytes for the resolved format and 32767 for the result. A result is never truncated. `Unsupported` carries one of these fixed reasons.
+
+| Reason | Meaning |
+| --- | --- |
+| `format limit`, `result limit` | Format or display exceeds the corresponding byte limit |
+| `invalid number` | Invalid decimal spelling |
+| `number limit` | More than 1024 input bytes or exponent magnitude above 1024. Fractions allow 15 whole and 12 fractional digits and denominators through 999 |
+| `encoded number` | Decode the original binary number first |
+| `date system`, `date range` | Missing epoch, negative date or date beyond 9999-12-31 |
+| `date text`, `duration` | Source date strings and durations need separate conversion |
+| `locale` | Unspecified or unsupported regional rules, including regional built-ins and Boolean names |
+| `unknown format` | No code for this format ID |
+| `format syntax` | Malformed or unsupported pattern |
+| `no matching section` | No condition matched and no default section was supplied |
+
+### Display workload
+
+Pipe a single `s` or `d` into `hirsel run packages/workbook/display-bench --locked`. Both modes print every display as a line, exiting unsuccessfully on any miss or approximation. Mode `s` cycles through ten format codes. Mode `d` gives each code a unique quoted prefix. Both use 100000 consecutive values starting at 1.25 in Excel1900.

@@ -1,0 +1,256 @@
+fn placeholder(c: u8) -> bool {
+    c == b'#' || c == b'0' || c == b'?'
+}
+
+fn fixed(x: Decimal, mask: String) -> Result[String, String] {
+    let b = string.as_bytes(mask)
+    let n = list.len(b)
+    let dot = option.unwrap_or(string.find(mask, 0, "."), n)
+    let mut group = false
+    let mut width = 0u64
+    let mut required = 0u64
+    let mut spaces = 0u64
+    for i in 0 .. dot {
+        if b[i] == b',' {
+            if i == 0 || i + 1 == dot || b[i - 1] == b',' {
+                return Error("format syntax")
+            }
+            group = true
+        } else if placeholder(b[i]) {
+            width += 1
+            if b[i] == b'0' || required > 0 {
+                required += 1
+            } else if b[i] == b'?' {
+                spaces += 1
+            }
+        } else {
+            return Error("format syntax")
+        }
+    }
+    let places = n - std.order.min(n, dot + 1)
+    if width + places == 0 {
+        return Error("format syntax")
+    }
+    let mut decimals = 0u64
+    for i in 0 .. places {
+        let c = b[dot + 1 + i]
+        if !placeholder(c) {
+            return Error("format syntax")
+        }
+        if c == b'0' {
+            decimals = i + 1
+        }
+    }
+    let r = rounded(x, places)
+    let mut out = ""
+    let len = string.byte_len(r.whole)
+    let count = std.order.max(required, len)
+    for _ in count .. std.order.max(count, required + spaces) {
+        string.push_char(mut out, ' ')
+    }
+    for i in 0 .. count {
+        if group && i > 0 && (count - i) % 3 == 0 {
+            string.push_char(mut out, ',')
+        }
+        if i < count - len {
+            string.push_char(mut out, '0')
+        } else {
+            let at = i - (count - len)
+            string.push(mut out, string.slice(r.whole, at, at + 1))
+        }
+    }
+    if dot < n {
+        string.push_char(mut out, '.')
+        string.push(mut out, r.fraction)
+        for i in string.byte_len(r.fraction) .. places {
+            if i < decimals {
+                string.push_char(mut out, '0')
+            } else if b[dot + 1 + i] == b'?' {
+                string.push_char(mut out, ' ')
+            }
+        }
+    }
+    Ok(take out)
+}
+
+fn scientific(x: Decimal, mask: String, e: u64) -> Result[String, String] {
+    let b = string.as_bytes(mask)
+    let n = list.len(b)
+    if e == 0 || e + 2 >= n || (b[e + 1] != b'+' && b[e + 1] != b'-') {
+        return Error("format syntax")
+    }
+    for i in e + 2 .. n {
+        if b[i] != b'0' {
+            return Error("format syntax")
+        }
+    }
+    let base = string.slice(mask, 0, e)
+    let dot = option.unwrap_or(string.find(base, 0, "."), e)
+    if (dot != 1 && base != "##0.0") || string.contains(base, ",") {
+        return Error("format syntax")
+    }
+    let places = e - std.order.min(e, dot + 1)
+    let mut digits = clone(x.whole)
+    string.push(mut digits, x.fraction)
+    let mut first = 0u64
+    while first < string.byte_len(digits) && string.as_bytes(digits)[first] == b'0' {
+        first += 1
+    }
+    let whole = string.byte_len(x.whole)
+    let mut up = 0u64
+    let mut down = 0u64
+    if whole > first {
+        up = (whole - first - 1) / dot * dot
+    } else if digits != "" {
+        down = ((first - whole) / dot + 1) * dot
+    }
+    let mut mantissa = shifted(digits, whole + down, up, false)
+    if string.byte_len(rounded(mantissa, places).whole) > dot {
+        if down > 0 {
+            down -= dot
+        } else {
+            up += dot
+        }
+        mantissa = decimal("1")?
+    }
+    let mut out = fixed(mantissa, base)?
+    string.push(mut out, string.slice(mask, e, e + 1))
+    if down > 0 {
+        string.push_char(mut out, '-')
+    } else if b[e + 1] == b'+' {
+        string.push_char(mut out, '+')
+    }
+    string.push_uint(mut out, up + down, 10, n - e - 2, '0')
+    Ok(take out)
+}
+
+fn fraction(x: Decimal, mask: String, slash: u64, mut approx: bool) -> Result[String, String] {
+    let b = string.as_bytes(mask)
+    let n = list.len(b)
+    let mixed = string.starts_with(mask, "# ")
+    let start = if mixed {
+        2u64
+    } else {
+        0u64
+    }
+    if slash <= start || slash + 1 >= n || n - slash > 4 || slash - start > 3 {
+        return Error("format syntax")
+    }
+    for i in start .. slash {
+        if b[i] != b'?' {
+            return Error("format syntax")
+        }
+    }
+    let variable = b[slash + 1] == b'?'
+    let mut max = 0u64
+    if variable {
+        for i in slash + 1 .. n {
+            if b[i] != b'?' {
+                return Error("format syntax")
+            }
+            max = max * 10 + 9
+        }
+    } else {
+        max = int.parse_decimal_span(b, slash + 1, n, 999) ?=> |_| "format syntax"
+        if max == 0 || b[slash + 1] == b'0' {
+            return Error("format syntax")
+        }
+    }
+    let mut whole = 0u64
+    if x.whole != "" {
+        whole = int.parse_decimal_span(
+            string.as_bytes(x.whole),
+            0,
+            string.byte_len(x.whole),
+            999999999999999,
+        )
+            ?=> |_| "number limit"
+    }
+    let mut part = 0u64
+    let mut unit = 1u64
+    if string.byte_len(x.fraction) > 12 {
+        return Error("number limit")
+    }
+    for c in string.as_bytes(x.fraction) {
+        part = part * 10 + int.widen(c - b'0')
+        unit *= 10
+    }
+    let mut num = 0u64
+    let mut den = 1u64
+    let mut best = unit
+    let low = if variable {
+        1u64
+    } else {
+        max
+    }
+    for d in low .. max + 1 {
+        let a = part * d
+        let p = (a + unit / 2) / unit
+        let dist = std.order.max(a, p * unit) - std.order.min(a, p * unit)
+        if dist * den < best * d {
+            num = p
+            den = d
+            best = dist
+        }
+        if best == 0 {
+            break
+        }
+    }
+    if best > 0 {
+        approx = true
+    }
+    let mut out = ""
+    if mixed {
+        if num == den {
+            whole += 1
+            num = 0
+        }
+        if whole > 0 || num == 0 {
+            string.push_uint(mut out, whole, 10, 0, '0')
+        }
+        string.push_char(mut out, ' ')
+        if num == 0 {
+            for _ in start .. n {
+                string.push_char(mut out, ' ')
+            }
+            return Ok(take out)
+        }
+    } else {
+        num += whole * den
+    }
+    string.push_uint(mut out, num, 10, slash - start, ' ')
+    string.push_char(mut out, '/')
+    let d = "\(den)"
+    string.push(mut out, d)
+    for _ in string.byte_len(d) .. n - slash - 1 {
+        string.push_char(mut out, ' ')
+    }
+    Ok(take out)
+}
+
+fn render_number(
+    x: Decimal,
+    mask: String,
+    percent: u64,
+    mut approx: bool,
+) -> Result[String, String] {
+    let mut end = string.byte_len(mask)
+    while end > 0 && string.as_bytes(mask)[end - 1] == b',' {
+        end -= 1
+    }
+    let scale = (string.byte_len(mask) - end) * 3
+    let mut digits = clone(x.whole)
+    string.push(mut digits, x.fraction)
+    let value = shifted(digits, string.byte_len(x.whole) + percent * 2, scale, false)
+    let pattern = string.slice(mask, 0, end)
+    if let Some(slash) = string.find(pattern, 0, "/") {
+        return fraction(value, pattern, slash, mut approx)
+    }
+    if let Some(e) = string.find(pattern, 0, "E") {
+        return scientific(value, pattern, e)
+    }
+    if let Some(e) = string.find(pattern, 0, "e") {
+        return scientific(value, pattern, e)
+    }
+    fixed(value, pattern)
+}

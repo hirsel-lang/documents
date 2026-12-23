@@ -91,6 +91,10 @@ fn sparse_renamed_parts() -> Result[(), ()] waits {
             && block.cells[1].original_a1 == None
             && block.cells[1].style.format_code == Some("00000"),
     )
+    let Exact(padded) = block.cells[1].display else {
+        fail("formatted number")
+    }
+    assert(padded == "00007")
     let Absent = block.cells[2].content else {
         fail("gap")
     }
@@ -131,6 +135,20 @@ fn formula_cache_states() -> Result[(), ()] waits {
         fail("zero")
     }
     assert(zero == "0")
+    let Approximate(display) = block.cells[0].display else {
+        fail("cached display")
+    }
+    assert(display == "0")
+    let Unformatted = block.cells[1].display else {
+        fail("no cache")
+    }
+    let Exact(error) = block.cells[2].display else {
+        fail("cached error")
+    }
+    assert(error == "#DIV/0!")
+    let Unformatted = block.cells[4].display else {
+        fail("blank cache")
+    }
     let Calculated(second) = block.cells[1].content else {
         fail("shared")
     }
@@ -227,6 +245,9 @@ fn verified_prefix_and_late_metadata() -> Result[(), ()] waits {
     }
     let hit = result.unwrap(xlsx.read(mut b, 0, area("C1:D1"), 2))
     assert(hit.visited == 0 && xlsx.visited(b) == n + size + other.visited)
+    let Unformatted = hit.cells[1].display else {
+        fail("follower display")
+    }
     let Follower = hit.cells[1].content else {
         fail("repeat")
     }
@@ -293,6 +314,16 @@ fn bounded_index_and_expansion() -> Result[(), ()] waits {
         fail("expanded text")
     }
     assert(text == "text_bytes")
+    caps.text_bytes = 12
+    let mut limited = result
+        .unwrap(xlsx.open(
+        fixture(sheet("<sheetData><row><c t='s'><v>0</v></c></row></sheetData>")),
+        caps,
+    ))
+    let Error(Limit(display, 12, 13)) = xlsx.read(mut limited, 0, area("A1"), 1) else {
+        fail("display bytes")
+    }
+    assert(display == "text_bytes")
     Ok(())
 }
 

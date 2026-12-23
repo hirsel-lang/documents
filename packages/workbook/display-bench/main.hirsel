@@ -1,0 +1,41 @@
+pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
+    let mut mode: Bytes = list.with_capacity(1)
+    if result.unwrap(stdin.read(input, mut mode, Never)) != 1
+        || (mode[0] != b's' && mode[0] != b'd') {
+        return Error(Exit(status: 1u8))
+    }
+    let codes = [
+        "0",
+        "0.00",
+        "#,##0.00",
+        "000000",
+        "0%",
+        "0.00%",
+        "yyyy-mm-dd",
+        "hh:mm:ss",
+        "[h]:mm:ss",
+        "# ?/?",
+    ]
+    let caps = workbook.DisplayLimits(format_bytes: 1024, result_bytes: 32767)
+    let mut batch = string.with_capacity(32768)
+    for i in 0u64 .. 100000 {
+        let code = codes[i % 10]
+        let mask = if mode[0] == b'd' {
+            "\"\(i):\"\(code)"
+        } else {
+            clone(code)
+        }
+        let style = workbook.Style(index: None, format_id: None, format_code: Some(take mask))
+        let value: workbook.Value = Numeric(Lexeme("\(i + 1).25"))
+        let Exact(text) = workbook.display(value, style, Some(Excel1900), caps) else {
+            return Error(Exit(status: 2u8))
+        }
+        string.push(mut batch, text)
+        string.push_char(mut batch, '\n')
+        if i % 1000 == 999 {
+            stdout.write(out, batch) ?=> |_| Exit(status: 3u8)
+            batch = string.with_capacity(32768)
+        }
+    }
+    Ok(())
+}

@@ -209,3 +209,208 @@ fn stored_selection_facts() -> Result[(), ()] {
     }
     Ok(())
 }
+
+fn format(code: String) -> workbook.Style {
+    workbook.Style(index: None, format_id: None, format_code: Some(clone(code)))
+}
+
+fn caps() -> workbook.DisplayLimits {
+    workbook.DisplayLimits(format_bytes: 1024, result_bytes: 32767)
+}
+
+fn number(text: String) -> workbook.Value {
+    Numeric(Lexeme(clone(text)))
+}
+
+fn shown(text: String, code: String, expected: String) {
+    let source = number(text)
+    let Exact(actual) = workbook.display(source, format(code), Some(Excel1900), caps()) else {
+        fail("expected exact display for \(text) with \(code)")
+    }
+    assert(actual == expected)
+    let Numeric(Lexeme(raw)) = source else {
+        fail("value changed")
+    }
+    assert(raw == text)
+}
+
+fn refused(text: String, code: String, reason: String) {
+    let Unsupported(
+        why,
+    ) = workbook.display(number(text), format(code), Some(Excel1900), caps()) else {
+        fail("expected refusal")
+    }
+    assert(why == reason)
+}
+
+fn builtin(text: String, id: u64) -> workbook.Display {
+    let style = workbook.Style(index: None, format_id: Some(id), format_code: None)
+    workbook.display(number(text), style, Some(Excel1900), caps())
+}
+
+@test
+fn decimal_display() -> Result[(), ()] {
+    shown("12.4", "0.00", "12.40")
+    shown("0.15", "0%", "15%")
+    shown("7", "0000", "0007")
+    shown("9.999", "0.00", "10.00")
+    shown("-1234.125", "#,##0.00", "-1,234.13")
+    shown("1234.25", "\"$\"#,##0.00", "$1,234.25")
+    shown("1221000", "#,##0,", "1,221")
+    shown("12340000", "0.00,,", "12.34")
+    shown("0.4525", "0.00%", "45.25%")
+    shown("0.00999", "0.00", "0.01")
+    shown("1.125", "0.00", "1.13")
+    shown("9007199254740993.125", "0.00", "9007199254740993.13")
+    shown("12.345e-3", "0.00%", "1.23%")
+    shown("1234.25", "[$$-409]#,##0.00", "$1,234.25")
+    shown("-0.001", "0.00", "0.00")
+    shown("-0.000", "0.00", "0.00")
+    let Exact(percent) = builtin("0.15", 9) else {
+        fail("percent")
+    }
+    assert(percent == "15%")
+    let Approximate(plain) = builtin("001.20E+2", 0) else {
+        fail("width")
+    }
+    assert(plain == "120")
+    Ok(())
+}
+
+@test
+fn sections_and_text() -> Result[(), ()] {
+    let code = "[Blue]0;[Red](0);\"none\";\"id: \"@"
+    shown("-1", "0;@", "-1")
+    shown("0", "0;(0);@", "0")
+    shown("-34", code, "(34)")
+    shown("0", code, "none")
+    shown("34", code, "34")
+    let Exact(text) = workbook.display(Text("box"), format(code), None, caps()) else {
+        fail("text")
+    }
+    assert(text == "id: box")
+    shown("4.2", "[>=5]0;[Red]0.00", "4.20")
+    shown("5.2", "[>=5]0;[Red]0.00", "5")
+    shown("3", "[Color12][<2]0;[>=3]0.00;0%", "3.00")
+    shown("2", "[<2]0;[>=3]0.00;0%", "200%")
+    shown("3", "\"p;\"0\\;", "p;3;")
+    shown("-1", "0;;", "")
+    let Approximate(spaced) = workbook.display(number("7"), format("* 0_)"), None, caps()) else {
+        fail("width")
+    }
+    assert(spaced == "7 ")
+    Ok(())
+}
+
+@test
+fn fractions_and_exponents() -> Result[(), ()] {
+    shown("1.25", "# ?/?", "1 1/4")
+    shown("1.25", "# ??/??", "1  1/4 ")
+    shown("0.5", "# ?/?", " 1/2")
+    shown("2", "# ?/?", "2    ")
+    shown("1.25", "# ?/8", "1 2/8")
+    shown("0.000123", "0.00E+00", "1.23E-04")
+    shown("9999.99", "0.00E+00", "1.00E+04")
+    shown("0.09999", "0.00E+00", "1.00E-01")
+    shown("0", "0.00E+00", "0.00E+00")
+    shown("1234", "0.00E+00", "1.23E+03")
+    shown("12345", "##0.0E+0", "12.3E+3")
+    let Approximate(v) = builtin("2.3333", 12) else {
+        fail("nearest")
+    }
+    assert(v == "2 1/3")
+    Ok(())
+}
+
+@test
+fn serial_display() -> Result[(), ()] {
+    shown("0", "yyyy-mm-dd", "1900-01-00")
+    shown("59", "yyyy-mm-dd", "1900-02-28")
+    shown("59.999999", "yyyy-mm-dd", "1900-02-28")
+    shown("60", "yyyy-mm-dd", "1900-02-29")
+    shown("61", "yyyy-mm-dd", "1900-03-01")
+    shown("2958465", "yyyy-mm-dd", "9999-12-31")
+    shown("45000.5", "yyyy-mm-dd hh:mm:ss", "2023-03-15 12:00:00")
+    shown("0.125", "hh:mm:ss", "03:00:00")
+    shown("1.125", "[h]:mm:ss", "27:00:00")
+    shown("0.125", "mmss.0", "0000.0")
+    shown("45000.5", "[$-409]dddd, mmmm d, yyyy h:mm AM/PM", "Wednesday, March 15, 2023 12:00 PM")
+    let date = format("yyyy-mm-dd")
+    let Exact(day) = workbook.display(number("0"), date, Some(Excel1904), caps()) else {
+        fail("epoch")
+    }
+    assert(day == "1904-01-01")
+    let Exact(leap) = workbook.display(number("59"), date, Some(Excel1904), caps()) else {
+        fail("leap")
+    }
+    assert(leap == "1904-02-29")
+    let Unsupported(missing) = workbook.display(number("1"), date, None, caps()) else {
+        fail("epoch")
+    }
+    assert(missing == "date system")
+    refused("-1", "yyyy-mm-dd", "date range")
+    refused("2958466", "yyyy-mm-dd", "date range")
+    refused("1", "mmm", "locale")
+    Ok(())
+}
+
+@test
+fn display_limits() -> Result[(), ()] {
+    for id in [14u64, 22u64, 37u64, 44u64] {
+        let Unsupported(reason) = builtin("60", id) else {
+            fail("locale")
+        }
+        assert(reason == "locale")
+    }
+    let Unsupported(
+        kind,
+    ) = workbook.display(Numeric(Encoded("bin", b"xx")), format("0"), None, caps()) else {
+        fail("encoded")
+    }
+    assert(kind == "encoded number")
+    let limit = workbook.DisplayLimits(format_bytes: 4, result_bytes: 4)
+    let Exact(fits) = workbook.display(number("7"), format("0000"), None, limit) else {
+        fail("bound")
+    }
+    assert(fits == "0007")
+    let Unsupported(size) = workbook.display(number("7"), format("00000"), None, limit) else {
+        fail("format limit")
+    }
+    assert(size == "format limit")
+    let Unsupported(length) = workbook.display(Text("éé"), format("@@"), None, limit) else {
+        fail("result limit")
+    }
+    assert(length == "result limit")
+    let high = workbook.DisplayLimits(format_bytes: MAX, result_bytes: MAX)
+    let mut pattern = ""
+    string.push_repeat(mut pattern, "0", 1024)
+    let Exact(padded) = workbook.display(number("7"), format(pattern), None, high) else {
+        fail("hard bound")
+    }
+    assert(string.byte_len(padded) == 1024 && string.ends_with(padded, "07"))
+    string.push_char(mut pattern, '0')
+    let Unsupported(format_cap) = workbook.display(number("7"), format(pattern), None, high) else {
+        fail("format cap")
+    }
+    assert(format_cap == "format limit")
+    let mut token = ""
+    string.push_repeat(mut token, "x", 32767)
+    let Exact(full) = workbook.display(Text(clone(token)), format("@"), None, high) else {
+        fail("text bound")
+    }
+    assert(full == token)
+    let Unsupported(
+        output_cap,
+    ) = workbook.display(Text(take token), format("@!"), None, high) else {
+        fail("output cap")
+    }
+    assert(output_cap == "result limit")
+    refused("1e99999", "0", "number limit")
+    refused("1eabc", "0", "invalid number")
+    refused("1e", "0", "invalid number")
+    refused("12", "[$-407]0", "locale")
+    for code in ["0;0;0;0;0", "\"broken", "[Red", "0\\", "0.0.0", "0E+", "0/0", "[bad]0"] {
+        refused("1", code, "format syntax")
+    }
+    Ok(())
+}

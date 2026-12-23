@@ -50,7 +50,7 @@ pub fn defaults() -> Limits {
 }
 
 pub fn revision() -> String {
-    "xlsx/1.0.0"
+    "xlsx/1.1.0"
 }
 
 pub fn sheets(book: Book) -> List[workbook.Sheet] {

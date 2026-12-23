@@ -1,0 +1,162 @@
+type Decimal {
+    negative: bool,
+    whole: String,
+    fraction: String
+}
+
+fn zeros(n: u64) -> String {
+    let mut out = string.with_capacity(n)
+    for _ in 0 .. n {
+        string.push_char(mut out, '0')
+    }
+    take out
+}
+
+fn decimal(raw: String) -> Result[Decimal, String] {
+    let b = string.as_bytes(raw)
+    let n = list.len(b)
+    if n > 1024 {
+        return Error("number limit")
+    }
+    let negative = n > 0 && b[0] == b'-'
+    let mut at = 0u64
+    if negative || (n > 0 && b[0] == b'+') {
+        at += 1
+    }
+    let start = at
+    while at < n && int.is_ascii_digit(b[at]) {
+        at += 1
+    }
+    let mut left = at - start
+    let mut digits = string.from(string.slice(raw, start, at))
+    if at < n && b[at] == b'.' {
+        at += 1
+        let first = at
+        while at < n && int.is_ascii_digit(b[at]) {
+            at += 1
+        }
+        string.push(mut digits, string.slice(raw, first, at))
+    }
+    if string.byte_len(digits) == 0 {
+        return Error("invalid number")
+    }
+    let mut right = 0u64
+    if at < n && int.to_ascii_upper(b[at]) == b'E' {
+        at += 1
+        let down = at < n && b[at] == b'-'
+        if down || (at < n && b[at] == b'+') {
+            at += 1
+        }
+        if at == n {
+            return Error("invalid number")
+        }
+        for i in at .. n {
+            if !int.is_ascii_digit(b[i]) {
+                return Error("invalid number")
+            }
+        }
+        let power = int.parse_decimal_span(b, at, n, 1024) ?=> |_| "number limit"
+        if down {
+            right = power
+        } else {
+            left += power
+        }
+    } else if at != n {
+        return Error("invalid number")
+    }
+    Ok(shifted(digits, left, right, negative))
+}
+
+fn shifted(digits: String, left: u64, right: u64, negative: bool) -> Decimal {
+    let mut text = ""
+    if right > left {
+        text = zeros(right - left)
+    }
+    string.push(mut text, digits)
+    let point = std.order.max(left, right) - right
+    if point > string.byte_len(text) {
+        let missing = point - string.byte_len(text)
+        string.push(mut text, zeros(missing))
+    }
+    let b = string.as_bytes(text)
+    let mut first = 0u64
+    let mut last = list.len(b)
+    while first < point && b[first] == b'0' {
+        first += 1
+    }
+    while last > point && b[last - 1] == b'0' {
+        last -= 1
+    }
+    Decimal(
+        negative: negative && first != last,
+        whole: string.from(string.slice(text, first, point)),
+        fraction: string.from(string.slice(text, point, last)),
+    )
+}
+
+fn magnitude(x: Decimal, y: Decimal) -> u64 {
+    let a = string.byte_len(x.whole)
+    let b = string.byte_len(y.whole)
+    if a < b || (a == b && x.whole < y.whole) {
+        return 0
+    }
+    if a > b || x.whole > y.whole {
+        return 2
+    }
+    if x.fraction < y.fraction {
+        return 0
+    }
+    if x.fraction > y.fraction {
+        return 2
+    }
+    1
+}
+
+fn compare(x: Decimal, y: Decimal) -> u64 {
+    if x.negative {
+        if y.negative {
+            return magnitude(y, x)
+        }
+        return 0
+    }
+    if y.negative {
+        return 2
+    }
+    magnitude(x, y)
+}
+
+fn rounded(x: Decimal, places: u64) -> Decimal {
+    let f = string.as_bytes(x.fraction)
+    if list.len(f) <= places {
+        return clone(x)
+    }
+    let mut buf = clone(string.as_bytes(x.whole))
+    for i in 0 .. places {
+        list.push(mut buf, f[i])
+    }
+    if f[places] >= b'5' {
+        let mut i = list.len(buf)
+        while i > 0 && buf[i - 1] == b'9' {
+            i -= 1
+            buf[i] = b'0'
+        }
+        if i == 0 {
+            return shifted("1", string.byte_len(x.whole) + 1, 0, x.negative)
+        }
+        buf[i - 1] += 1
+    }
+    shifted(result.unwrap(string.from_utf8(take buf)), string.byte_len(x.whole), 0, x.negative)
+}
+
+fn general(x: Decimal) -> String {
+    let mut out = if x.whole == "" {
+        "0"
+    } else {
+        clone(x.whole)
+    }
+    if x.fraction != "" {
+        string.push_char(mut out, '.')
+        string.push(mut out, x.fraction)
+    }
+    take out
+}

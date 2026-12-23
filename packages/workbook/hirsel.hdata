@@ -5,7 +5,14 @@ pkg_v1.Package(
     description: Some("Workbook cells, table-local coordinates and bounded rectangular selections."),
     topics: Some(["spreadsheet", "workbook"]),
     charge: ChargeV1,
-    sources: [("cells.hirsel", "workbook"), ("address.hirsel", "workbook")],
+    sources: [
+        ("cells.hirsel", "workbook"),
+        ("address.hirsel", "workbook"),
+        ("display.hirsel", "workbook"),
+        ("decimal.hirsel", "workbook"),
+        ("numeric.hirsel", "workbook"),
+        ("calendar.hirsel", "workbook"),
+    ],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
     ],

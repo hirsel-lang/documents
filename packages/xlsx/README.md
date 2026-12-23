@@ -20,8 +20,11 @@ A merge intersecting the request retains its full rectangle, even when
 the anchor is outside the result. Hidden rows and columns remain selectable.
 
 Read the raw number from `Numeric(Lexeme(s))`. The selection preserves
-style indices, number format IDs and explicit custom codes. Display is
-`Unformatted`. The workbook reports Excel1900 or Excel1904. Formulas
+style indices, number format IDs and explicit custom codes. The reader calls
+`workbook.display` on literals and cached formula values after resolving merges.
+A missing or blank cache, an absent cell, a blank and a merged follower stay
+`Unformatted`. An unsupported display leaves the original content intact.
+The workbook reports Excel1900 or Excel1904. Formulas
 keep their source text when present, shared index and independent cache.
 The reader never evaluates a formula, expands shared formulas, runs macros
 or opens an external target. Rich strings combine text runs without
@@ -47,7 +50,7 @@ including a prefix. It charges repeated reads against the same archive budget.
 `Limit(name, allowed, asked)` reports reader limits. The smaller of the two
 cell limits applies before allocation and before cache lookup. `text_bytes`
 bounds selected value and formula text, shared references and their expanded
-strings, and copied custom format codes. `index_bytes` charges sheet names
+strings, copied custom format codes, display text and refusal reasons. `index_bytes` charges sheet names
 and paths plus 64 per sheet, 24 per shared string plus text, 32 per custom
 format plus code, 8 per style, 32 per merge and 24 per column span.
 Column spans must be ordered and disjoint. ZIP, package and XML failures

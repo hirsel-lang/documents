@@ -1,0 +1,462 @@
+pub type DisplayLimits {
+    format_bytes: u64,
+    result_bytes: u64
+}
+
+type Section {
+    before: String,
+    mask: String,
+    after: String,
+    condition: Option[(String, Decimal)],
+    percent: u64,
+    dates: bool,
+    text: bool,
+    english: bool,
+    currency: String
+}
+
+fn builtin(id: u64) -> Result[String, String] {
+    match id {
+        0 => Ok("General"),
+        1 => Ok("0"),
+        2 => Ok("0.00"),
+        3 => Ok("#,##0"),
+        4 => Ok("#,##0.00"),
+        9 => Ok("0%"),
+        10 => Ok("0.00%"),
+        11 => Ok("0.00E+00"),
+        12 => Ok("# ?/?"),
+        13 => Ok("# ??/??"),
+        15 => Ok("d-mmm-yy"),
+        16 => Ok("d-mmm"),
+        17 => Ok("mmm-yy"),
+        18 => Ok("h:mm AM/PM"),
+        19 => Ok("h:mm:ss AM/PM"),
+        20 => Ok("h:mm"),
+        21 => Ok("h:mm:ss"),
+        45 => Ok("mm:ss"),
+        46 => Ok("[h]:mm:ss"),
+        47 => Ok("mmss.0"),
+        48 => Ok("##0.0E+0"),
+        49 => Ok("@"),
+        _ => if id < 50 {
+            Error("locale")
+        } else {
+            Error("unknown format")
+        }
+    }
+}
+
+fn next_char(b: Bytes, start: u64) -> u64 {
+    let mut at = start + 1
+    while at < list.len(b) && b[at] >= 128 && b[at] < 192 {
+        at += 1
+    }
+    at
+}
+
+fn split(code: String) -> Result[List[String], String] {
+    let b = string.as_bytes(code)
+    let mut parts: List[String] = []
+    let mut at = 0u64
+    let mut start = 0u64
+    while at < list.len(b) {
+        let c = b[at]
+        at += 1
+        if c == b';' {
+            if list.len(parts) == 3 {
+                return Error("format syntax")
+            }
+            list.push(mut parts, string.from(string.slice(code, start, at - 1)))
+            start = at
+        } else if c == b'"' || c == b'[' {
+            let close = if c == b'"' {
+                "\""
+            } else {
+                "]"
+            }
+            let Some(end) = string.find(code, at, close) else {
+                return Error("format syntax")
+            }
+            at = end + 1
+        } else if c == b'\\' || c == b'_' || c == b'*' {
+            if at == list.len(b) {
+                return Error("format syntax")
+            }
+            at = next_char(b, at)
+        }
+    }
+    list.push(mut parts, string.from(string.slice(code, start, list.len(b))))
+    Ok(take parts)
+}
+
+fn color(name: String) -> bool {
+    if string.starts_with(name, "color") {
+        let suffix = string.trim_ascii(string.slice(name, 5, string.byte_len(name)))
+        if let Ok(
+            index,
+        ) = int.parse_decimal_span(string.as_bytes(suffix), 0, string.byte_len(suffix), 56) {
+            return index > 0
+        }
+        return false
+    }
+    name == "red"
+        || name == "black"
+        || name == "blue"
+        || name == "cyan"
+        || name == "green"
+        || name == "magenta"
+        || name == "white"
+        || name == "yellow"
+}
+
+fn parse_section(code: String) -> Result[Section, String] {
+    let mut s = Section(
+        before: "",
+        mask: "",
+        after: "",
+        condition: None,
+        percent: 0,
+        dates: false,
+        text: false,
+        english: false,
+        currency: "",
+    )
+    let mut at = 0u64
+    let b = string.as_bytes(code)
+    let n = list.len(b)
+    while at < n && b[at] == b'[' {
+        let Some(end) = string.find(code, at, "]") else {
+            return Error("format syntax")
+        }
+        let mut name = string.from(string.slice(code, at + 1, end))
+        string.make_ascii_lower(mut name)
+        if name == "h"
+            || name == "hh"
+            || name == "m"
+            || name == "mm"
+            || name == "s"
+            || name == "ss" {
+            break
+        }
+        if string.starts_with(name, "$") {
+            let mut last = end
+            if let Some(hyphen) = string.find(name, 1, "-") {
+                let tag = string.slice(name, hyphen + 1, string.byte_len(name))
+                if tag != "409" && tag != "0409" && tag != "en-us" {
+                    return Error("locale")
+                }
+                s.english = true
+                last = at + 1 + hyphen
+            }
+            string.push(mut s.currency, string.slice(code, at + 2, last))
+        } else if !color(name) {
+            let ops = ["<=", ">=", "<>", "<", ">", "="]
+            let mut found = false
+            for op in ops {
+                if string.starts_with(name, op) {
+                    if let Some(_) = s.condition {
+                        return Error("format syntax")
+                    }
+                    let cut = string.byte_len(op)
+                    let limit = decimal(string.slice(name, cut, string.byte_len(name)))?
+                    s.condition = Some((clone(op), take limit))
+                    found = true
+                    break
+                }
+            }
+            if !found {
+                return Error("format syntax")
+            }
+        }
+        at = end + 1
+    }
+    if string.eq_ignore_ascii_case(string.slice(code, at, n), "General") {
+        s.mask = "General"
+        return Ok(take s)
+    }
+    let first = at
+    let mut begin = n
+    let mut end = n
+    while at < n {
+        let c = int.to_ascii_upper(b[at])
+        if c == b'"' {
+            let Some(close) = string.find(code, at + 1, "\"") else {
+                return Error("format syntax")
+            }
+            at = close + 1
+        } else if c == b'\\' || c == b'_' || c == b'*' {
+            at = next_char(b, at + 1)
+        } else {
+            if c == b'Y' || c == b'D' || c == b'M' || c == b'H' || c == b'S' || c == b'[' {
+                s.dates = true
+            }
+            if c == b'@' {
+                s.text = true
+            }
+            if c == b'%' {
+                s.percent += 1
+            }
+            if c == b'#'
+                || c == b'?'
+                || int.is_ascii_digit(c)
+                || c == b'.'
+                || (c == b',' && begin < n) {
+                begin = std.order.min(begin, at)
+                end = at + 1
+            }
+            at += 1
+        }
+    }
+    if s.dates {
+        s.mask = string.from(string.slice(code, first, n))
+    } else {
+        string.push(mut s.before, string.slice(code, first, begin))
+        s.mask = string.from(string.slice(code, begin, end))
+        s.after = string.from(string.slice(code, end, n))
+    }
+    Ok(take s)
+}
+
+fn accepts(op: String, order: u64) -> bool {
+    (op == "=" && order == 1)
+        || (op == "<>" && order != 1)
+        || (op == "<" && order == 0)
+        || (op == ">" && order == 2)
+        || (op == "<=" && order != 2)
+        || (op == ">=" && order != 0)
+}
+
+fn select(parts: List[String], x: Decimal) -> Result[(Section, bool), String] {
+    let mut n = std.order.min(3u64, list.len(parts))
+    if n == list.len(parts) && string.contains(parts[n - 1], "@") {
+        let last = parse_section(parts[n - 1])?
+        if last.text {
+            if n == 1 {
+                return Ok((parse_section("General")?, x.negative))
+            }
+            n -= 1
+        }
+    }
+    let mut conditional = false
+    for i in 0 .. n {
+        let section = parse_section(parts[i])?
+        if let Some((op, limit)) = section.condition {
+            if i > 1 {
+                return Error("format syntax")
+            }
+            conditional = true
+            if accepts(op, compare(x, limit)) {
+                return Ok((take section, x.negative && n == 1))
+            }
+        } else if conditional
+            || n == 1
+            || i == 2
+            || (i == 0 && !x.negative && (n < 3 || x.whole != "" || x.fraction != ""))
+            || (i == 1 && x.negative) {
+            return Ok((take section, x.negative && n == 1))
+        }
+    }
+    Error("no matching section")
+}
+
+type Output {
+    text: String,
+    cap: u64,
+    approximate: bool
+}
+
+fn emit(mut out: Output, text: String) -> Result[(), String] {
+    if string.byte_len(text) > out.cap - string.byte_len(out.text) {
+        return Error("result limit")
+    }
+    string.push(mut out.text, text)
+    Ok(())
+}
+
+fn literal(mut out: Output, code: String, at: u64, value: Option[String]) -> Result[u64, String] {
+    let b = string.as_bytes(code)
+    let c = b[at]
+    if c == b'"' {
+        let Some(end) = string.find(code, at + 1, "\"") else {
+            return Error("format syntax")
+        }
+        emit(mut out, string.slice(code, at + 1, end))?
+        return Ok(end + 1)
+    }
+    if c == b'\\' || c == b'*' || c == b'_' {
+        if at + 1 >= list.len(b) {
+            return Error("format syntax")
+        }
+        let end = next_char(b, at + 1)
+        if c == b'\\' {
+            emit(mut out, string.slice(code, at + 1, end))?
+        } else {
+            out.approximate = true
+            if c == b'_' {
+                emit(mut out, " ")?
+            }
+        }
+        return Ok(end)
+    }
+    if c == b'@' {
+        if let Some(text) = value {
+            emit(mut out, text)?
+            return Ok(at + 1)
+        }
+        return Error("format syntax")
+    }
+    if int.is_ascii_alpha(c)
+        || c == b'['
+        || c == b']'
+        || c == b'#'
+        || c == b'?'
+        || int.is_ascii_digit(c) {
+        return Error("format syntax")
+    }
+    let end = next_char(b, at)
+    emit(mut out, string.slice(code, at, end))?
+    Ok(end)
+}
+
+fn literals(mut out: Output, code: String, value: Option[String]) -> Result[(), String] {
+    let mut at = 0u64
+    while at < string.byte_len(code) {
+        at = literal(mut out, code, at, value)?
+    }
+    Ok(())
+}
+
+fn nonzero(text: String) -> bool {
+    for c in string.as_bytes(text) {
+        if c >= b'1' && c <= b'9' {
+            return true
+        }
+    }
+    false
+}
+
+fn numeric(
+    mut out: Output,
+    raw: String,
+    code: String,
+    system: Option[DateSystem],
+) -> Result[(), String] {
+    let x = decimal(raw)?
+    let parts = split(code)?
+    let (take s, sign) = select(parts, x)?
+    if s.dates {
+        let Some(epoch) = system else {
+            return Error("date system")
+        }
+        if x.negative || s.currency != "" {
+            return Error("date range")
+        }
+        return calendar(mut out, s.mask, x, epoch, s.english)
+    }
+    if s.mask == "General" {
+        out.approximate = true
+        if sign {
+            emit(mut out, "-")?
+        }
+        emit(mut out, s.currency)?
+        return emit(mut out, general(x))
+    }
+    let mut rendered = ""
+    if s.mask != "" {
+        rendered = render_number(x, s.mask, s.percent, mut out.approximate)?
+    }
+    if sign && nonzero(rendered) {
+        emit(mut out, "-")?
+    }
+    emit(mut out, s.currency)?
+    literals(mut out, s.before, None)?
+    emit(mut out, rendered)?
+    literals(mut out, s.after, None)
+}
+
+fn text_display(mut out: Output, text: String, code: String) -> Result[(), String] {
+    let parts = split(code)?
+    let n = list.len(parts)
+    let last = parts[n - 1]
+    if n < 4 && !string.contains(last, "@") {
+        return emit(mut out, text)
+    }
+    let s = parse_section(last)?
+    if n < 4 && !s.text {
+        return emit(mut out, text)
+    }
+    if s.mask != "" {
+        return Error("format syntax")
+    }
+    emit(mut out, s.currency)?
+    if !s.text {
+        return literals(mut out, s.before, None)
+    }
+    if string.byte_len(text) > out.cap {
+        return Error("result limit")
+    }
+    literals(mut out, s.before, Some(clone(text)))
+}
+
+fn write_display(
+    mut out: Output,
+    value: Value,
+    style: Style,
+    system: Option[DateSystem],
+    format_cap: u64,
+) -> Result[(), String] {
+    if let Duration(Encoded(_, _)) = value {
+        return Error("encoded number")
+    }
+    if let Numeric(Encoded(_, _)) = value {
+        return Error("encoded number")
+    }
+    let code = match style.format_code {
+        Some(custom) => {
+            if string.byte_len(custom) > format_cap {
+                return Error("format limit")
+            }
+            clone(custom)
+        },
+        None => builtin(option.unwrap_or(style.format_id, 0))?
+    }
+    if string.byte_len(code) > format_cap {
+        return Error("format limit")
+    }
+    match value {
+        Numeric(Lexeme(raw)) => numeric(mut out, raw, code, system),
+        Numeric(Encoded(_, _)) => Error("encoded number"),
+        Duration(_) => Error("duration"),
+        DateTime(_) => Error("date text"),
+        Text(text) => text_display(mut out, text, code),
+        Boolean(_) => Error("locale"),
+        ErrorValue(text) => emit(mut out, text)
+    }
+}
+
+/// Render a value without changing the source cell. Serial 60 in Excel1900
+/// displays 1900-02-29 for compatibility even though that day never existed.
+pub fn display(
+    value: Value,
+    style: Style,
+    system: Option[DateSystem],
+    caps: DisplayLimits,
+) -> Display {
+    let mut out = Output(
+        text: "",
+        cap: std.order.min(32767u64, caps.result_bytes),
+        approximate: false,
+    )
+    if let Error(
+        reason,
+    ) = write_display(mut out, value, style, system, std.order.min(1024u64, caps.format_bytes)) {
+        return Unsupported(clone(reason))
+    }
+    let Output(text: take text, approximate: approx, ..) = take out
+    if approx {
+        Approximate(take text)
+    } else {
+        Exact(take text)
+    }
+}
