@@ -1,0 +1,241 @@
+fn four_streams() -> List[(String, Bytes)] {
+    [
+        ("Workbook", pattern(1, 5000)),
+        ("Notes", pattern(2, 4608)),
+        ("Tiny", pattern(3, 400)),
+        ("Small", pattern(4, 200)),
+    ]
+}
+
+fn read_named(input: Bytes, name: String) -> Result[Bytes, ole2.Error] {
+    let c = ole2.open(input, ole2.limits())?
+    match ole2.child(c, 0, name) {
+        Some(i) => ole2.read(c, input, i, ole2.limits()),
+        None => Error(NotAStream),
+    }
+}
+
+@test
+fn streams_follow_their_chains_in_both_versions() -> Result[(), ole2.Error] {
+    let versions: List[u16] = [3, 4]
+    for version in versions {
+        let laid = container(version, four_streams())
+        for (name, data) in four_streams() {
+            assert(read_named(laid.bytes, name)? == data)
+        }
+        assert(read_named(laid.bytes, "WORKBOOK")? == pattern(1, 5000))
+    }
+    Ok(())
+}
+
+/// Older version 3 writers left the upper half of a size unset; version 4 uses all of it.
+@test
+fn the_upper_half_of_a_size_counts_only_in_version_4() -> Result[(), ole2.Error] {
+    let mut old = container(3, four_streams())
+    put32(mut old.bytes, 2 * old.sector + 128 + 124, 0xdeadbeef)
+    assert(read_named(old.bytes, "Workbook")? == pattern(1, 5000))
+    let mut new = container(4, four_streams())
+    put32(mut new.bytes, 2 * new.sector + 128 + 124, 1)
+    let allowed = ole2.limits().stream_bytes
+    assert(read_named(new.bytes, "Workbook") == Error(Limit(what: Stream, allowed)))
+    Ok(())
+}
+
+/// Rewrites every link of both tables to every sector number and every reserved value.
+/// A stream is then either refused or exactly what it was.
+@test
+fn a_rewritten_link_never_yields_other_bytes() -> Result[(), ole2.Error] {
+    let laid = container(3, four_streams())
+    let mut input = clone(laid.bytes)
+    let mut refused = 0u64
+    let tables: List[bool] = [false, true]
+    for small in tables {
+        let count = if small {
+            laid.small_links
+        } else {
+            laid.links
+        }
+        let base = sector_at(
+            laid,
+            if small {
+                3
+            } else {
+                0
+            },
+        )
+        for i in 0u64 .. count {
+            let at = base + i * 4
+            let old: u32 = list.word_le(input, at)
+            let reserved: List[u32] = [int.narrow(count), 0x7fffffff, 0xfffffffd, END, FREE]
+            for k in 0u64 .. count + 5 {
+                let new: u32 = if k < count {
+                    int.narrow(k)
+                } else {
+                    reserved[k - count]
+                }
+                put32(mut input, at, new)
+                for (name, data) in four_streams() {
+                    match read_named(input, name) {
+                        Ok(got) => assert(got == data),
+                        Error(_) => {
+                            refused += 1
+                        }
+                    }
+                }
+            }
+            put32(mut input, at, old)
+        }
+    }
+    assert(refused != 0)
+    assert(read_named(input, "Workbook")? == pattern(1, 5000))
+    Ok(())
+}
+
+@test
+fn damage_is_named() -> Result[(), ole2.Error] {
+    let laid = container(3, four_streams())
+    // The first stream's chain runs 15, 14, .. 6 and the second one's 24, 23, .. 16.
+    let first = laid.links - 9 - 1
+    let link = fn(sector: u64) -> u64 {
+        512 + sector * 4
+    }
+    let mut looped = clone(laid.bytes)
+    put32(mut looped, link(first - 3), int.narrow(first - 1))
+    assert(read_named(looped, "Workbook") == Error(ChainLoop(sector: int.narrow(first - 1))))
+    assert(read_named(looped, "Notes")? == pattern(2, 4608))
+    let mut short = clone(laid.bytes)
+    put32(mut short, link(first - 3), END)
+    assert(read_named(short, "Workbook") == Error(ChainEnds(sector: int.narrow(first - 3))))
+    let mut crossed = clone(laid.bytes)
+    put32(mut crossed, link(first - 8), int.narrow(first + 1))
+    assert(read_named(crossed, "Workbook") == Error(SharedSector(sector: int.narrow(first + 1))))
+    let mut outside = clone(laid.bytes)
+    put32(mut outside, link(first), 9000)
+    assert(read_named(outside, "Workbook") == Error(SectorRange(sector: 9000)))
+    let mut unused = clone(laid.bytes)
+    put32(mut unused, link(first - 9), FREE)
+    assert(read_named(unused, "Workbook") == Error(FreeSector(sector: int.narrow(first - 9))))
+    Ok(())
+}
+
+@test
+fn a_cut_file_is_refused_or_still_whole() -> Result[(), ole2.Error] {
+    let laid = container(3, four_streams())
+    let total = list.len(laid.bytes)
+    let mut whole = 0u64
+    for cut in 0u64 .. total {
+        if let Ok(got) = read_named(list.slice(laid.bytes, 0, cut), "Workbook") {
+            assert(got == pattern(1, 5000))
+            whole += 1
+        }
+    }
+    // Only the last sector of the other stream can go missing unnoticed.
+    assert(whole != 0 && whole < total)
+    Ok(())
+}
+
+/// The table's own sectors no longer fit the header's 109 places, so the list continues in a sector.
+@test
+fn the_table_continues_beyond_the_header() -> Result[(), ole2.Error] {
+    let table_sectors = 110u64
+    let data_sectors = table_sectors * 128 - table_sectors - 2
+    let extra = table_sectors
+    let directory = extra + 1
+    let first = directory + 1
+    let mut b: Bytes = list.new()
+    list.fill(mut b, (1 + first + data_sectors) * 512, 0)
+    let small = container(3, [("Big", pattern(1, 4096))])
+    list.copy_from_slice(mut b, 0, list.slice(small.bytes, 0, 512))
+    put32(mut b, 48, int.narrow(directory))
+    put32(mut b, 60, END)
+    put32(mut b, 68, int.narrow(extra))
+    for i in 0u64 .. 109 {
+        put32(mut b, 76 + i * 4, int.narrow(i))
+    }
+    let extra_at = (extra + 1) * 512
+    for i in 0u64 .. 127 {
+        put32(
+            mut b,
+            extra_at + i * 4,
+            if i == 0 {
+                109
+            } else {
+                FREE
+            },
+        )
+    }
+    put32(mut b, extra_at + 508, END)
+    let end = first + data_sectors
+    for i in 0u64 .. end {
+        let next = if i < table_sectors {
+            0xfffffffd
+        } else if i == extra {
+            0xfffffffc
+        } else if i == directory || i + 1 == end {
+            END
+        } else {
+            int.narrow(i + 1)
+        }
+        put32(mut b, 512 + i * 4, next)
+    }
+    put_entry(mut b, (directory + 1) * 512, "Root Entry", 5, FREE, 1, END, 0)
+    put_entry(
+        mut b,
+        (directory + 1) * 512 + 128,
+        "Big",
+        2,
+        FREE,
+        FREE,
+        int.narrow(first),
+        data_sectors * 512,
+    )
+    for i in 0u64 .. data_sectors {
+        put32(mut b, (first + 1 + i) * 512, int.narrow(i))
+    }
+    let got = read_named(b, "Big")?
+    assert(got == list.slice(b, (first + 1) * 512, list.len(b)))
+    put32(mut b, extra_at + 508, int.narrow(extra))
+    assert(read_named(b, "Big") == Error(SharedSector(sector: int.narrow(extra))))
+    Ok(())
+}
+
+@test
+fn a_looping_directory_is_refused() -> Result[(), ole2.Error] {
+    let laid = container(3, four_streams())
+    let entries = sector_at(laid, 1)
+    for target in 0u32 .. 5 {
+        let mut input = clone(laid.bytes)
+        put32(mut input, entries + 4 * 128 + 72, target)
+        assert(read_named(input, "Workbook") == Error(EntryLoop(entry: target)))
+    }
+    let mut outside = clone(laid.bytes)
+    put32(mut outside, entries + 4 * 128 + 72, 800)
+    assert(read_named(outside, "Workbook") == Error(BadEntry(entry: 800)))
+    Ok(())
+}
+
+@test
+fn limits_admit_the_exact_size_and_refuse_one_less() -> Result[(), ole2.Error] {
+    let laid = container(3, four_streams())
+    let exact = ole2.Limits(input_bytes: list.len(laid.bytes), stream_bytes: 5000, entries: 4)
+    let c = ole2.open(laid.bytes, exact)?
+    assert(ole2.read(c, laid.bytes, 1, exact)? == pattern(1, 5000))
+    let mut less = exact
+    less.input_bytes -= 1
+    if let Error(e) = ole2.open(laid.bytes, less) {
+        assert(e == Limit(what: Input, allowed: less.input_bytes))
+    } else {
+        fail("a file over the limit was opened")
+    }
+    less = exact
+    less.entries = 3
+    if let Error(e) = ole2.open(laid.bytes, less) {
+        assert(e == Limit(what: Entries, allowed: 3))
+    } else {
+        fail("a directory over the limit was opened")
+    }
+    less = exact
+    less.stream_bytes = 4999
+    assert(ole2.read(c, laid.bytes, 1, less) == Error(Limit(what: Stream, allowed: 4999)))
+    Ok(())
+}

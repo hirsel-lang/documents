@@ -1,0 +1,133 @@
+//! Excel 97-2003 workbooks (MS-XLS), read from a byte string. No formula, macro or link is run.
+
+pub type Limits {
+    container: ole2.Limits,
+    sheets: u64
+}
+
+pub fn limits() -> Limits {
+    Limits(container: ole2.limits(), sheets: 4096)
+}
+
+/// `OldVariant` names a layout older than BIFF8. `Encrypted` covers password-protected workbooks,
+/// including newer ones that are wrapped in a container.
+pub type Error: key =
+    Container(ole2.Error)
+    | Records(biff.Error)
+    | OldVariant(biff.Dialect)
+    | Encrypted
+    | NoWorkbook
+    | BadName(at: u64)
+    | SheetLimit(allowed: u64)
+
+pub type Visibility: key = Visible | Hidden | VeryHidden
+
+pub type SheetKind: key = Worksheet | MacroSheet | ChartSheet | VisualBasic | OtherKind(u8)
+
+/// `at` is the offset of the sheet's records in `Workbook.stream`, as the file states it.
+pub type SheetRef {
+    name: String,
+    visibility: Visibility,
+    kind: SheetKind,
+    at: u64
+}
+
+pub type Workbook {
+    stream: Bytes,
+    sheets: List[SheetRef]
+}
+
+const BOUND_SHEET: u16 = 0x0085
+
+const FILE_PASS: u16 = 0x002f
+
+/// Opens a BIFF8 workbook and lists its sheets in file order.
+pub fn open(input: Bytes, budget: Limits) -> Result[Workbook, Error] {
+    if !ole2.is_compound(input) {
+        if let Some(Error(old)) = biff.dialect_at(input, 0) {
+            return Error(OldVariant(old))
+        }
+    }
+    let container = ole2.open(input, budget.container) ?=> Container
+    let found = match ole2.child(container, 0, "Workbook") {
+        Some(i) => i,
+        None => {
+            if ole2.child(container, 0, "EncryptedPackage") != None {
+                return Error(Encrypted)
+            }
+            let Some(i) = ole2.child(container, 0, "Book") else {
+                return Error(NoWorkbook)
+            }
+            i
+        },
+    }
+    let stream = ole2.read(container, input, found, budget.container) ?=> Container
+    let sheets = read_globals(stream, budget.sheets)?
+    Ok(Workbook(stream: take stream, sheets: take sheets))
+}
+
+fn read_globals(stream: Bytes, allowed: u64) -> Result[List[SheetRef], Error] {
+    let mut sheets: List[SheetRef] = list.new()
+    let mut cursor = biff.substream(stream, 0) ?=> refused
+    while let Some(record) = biff.next(stream, mut cursor) ?=> refused {
+        if record.kind == FILE_PASS {
+            return Error(Encrypted)
+        }
+        if record.kind == BOUND_SHEET {
+            if list.len(sheets) == allowed {
+                return Error(SheetLimit(allowed))
+            }
+            list.push(mut sheets, sheet_ref(stream, record)?)
+        }
+    }
+    Ok(take sheets)
+}
+
+fn refused(take e: biff.Error) -> Error {
+    match e {
+        OldVariant(old) => OldVariant(old),
+        other => Records(other),
+    }
+}
+
+fn sheet_ref(stream: Bytes, record: biff.Record) -> Result[SheetRef, Error] {
+    let mut b = biff.body(record)
+    let at: u32 = biff.take_word(stream, mut b) ?=> Records
+    let state = biff.take_byte(stream, mut b) ?=> Records
+    let kind = biff.take_byte(stream, mut b) ?=> Records
+    let units = biff.take_byte(stream, mut b) ?=> Records
+    let flags = biff.take_byte(stream, mut b) ?=> Records
+    let units: u64 = int.widen(units)
+    let wide = flags & 1 != 0
+    if b.left
+        < (
+            if wide {
+                units * 2
+            } else {
+                units
+            }
+        ) {
+        return Error(BadName(at: record.at - 4))
+    }
+    let name = if wide {
+        utf16.text(stream, b.at, units)
+    } else {
+        utf16.latin1(stream, b.at, units)
+    }
+    Ok(SheetRef(
+        name: take name,
+        visibility: match state & 3 {
+            0 => Visible,
+            1 => Hidden,
+            _ => VeryHidden,
+        },
+        kind: match kind {
+            0 => Worksheet,
+            1 => MacroSheet,
+            2 => ChartSheet,
+            6 => VisualBasic,
+            other => OtherKind(other),
+        },
+        at: int.widen(at),
+    ))
+}

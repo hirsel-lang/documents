@@ -1,0 +1,211 @@
+//! BIFF8 records (MS-XLS 2.1.4) in the bytes of a workbook stream.
+//!
+//! `substream` starts at a BOF record and `next` returns the records up to its EOF record, each
+//! joined with its Continue records. A `Body` reads fields across those joins.
+
+/// `size` counts the data of the record and of its Continue records. The first part of the data
+/// is `part` bytes at `at`; `end` is the offset after the last part.
+pub type Record {
+    kind: u16,
+    at: u64,
+    part: u64,
+    size: u64,
+    end: u64
+}
+
+/// What a substream holds, from its BOF record.
+pub type Content: key = Globals | Sheet | Chart | Macros | Other(u16)
+
+/// Older layouts are recognised only to refuse them.
+pub type Dialect: key = Biff2 | Biff3 | Biff4 | Biff5 | Unknown(u16)
+
+/// `Truncated` is the offset where the input ends inside a record. `NoEnd` is a substream
+/// without its EOF record. `Short` is a record with less data than its kind needs.
+pub type Error: key =
+    Truncated(at: u64)
+    | Oversized(at: u64)
+    | NoStart(at: u64)
+    | NoEnd(at: u64)
+    | Short(at: u64)
+    | OldVariant(Dialect)
+
+/// A position between two records of one substream.
+pub type Cursor {
+    content: Content,
+    at: u64,
+    done: bool
+}
+
+pub const BOF: u16 = 0x0809
+
+pub const EOF: u16 = 0x000a
+
+pub const CONTINUE: u16 = 0x003c
+
+pub const MAX_DATA: u64 = 8224
+
+/// The layout named by a BOF record at `at`, or None if there is no complete one.
+pub fn dialect_at(stream: Bytes, at: u64) -> Option[Result[(), Dialect]] {
+    if at > list.len(stream)
+        || list.len(stream) - at < 8
+        || (list.word_le(stream, at + 2) : u16) < 4 {
+        return None
+    }
+    let kind: u16 = list.word_le(stream, at)
+    let version: u16 = list.word_le(stream, at + 4)
+    match kind {
+        0x0009 => Some(Error(Biff2)),
+        0x0209 => Some(Error(Biff3)),
+        0x0409 => Some(Error(Biff4)),
+        0x0809 => match version {
+            0x0600 => Some(Ok(())),
+            0x0500 => Some(Error(Biff5)),
+            _ => Some(Error(Unknown(version))),
+        },
+        _ => None,
+    }
+}
+
+/// Opens the substream whose BOF record is at `at`.
+pub fn substream(stream: Bytes, at: u64) -> Result[Cursor, Error] {
+    match dialect_at(stream, at) {
+        None => return Error(NoStart(at)),
+        Some(Error(old)) => return Error(OldVariant(old)),
+        Some(Ok(())) => {},
+    }
+    let start = frame(stream, at)?
+    let content = match (list.word_le(stream, start.at + 2) : u16) {
+        0x0005 => Globals,
+        0x0010 => Sheet,
+        0x0020 => Chart,
+        0x0040 => Macros,
+        other => Other(other),
+    }
+    Ok(Cursor(content, at: start.end, done: false))
+}
+
+/// The next record, or None after the substream's EOF record. Substreams nested inside this one,
+/// such as embedded charts, repeat its record kinds with other meanings and are passed over.
+pub fn next(stream: Bytes, mut c: Cursor) -> Result[Option[Record], Error] {
+    if c.done {
+        return Ok(None)
+    }
+    let mut depth = 0u64
+    loop {
+        if c.at == list.len(stream) {
+            return Error(NoEnd(at: c.at))
+        }
+        let mut record = frame(stream, c.at)?
+        c.at = record.end
+        if record.kind == BOF {
+            depth += 1
+            continue
+        }
+        if record.kind == EOF {
+            if depth == 0 {
+                c.done = true
+                return Ok(None)
+            }
+            depth -= 1
+            continue
+        }
+        if depth != 0 {
+            continue
+        }
+        while list.len(stream) - c.at >= 4 && (list.word_le(stream, c.at) : u16) == CONTINUE {
+            let more = frame(stream, c.at)?
+            c.at = more.end
+            record.size += more.part
+            record.end = more.end
+        }
+        return Ok(Some(record))
+    }
+}
+
+fn frame(stream: Bytes, at: u64) -> Result[Record, Error] {
+    if list.len(stream) - at < 4 {
+        return Error(Truncated(at: list.len(stream)))
+    }
+    let part: u64 = int.widen((list.word_le(stream, at + 2) : u16))
+    if part > MAX_DATA {
+        return Error(Oversized(at))
+    }
+    let end = at + 4 + part
+    if end > list.len(stream) {
+        return Error(Truncated(at: list.len(stream)))
+    }
+    Ok(Record(kind: list.word_le(stream, at), at: at + 4, part, size: part, end))
+}
+
+/// A position in one record's data. `left` counts what remains of the current part and
+/// `total` what remains of the whole record.
+pub type Body {
+    start: u64,
+    at: u64,
+    left: u64,
+    total: u64
+}
+
+pub fn body(r: Record) -> Body {
+    Body(start: r.at - 4, at: r.at, left: r.part, total: r.size)
+}
+
+/// Moves over used-up parts, so that `left` is zero only at the end of the record.
+/// Returns whether a new part began.
+pub fn settle(stream: Bytes, mut b: Body) -> bool {
+    let mut moved = false
+    while b.left == 0 && b.total != 0 {
+        b.left = int.widen((list.word_le(stream, b.at + 2) : u16))
+        b.at += 4
+        moved = true
+    }
+    moved
+}
+
+pub fn take_byte(stream: Bytes, mut b: Body) -> Result[u8, Error] {
+    if b.total == 0 {
+        return Error(Short(at: b.start))
+    }
+    let _ = settle(stream, mut b)
+    let value = stream[b.at]
+    advance(mut b, 1)
+    Ok(value)
+}
+
+/// Reads one little-endian integer of 2, 4 or 8 bytes, which may be split between parts.
+pub fn take_word[T: integer](stream: Bytes, mut b: Body) -> Result[T, Error] {
+    let width = bytes[T]
+    if b.total < width {
+        return Error(Short(at: b.start))
+    }
+    if b.left >= width {
+        let value: T = list.word_le(stream, b.at)
+        advance(mut b, width)
+        return Ok(value)
+    }
+    let mut whole: Inline[u8, 8] = [0; 8]
+    for i in 0u64 .. width {
+        whole[i] = take_byte(stream, mut b)?
+    }
+    Ok(inline.word_le(whole, 0))
+}
+
+pub fn skip(stream: Bytes, mut b: Body, count: u64) -> Result[(), Error] {
+    if b.total < count {
+        return Error(Short(at: b.start))
+    }
+    let mut rest = count
+    while rest != 0 {
+        let _ = settle(stream, mut b)
+        let step = std.order.min(rest, b.left)
+        advance(mut b, step)
+        rest -= step
+    }
+    Ok(())
+}
+
+fn advance(mut b: Body, count: u64) {
+    b.at += count
+    b.left -= count
+    b.total -= count
+}

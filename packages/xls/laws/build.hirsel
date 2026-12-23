@@ -1,0 +1,222 @@
+// Containers laid out by hand from MS-CFB. Sectors, in file order: the allocation table, the
+// directory (two sectors), the small-stream table, the small streams, then the large streams with
+// each chain running backwards through the file.
+
+const END: u32 = 0xfffffffe
+
+const FREE: u32 = 0xffffffff
+
+type Laid {
+    bytes: Bytes,
+    sector: u64,
+    links: u64,
+    small_links: u64
+}
+
+/// Bytes that differ between streams and between sectors of one stream.
+fn pattern(seed: u64, count: u64) -> Bytes {
+    let mut out: Bytes = list.new()
+    let mut i = 0u64
+    while i < count {
+        list.push(
+            mut out,
+            int.truncate((i * 7 + (i >> 6) * 31 + (i >> 12) * 13 + seed * 101) ^ (i >> 3)),
+        )
+        i += 1
+    }
+    out
+}
+
+fn put16(mut b: Bytes, at: u64, x: u16) {
+    list.set_word_le(mut b, at, x)
+}
+
+fn put32(mut b: Bytes, at: u64, x: u32) {
+    list.set_word_le(mut b, at, x)
+}
+
+fn sector_at(l: Laid, sector: u64) -> u64 {
+    (sector + 1) * l.sector
+}
+
+fn put_entry(
+    mut b: Bytes,
+    at: u64,
+    name: String,
+    kind: u8,
+    right: u32,
+    child: u32,
+    start: u32,
+    size: u64,
+) {
+    let mut i = 0u64
+    for unit in string.as_bytes(name) {
+        b[at + i * 2] = unit
+        i += 1
+    }
+    put16(mut b, at + 64, int.narrow(i * 2 + 2))
+    b[at + 66] = kind
+    b[at + 67] = 1
+    put32(mut b, at + 68, FREE)
+    put32(mut b, at + 72, right)
+    put32(mut b, at + 76, child)
+    put32(mut b, at + 116, start)
+    list.set_word_le(mut b, at + 120, size)
+}
+
+fn container(version: u16, streams: List[(String, Bytes)]) -> Laid {
+    let shift: u64 = if version == 3 {
+        9
+    } else {
+        12
+    }
+    let sector = 1u64 << shift
+    let mut table: List[u32] = [0xfffffffd, 2, END, END]
+    let mut small_table: List[u32] = list.new()
+    let mut small: Bytes = list.new()
+    let mut starts: List[u32] = list.new()
+    for (_, data) in streams {
+        if list.len(data) < 4096 {
+            let count = int.div_ceil(list.len(data), 64)
+            let first = list.len(small_table)
+            list.push(mut starts, int.narrow(first))
+            for i in 1u64 .. count + 1 {
+                list.push(
+                    mut small_table,
+                    if i == count {
+                        END
+                    } else {
+                        int.narrow(first + i)
+                    },
+                )
+            }
+            list.append(mut small, data)
+            list.fill(mut small, count * 64 - list.len(data), 0)
+        } else {
+            list.push(mut starts, 0)
+        }
+    }
+    let small_sectors = int.div_ceil(list.len(small), sector)
+    for i in 1u64 .. small_sectors + 1 {
+        list.push(
+            mut table,
+            if i == small_sectors {
+                END
+            } else {
+                int.narrow(4 + i)
+            },
+        )
+    }
+    let mut body: Bytes = clone(small)
+    list.fill(mut body, small_sectors * sector - list.len(small), 0)
+    for i in 0u64 .. list.len(streams) {
+        let (_, data) = view streams[i]
+        if list.len(data) < 4096 {
+            continue
+        }
+        let count = int.div_ceil(list.len(data), sector)
+        let first = list.len(table)
+        for k in 0u64 .. count {
+            list.push(
+                mut table,
+                if k == 0 {
+                    END
+                } else {
+                    int.narrow(first + k - 1)
+                },
+            )
+            let from = (count - 1 - k) * sector
+            let to = std.order.min(from + sector, list.len(data))
+            list.append(mut body, list.slice(data, from, to))
+            list.fill(mut body, sector - (to - from), 0)
+        }
+        starts[i] = int.narrow(first + count - 1)
+    }
+    let links = list.len(table)
+    let small_links = list.len(small_table)
+    let mut b: Bytes = list.new()
+    list.fill(mut b, 5 * sector, 0)
+    list.set_word_be(mut b, 0, 0xd0cf11e0a1b11ae1u64)
+    put16(mut b, 24, 0x3e)
+    put16(mut b, 26, version)
+    put16(mut b, 28, 0xfffe)
+    put16(mut b, 30, int.narrow(shift))
+    put16(mut b, 32, 6)
+    put32(mut b, 44, 1)
+    put32(mut b, 48, 1)
+    put32(mut b, 56, 4096)
+    put32(mut b, 60, 3)
+    put32(mut b, 64, 1)
+    put32(mut b, 68, END)
+    for i in 0u64 .. 109 {
+        put32(
+            mut b,
+            76 + i * 4,
+            if i == 0 {
+                0
+            } else {
+                FREE
+            },
+        )
+    }
+    for i in 0u64 .. sector / 4 {
+        put32(
+            mut b,
+            sector + i * 4,
+            if i < links {
+                table[i]
+            } else {
+                FREE
+            },
+        )
+        put32(
+            mut b,
+            4 * sector + i * 4,
+            if i < small_links {
+                small_table[i]
+            } else {
+                FREE
+            },
+        )
+    }
+    let small_start = if small_sectors == 0 {
+        END
+    } else {
+        4
+    }
+    put_entry(mut b, 2 * sector, "Root Entry", 5, FREE, 1, small_start, list.len(small))
+    for i in 0u64 .. list.len(streams) {
+        let (name, data) = view streams[i]
+        let right = if i + 1 == list.len(streams) {
+            FREE
+        } else {
+            int.narrow(i + 2)
+        }
+        put_entry(
+            mut b,
+            2 * sector + (i + 1) * 128,
+            name,
+            2,
+            right,
+            FREE,
+            starts[i],
+            list.len(data),
+        )
+    }
+    list.append(mut b, body)
+    Laid(bytes: take b, sector, links, small_links)
+}
+
+fn record(mut out: Bytes, kind: u16, data: Bytes) {
+    list.put_word_le(mut out, kind)
+    list.put_word_le(mut out, (int.narrow(list.len(data)) : u16))
+    list.append(mut out, data)
+}
+
+fn start_of(mut out: Bytes, content: u8) {
+    record(mut out, 0x0809, [0, 6, content, 0, 0, 0, 0xcc, 7, 0, 0, 0, 0, 6, 0, 0, 0])
+}
+
+fn end_of(mut out: Bytes) {
+    record(mut out, 0x000a, [])
+}

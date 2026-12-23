@@ -8,6 +8,13 @@ pkg_v1.Lock(
             ),
             edges: ["std@1"],
         )),
+        ("hirsel.ai/xls@0", LockRow(
+            kind: Member(
+                version: "0.1.0",
+                dir: "packages/xls",
+            ),
+            edges: ["std@1"],
+        )),
         ("local/workbook_coordinates@0", LockRow(
             kind: Member(
                 version: "0.0.0",

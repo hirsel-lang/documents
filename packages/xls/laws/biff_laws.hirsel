@@ -1,0 +1,179 @@
+/// Every way to split a record's data into three parts gives the same fields.
+@test
+fn fields_may_be_split_between_continued_parts() -> Result[(), biff.Error] {
+    let data: Bytes = x"01 0302 07060504 0f0e0d0c0b0a0908 aabbcc 1110"
+    let size = list.len(data)
+    for a in 0u64 .. size + 1 {
+        for b in a .. size + 1 {
+            let mut stream: Bytes = list.new()
+            start_of(mut stream, 5)
+            record(mut stream, 0x00fc, list.slice(data, 0, a))
+            record(mut stream, 0x003c, list.slice(data, a, b))
+            record(mut stream, 0x003c, list.slice(data, b, size))
+            record(mut stream, 0x00ff, [9])
+            end_of(mut stream)
+            let mut c = biff.substream(stream, 0)?
+            let Some(r) = biff.next(stream, mut c)? else {
+                fail("the record is missing")
+            }
+            assert(r.kind == 0x00fc && r.size == size)
+            let mut body = biff.body(r)
+            assert(biff.take_byte(stream, mut body)? == 1)
+            assert((biff.take_word(stream, mut body)? : u16) == 0x0203)
+            assert((biff.take_word(stream, mut body)? : u32) == 0x04050607)
+            assert((biff.take_word(stream, mut body)? : u64) == 0x08090a0b0c0d0e0f)
+            biff.skip(stream, mut body, 3)?
+            assert((biff.take_word(stream, mut body)? : u16) == 0x1011)
+            assert(biff.take_byte(stream, mut body) == Error(Short(at: r.at - 4)))
+            let Some(after) = biff.next(stream, mut c)? else {
+                fail("the next record was taken as a continuation")
+            }
+            assert(after.kind == 0x00ff && after.size == 1)
+            assert(option.is_none(biff.next(stream, mut c)?))
+        }
+    }
+    Ok(())
+}
+
+/// A chart embedded in a sheet keeps its cached numbers in the same record kind as the sheet's cells.
+@test
+fn records_of_embedded_charts_are_not_the_sheets() -> Result[(), biff.Error] {
+    let mut stream: Bytes = list.new()
+    start_of(mut stream, 0x10)
+    record(mut stream, 0x0203, [1])
+    start_of(mut stream, 0x20)
+    record(mut stream, 0x0203, [2])
+    start_of(mut stream, 0x20)
+    end_of(mut stream)
+    record(mut stream, 0x003c, [3])
+    end_of(mut stream)
+    record(mut stream, 0x0203, [4])
+    end_of(mut stream)
+    record(mut stream, 0x0203, [5])
+    let mut c = biff.substream(stream, 0)?
+    assert(c.content == Sheet)
+    let mut seen: Bytes = list.new()
+    while let Some(r) = biff.next(stream, mut c)? {
+        assert(r.kind == 0x0203)
+        list.push(mut seen, stream[r.at])
+    }
+    assert(seen == [1, 4])
+    Ok(())
+}
+
+fn count_records(stream: Bytes) -> Result[u64, biff.Error] {
+    let mut c = biff.substream(stream, 0)?
+    let mut n = 0u64
+    while let Some(_) = biff.next(stream, mut c)? {
+        n += 1
+    }
+    Ok(n)
+}
+
+@test
+fn a_cut_substream_never_ends_normally() -> Result[(), biff.Error] {
+    let mut stream: Bytes = list.new()
+    start_of(mut stream, 0x10)
+    record(mut stream, 0x0203, pattern(1, 14))
+    start_of(mut stream, 0x20)
+    end_of(mut stream)
+    record(mut stream, 0x00fc, pattern(2, 9))
+    record(mut stream, 0x003c, pattern(3, 5))
+    end_of(mut stream)
+    assert(count_records(stream)? == 2)
+    for cut in 0u64 .. list.len(stream) {
+        match count_records(list.slice(stream, 0, cut)) {
+            Ok(_) => fail("a cut substream was accepted"),
+            Error(NoStart(at)) => assert(at == 0 && cut < 20),
+            Error(Truncated(at)) => assert(at == cut),
+            Error(NoEnd(at)) => assert(at == cut),
+            Error(_) => fail("a cut was reported as something else"),
+        }
+    }
+    Ok(())
+}
+
+/// MS-XLS 2.1.4 allows at most 8224 bytes of data in one record.
+@test
+fn a_record_holds_at_most_8224_bytes() -> Result[(), biff.Error] {
+    for extra in 0u64 .. 2 {
+        let mut stream: Bytes = list.new()
+        start_of(mut stream, 5)
+        record(mut stream, 0x00fc, pattern(1, 8224 + extra))
+        end_of(mut stream)
+        let expected: Result[u64, biff.Error] = if extra == 0 {
+            Ok(1)
+        } else {
+            Error(Oversized(at: 20))
+        }
+        assert(count_records(stream) == expected)
+    }
+    Ok(())
+}
+
+fn named_sheet(mut out: Bytes, at: u32, state: u8, kind: u8, units: u8, wide: u8, name: Bytes) {
+    let mut data: Bytes = list.new()
+    list.put_word_le(mut data, at)
+    list.append(mut data, [state, kind, units, wide])
+    list.append(mut data, name)
+    record(mut out, 0x0085, data)
+}
+
+fn workbook_file(name: String, globals: Bytes) -> Bytes {
+    let mut stream = clone(globals)
+    list.fill(mut stream, 5000 - list.len(globals), 0)
+    let mut streams: List[(String, Bytes)] = list.new()
+    list.push(mut streams, (clone(name), take stream))
+    let laid = container(3, streams)
+    clone(laid.bytes)
+}
+
+@test
+fn a_workbook_lists_its_sheets() -> Result[(), xls.Error] {
+    let mut globals: Bytes = list.new()
+    start_of(mut globals, 5)
+    named_sheet(mut globals, 700, 0, 0, 6, 0, b"St\xfccke")
+    // "Лист" and the pair of surrogates for U+1F527.
+    named_sheet(mut globals, 900, 1, 0, 6, 1, x"1b04 3804 4104 4204 3dd8 27dd")
+    named_sheet(mut globals, 950, 0xfe, 2, 1, 0, b"C")
+    end_of(mut globals)
+    let book = xls.open(workbook_file("Workbook", globals), xls.limits())?
+    assert(list.len(book.sheets) == 3)
+    let first = view book.sheets[0]
+    assert(first.name == "St\u{fc}cke" && first.visibility == Visible && first.kind == Worksheet)
+    assert(first.at == 700)
+    let second = view book.sheets[1]
+    assert(second.name == "\u{41b}\u{438}\u{441}\u{442}\u{1f527}" && second.visibility == Hidden)
+    let third = view book.sheets[2]
+    assert(third.visibility == VeryHidden && third.kind == ChartSheet)
+    Ok(())
+}
+
+fn refusal(input: Bytes) -> xls.Error {
+    match xls.open(input, xls.limits()) {
+        Ok(_) => fail("the file was opened"),
+        Error(e) => e,
+    }
+}
+
+@test
+fn other_layouts_and_protection_are_refused_by_name() -> Result[(), xls.Error] {
+    // Bare record streams from before the container was used, then one inside a container.
+    assert(refusal(x"0900 0400 0200 1000") == OldVariant(Biff2))
+    assert(refusal(x"0902 0600 0003 1000 0000") == OldVariant(Biff3))
+    assert(refusal(x"0904 0600 0004 1000 0000") == OldVariant(Biff4))
+    assert(refusal(workbook_file("Book", x"0908 0800 0005 0500 0000 0000")) == OldVariant(Biff5))
+    assert(
+        refusal(workbook_file("Workbook", x"0908 0800 0007 0500 0000 0000"))
+            == OldVariant(Unknown(0x0700)),
+    )
+    let mut locked: Bytes = list.new()
+    start_of(mut locked, 5)
+    record(mut locked, 0x002f, [0, 0, 1, 2, 3, 4])
+    end_of(mut locked)
+    assert(refusal(workbook_file("Workbook", locked)) == Encrypted)
+    assert(refusal(workbook_file("EncryptedPackage", locked)) == Encrypted)
+    assert(refusal(workbook_file("WordDocument", locked)) == NoWorkbook)
+    assert(refusal(b"PK\x03\x04 and more") == Container(NotCompound))
+    Ok(())
+}

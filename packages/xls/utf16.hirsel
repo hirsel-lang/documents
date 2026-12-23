@@ -1,0 +1,32 @@
+/// The text of `units` little-endian UTF-16 code units at `at`. An unpaired surrogate becomes U+FFFD.
+pub fn text(input: Bytes, at: u64, units: u64) -> String {
+    let mut out = string.new()
+    push(mut out, input, at, units)
+    out
+}
+
+fn push(mut out: String, input: Bytes, at: u64, units: u64) {
+    let mut i = 0u64
+    while i < units {
+        let unit: u16 = list.word_le(input, at + i * 2)
+        i += 1
+        let mut code: u32 = int.widen(unit)
+        if unit >= 0xd800 && unit < 0xdc00 && i < units {
+            let low: u16 = list.word_le(input, at + i * 2)
+            if low >= 0xdc00 && low < 0xe000 {
+                code = 0x10000 + ((code - 0xd800) << 10) + (int.widen(low) - 0xdc00)
+                i += 1
+            }
+        }
+        string.push_char(mut out, option.unwrap_or(char.from_u32(code), '\u{fffd}'))
+    }
+}
+
+/// The text of `units` code units whose high bytes are zero and left out.
+pub fn latin1(input: Bytes, at: u64, units: u64) -> String {
+    let mut out = string.new()
+    for i in at .. at + units {
+        string.push_char(mut out, option.unwrap_or(char.from_u32(int.widen(input[i])), '\u{fffd}'))
+    }
+    out
+}

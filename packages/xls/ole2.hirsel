@@ -1,0 +1,503 @@
+//! OLE2 compound files (MS-CFB), read from a byte string.
+//!
+//! `open` checks the header, the sector allocation table and the directory tree. `read` returns
+//! one stream. A chain that loops, ends early, or runs into a free sector or another stream is an
+//! error naming the sector, never a wrong answer or an endless read.
+
+/// What a caller allows. `entries` counts the storages and streams in the directory tree,
+/// and `stream_bytes` bounds each stream returned by `read`.
+pub type Limits {
+    input_bytes: u64,
+    stream_bytes: u64,
+    entries: u64
+}
+
+pub fn limits() -> Limits {
+    Limits(input_bytes: 268435456, stream_bytes: 268435456, entries: 65536)
+}
+
+pub type Limited: key = Input | Stream | Entries
+
+/// `Truncated` is the offset of the first missing byte. `ChainEnds` names the last sector of a
+/// chain that is shorter than its stream. `SharedSector` is a sector that two chains lead to, and
+/// `FreeSector` one that a chain uses although the table marks it as unused.
+/// Sectors and directory entries are numbered as in the file, from zero.
+pub type Error: key =
+    NotCompound
+    | Truncated(at: u64)
+    | BadHeader(at: u64)
+    | SectorRange(sector: u32)
+    | SharedSector(sector: u32)
+    | FreeSector(sector: u32)
+    | ChainLoop(sector: u32)
+    | ChainEnds(sector: u32)
+    | BadEntry(entry: u32)
+    | EntryLoop(entry: u32)
+    | NotAStream
+    | Limit(what: Limited, allowed: u64)
+
+pub type Kind: key = Root | Storage | Stream
+
+/// `parent` is an index into `Container.entries`; the root is its own parent.
+/// Unpaired surrogates in a name are replaced by U+FFFD.
+pub type Entry {
+    name: String,
+    kind: Kind,
+    parent: u64,
+    size: u64,
+    start: u32
+}
+
+type Mini {
+    table: List[u32],
+    uses: Bytes,
+    sectors: List[u32]
+}
+
+/// An opened container. The bytes stay with the caller and are passed again to `read`.
+pub type Container {
+    entries: List[Entry],
+    shift: u64,
+    table: List[u32],
+    uses: Bytes,
+    mini: Result[Mini, Error]
+}
+
+const LAST_SECTOR: u32 = 0xfffffffa
+
+const END_OF_CHAIN: u32 = 0xfffffffe
+
+const FREE: u32 = 0xffffffff
+
+const NO_ENTRY: u32 = 0xffffffff
+
+const MINI_CUTOFF: u64 = 4096
+
+const MINI_SHIFT: u64 = 6
+
+const HEADER_BYTES: u64 = 512
+
+const ENTRY_BYTES: u64 = 128
+
+pub fn is_compound(input: Bytes) -> bool {
+    list.len(input) >= 8 && (list.word_be(input, 0) : u64) == 0xd0cf11e0a1b11ae1
+}
+
+/// Opens a container of version 3 or 4. The sector and entry counts in the header are not used:
+/// the chains themselves say where each structure ends. Damage confined to the small-stream
+/// area is reported by `read` for the streams kept there.
+pub fn open(input: Bytes, budget: Limits) -> Result[Container, Error] {
+    if list.len(input) > budget.input_bytes {
+        return Error(Limit(what: Input, allowed: budget.input_bytes))
+    }
+    if !is_compound(input) {
+        return Error(NotCompound)
+    }
+    if list.len(input) < HEADER_BYTES {
+        return Error(Truncated(at: list.len(input)))
+    }
+    let version: u16 = list.word_le(input, 26)
+    let shift: u16 = list.word_le(input, 30)
+    if version != 3 && version != 4 {
+        return Error(BadHeader(at: 26))
+    }
+    if (list.word_le(input, 28) : u16) != 0xfffe {
+        return Error(BadHeader(at: 28))
+    }
+    if (version == 3 && shift != 9) || (version == 4 && shift != 12) {
+        return Error(BadHeader(at: 30))
+    }
+    if (list.word_le(input, 32) : u16) != 6 {
+        return Error(BadHeader(at: 32))
+    }
+    if (list.word_le(input, 56) : u32) != 4096 {
+        return Error(BadHeader(at: 56))
+    }
+    let shift: u64 = int.widen(shift)
+    let sector = 1u64 << shift
+    if list.len(input) <= sector {
+        return Error(Truncated(at: list.len(input)))
+    }
+    let count = int.div_ceil(list.len(input) - sector, sector)
+    let mut uses = zeros(count)
+    let table = read_table(input, shift, mut uses)?
+    let directory = chain(table, count, list.word_le(input, 48), None)?
+    let entries = read_entries(input, shift, directory, version == 3, budget.entries)?
+    count_uses(table, mut uses, list.word_le(input, 48), None)
+    count_uses(table, mut uses, list.word_le(input, 60), None)
+    for e in entries {
+        if e.kind == Root || (e.kind == Stream && e.size >= MINI_CUTOFF) {
+            count_uses(table, mut uses, e.start, Some(int.div_ceil(e.size, sector)))
+        }
+    }
+    let mini = read_mini(input, shift, table, uses, entries)
+    Ok(Container(entries: take entries, shift, table: take table, uses: take uses, mini: take mini))
+}
+
+/// The entry called `name` directly inside `parent`. ASCII letters match in either case.
+pub fn child(c: Container, parent: u64, name: String) -> Option[u64] {
+    for i in 1u64 .. list.len(c.entries) {
+        let entry = view c.entries[i]
+        if entry.parent == parent && std.string.eq_ignore_ascii_case(entry.name, name) {
+            return Some(i)
+        }
+    }
+    None
+}
+
+/// Reads one whole stream of the container opened from `input`.
+pub fn read(c: Container, input: Bytes, entry: u64, budget: Limits) -> Result[Bytes, Error] {
+    let found = view c.entries[entry]
+    if found.kind != Stream {
+        return Error(NotAStream)
+    }
+    let size = found.size
+    if size > budget.stream_bytes {
+        return Error(Limit(what: Stream, allowed: budget.stream_bytes))
+    }
+    if size == 0 {
+        return Ok(list.new())
+    }
+    if size >= MINI_CUTOFF {
+        let needed = int.div_ceil(size, 1u64 << c.shift)
+        let sectors = chain(c.table, list.len(c.uses), found.start, Some(needed))?
+        check_sole_use(c.table, c.uses, sectors)?
+        return gather(input, c.shift, sectors, size)
+    }
+    let mini = match c.mini {
+        Ok(m) => view m,
+        Error(e) => return Error(clone(e)),
+    }
+    let needed = int.div_ceil(size, 1u64 << MINI_SHIFT)
+    let small = chain(mini.table, list.len(mini.uses), found.start, Some(needed))?
+    check_sole_use(mini.table, mini.uses, small)?
+    let mut out: Bytes = list.with_capacity(size)
+    for s in small {
+        let at = int.widen(s) << MINI_SHIFT
+        let holder = mini.sectors[at >> c.shift]
+        let from = offset(holder, c.shift) + (at & ((1u64 << c.shift) - 1))
+        let to = from + std.order.min(size - list.len(out), 1u64 << MINI_SHIFT)
+        if to > list.len(input) {
+            return Error(Truncated(at: list.len(input)))
+        }
+        list.append(mut out, list.slice(input, from, to))
+    }
+    Ok(take out)
+}
+
+fn offset(sector: u32, shift: u64) -> u64 {
+    (int.widen(sector) + 1) << shift
+}
+
+fn zeros(count: u64) -> Bytes {
+    let mut out: Bytes = list.new()
+    list.fill(mut out, count, 0)
+    out
+}
+
+/// Counts the sectors of one chain as used. It stops at a sector that is already in use, so
+/// that all chains together take time in proportion to the file.
+fn count_uses(table: List[u32], mut uses: Bytes, start: u32, needed: Option[u64]) {
+    let mut next = start
+    let mut taken = 0u64
+    while needed != Some(taken) {
+        let at: u64 = int.widen(next)
+        if at >= list.len(uses) || at >= list.len(table) {
+            return
+        }
+        if uses[at] != 0 {
+            uses[at] = 2
+            return
+        }
+        uses[at] = 1
+        taken += 1
+        next = table[at]
+    }
+}
+
+/// Takes a sector of the allocation table itself, which may be listed only once.
+fn claim(mut uses: Bytes, sector: u32) -> Result[(), Error] {
+    let at: u64 = int.widen(sector)
+    if at >= list.len(uses) {
+        return Error(SectorRange(sector))
+    }
+    if uses[at] != 0 {
+        return Error(SharedSector(sector))
+    }
+    uses[at] = 1
+    Ok(())
+}
+
+/// The sectors from `start` in chain order: the first `needed`, or all of them.
+fn chain(
+    table: List[u32],
+    count: u64,
+    start: u32,
+    needed: Option[u64],
+) -> Result[List[u32], Error] {
+    let mut out: List[u32] = list.new()
+    if let Some(n) = needed {
+        if n > count {
+            return Error(ChainEnds(sector: start))
+        }
+        list.reserve(mut out, n)
+    }
+    let mut seen = zeros(count)
+    let mut last = start
+    let mut next = start
+    loop {
+        if needed == Some(list.len(out)) {
+            break
+        }
+        if next == END_OF_CHAIN || (next == FREE && list.len(out) == 0) {
+            if needed != None {
+                return Error(ChainEnds(sector: last))
+            }
+            break
+        }
+        let at: u64 = int.widen(next)
+        if next > LAST_SECTOR || at >= count || at >= list.len(table) {
+            return Error(SectorRange(sector: next))
+        }
+        if seen[at] != 0 {
+            return Error(ChainLoop(sector: next))
+        }
+        seen[at] = 1
+        list.push(mut out, next)
+        last = next
+        next = table[at]
+    }
+    Ok(take out)
+}
+
+fn check_sole_use(table: List[u32], uses: Bytes, sectors: List[u32]) -> Result[(), Error] {
+    for sector in sectors {
+        let at: u64 = int.widen(sector)
+        if uses[at] > 1 {
+            return Error(SharedSector(sector))
+        }
+        if table[at] == FREE {
+            return Error(FreeSector(sector))
+        }
+    }
+    Ok(())
+}
+
+/// Joins the sectors' bytes. Neighbouring sectors are copied together.
+fn gather(input: Bytes, shift: u64, sectors: List[u32], size: u64) -> Result[Bytes, Error] {
+    let mut out: Bytes = list.with_capacity(size)
+    let mut i = 0u64
+    while i < list.len(sectors) {
+        let first = i
+        i += 1
+        while i < list.len(sectors) && sectors[i] == sectors[i - 1] + 1 {
+            i += 1
+        }
+        let from = offset(sectors[first], shift)
+        let to = from + std.order.min(size - list.len(out), (i - first) << shift)
+        if to > list.len(input) {
+            return Error(Truncated(at: list.len(input)))
+        }
+        list.append(mut out, list.slice(input, from, to))
+    }
+    Ok(take out)
+}
+
+fn read_table(input: Bytes, shift: u64, mut uses: Bytes) -> Result[List[u32], Error] {
+    let mut table: List[u32] = list.new()
+    let mut at = 76u64
+    while at < HEADER_BYTES {
+        add_table_sector(input, shift, list.word_le(input, at), mut uses, mut table)?
+        at += 4
+    }
+    let mut next: u32 = list.word_le(input, 68)
+    while next != END_OF_CHAIN && next != FREE {
+        claim(mut uses, next)?
+        let from = offset(next, shift)
+        let link = from + (1u64 << shift) - 4
+        if link + 4 > list.len(input) {
+            return Error(Truncated(at: list.len(input)))
+        }
+        let mut at = from
+        while at < link {
+            add_table_sector(input, shift, list.word_le(input, at), mut uses, mut table)?
+            at += 4
+        }
+        next = list.word_le(input, link)
+    }
+    Ok(take table)
+}
+
+fn add_table_sector(
+    input: Bytes,
+    shift: u64,
+    sector: u32,
+    mut uses: Bytes,
+    mut table: List[u32],
+) -> Result[(), Error] {
+    if sector == FREE || sector == END_OF_CHAIN {
+        return Ok(())
+    }
+    claim(mut uses, sector)?
+    let from = offset(sector, shift)
+    let to = from + (1u64 << shift)
+    if to > list.len(input) {
+        return Error(Truncated(at: list.len(input)))
+    }
+    push_words(input, from, to, mut table)
+    Ok(())
+}
+
+fn push_words(input: Bytes, from: u64, to: u64, mut out: List[u32]) {
+    list.reserve(mut out, (to - from) / 4)
+    let mut at = from
+    while at < to {
+        list.push(mut out, list.word_le(input, at))
+        at += 4
+    }
+}
+
+fn read_mini(
+    input: Bytes,
+    shift: u64,
+    table: List[u32],
+    uses: Bytes,
+    entries: List[Entry],
+) -> Result[Mini, Error] {
+    let root = view entries[0]
+    let needed = int.div_ceil(root.size, 1u64 << shift)
+    let sectors = chain(table, list.len(uses), root.start, Some(needed))?
+    check_sole_use(table, uses, sectors)?
+    let holders = chain(table, list.len(uses), list.word_le(input, 60), None)?
+    check_sole_use(table, uses, holders)?
+    let mut small: List[u32] = list.new()
+    for s in holders {
+        let from = offset(s, shift)
+        let to = from + (1u64 << shift)
+        if to > list.len(input) {
+            return Error(Truncated(at: list.len(input)))
+        }
+        push_words(input, from, to, mut small)
+    }
+    let mut small_uses = zeros(int.div_ceil(root.size, 1u64 << MINI_SHIFT))
+    for e in entries {
+        if e.kind == Stream && e.size != 0 && e.size < MINI_CUTOFF {
+            count_uses(
+                small,
+                mut small_uses,
+                e.start,
+                Some(int.div_ceil(e.size, 1u64 << MINI_SHIFT)),
+            )
+        }
+    }
+    Ok(Mini(table: take small, uses: take small_uses, sectors: take sectors))
+}
+
+type Slot {
+    at: u64,
+    kind: u8,
+    left: u32,
+    right: u32,
+    child: u32
+}
+
+fn read_slot(input: Bytes, shift: u64, directory: List[u32], id: u32) -> Result[Slot, Error] {
+    let per_sector_shift = shift - 7
+    let index: u64 = int.widen(id)
+    let sector = index >> per_sector_shift
+    if sector >= list.len(directory) {
+        return Error(BadEntry(entry: id))
+    }
+    let within = index & ((1u64 << per_sector_shift) - 1)
+    let at = offset(directory[sector], shift) + within * ENTRY_BYTES
+    if at + ENTRY_BYTES > list.len(input) {
+        return Error(Truncated(at: list.len(input)))
+    }
+    Ok(Slot(
+        at,
+        kind: input[at + 66],
+        left: list.word_le(input, at + 68),
+        right: list.word_le(input, at + 72),
+        child: list.word_le(input, at + 76),
+    ))
+}
+
+/// Walks the whole tree instead of searching it, because writers differ in how they order it.
+fn read_entries(
+    input: Bytes,
+    shift: u64,
+    directory: List[u32],
+    narrow_sizes: bool,
+    allowed: u64,
+) -> Result[List[Entry], Error] {
+    let root = read_slot(input, shift, directory, 0)?
+    if root.kind != 5 {
+        return Error(BadEntry(entry: 0))
+    }
+    let mut seen: Bytes = list.new()
+    list.fill(mut seen, list.len(directory) << (shift - 7), 0)
+    seen[0] = 1
+    let mut entries: List[Entry] = [entry_at(input, root, Root, 0, narrow_sizes, 0)?]
+    let mut waiting: List[(u32, u64)] = [(root.child, 0)]
+    while let Some((id, parent)) = list.pop(mut waiting) {
+        if id == NO_ENTRY {
+            continue
+        }
+        let slot = read_slot(input, shift, directory, id)?
+        let index: u64 = int.widen(id)
+        if seen[index] != 0 {
+            return Error(EntryLoop(entry: id))
+        }
+        seen[index] = 1
+        let kind = match slot.kind {
+            1 => Storage,
+            2 => Stream,
+            _ => return Error(BadEntry(entry: id)),
+        }
+        if list.len(entries) > allowed {
+            return Error(Limit(what: Entries, allowed))
+        }
+        let own = list.len(entries)
+        list.push(mut entries, entry_at(input, slot, kind, parent, narrow_sizes, id)?)
+        list.push(mut waiting, (slot.right, parent))
+        if kind == Storage {
+            list.push(mut waiting, (slot.child, own))
+        }
+        list.push(mut waiting, (slot.left, parent))
+    }
+    Ok(take entries)
+}
+
+/// Version 3 writers may leave the upper half of a size unset, so it is ignored there.
+fn entry_at(
+    input: Bytes,
+    slot: Slot,
+    kind: Kind,
+    parent: u64,
+    narrow_sizes: bool,
+    id: u32,
+) -> Result[Entry, Error] {
+    let name_bytes: u16 = list.word_le(input, slot.at + 64)
+    if name_bytes > 64 || name_bytes % 2 != 0 {
+        return Error(BadEntry(entry: id))
+    }
+    let units: u64 = if name_bytes == 0 {
+        0
+    } else {
+        int.widen(name_bytes) / 2 - 1
+    }
+    let size: u64 = if kind == Storage {
+        0
+    } else if narrow_sizes {
+        int.widen((list.word_le(input, slot.at + 120) : u32))
+    } else {
+        list.word_le(input, slot.at + 120)
+    }
+    Ok(Entry(
+        name: utf16.text(input, slot.at, units),
+        kind,
+        parent,
+        size,
+        start: list.word_le(input, slot.at + 116),
+    ))
+}

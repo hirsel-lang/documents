@@ -5,5 +5,6 @@ Hirsel libraries for reading documents. Each directory under `packages/` contain
 | Package | Purpose |
 | --- | --- |
 | [hirsel.ai/workbook](packages/workbook/) | Spreadsheet cell facts, A1 addresses and bounded selections |
+| [hirsel.ai/xls](packages/xls/) | Older binary Excel workbooks (`.xls`) |
 
-Run `hirsel test packages/workbook --all` from the workspace root.
+Run `hirsel test packages/<name> --all` from the workspace root.
