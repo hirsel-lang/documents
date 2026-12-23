@@ -9,11 +9,25 @@ pub fn number(n: workbook.Number) -> Option[f64] {
     let Encoded(form, raw) = n else {
         return None
     }
-    if form == DOUBLE && list.len(raw) == 8 {
-        return Some(float.from_bits64(list.word_le(raw, 0)))
+    match list.len(raw) {
+        4 => if form == RK_NUMBER {
+            Some(decoded(raw))
+        } else {
+            None
+        },
+        8 => if form == DOUBLE {
+            Some(decoded(raw))
+        } else {
+            None
+        },
+        _ => None,
     }
-    if form != RK_NUMBER || list.len(raw) != 4 {
-        return None
+}
+
+/// The value of a number's 4 or 8 bytes. The two forms differ in length.
+fn decoded(raw: Bytes) -> f64 {
+    if list.len(raw) == 8 {
+        return float.from_bits64(list.word_le(raw, 0))
     }
     let bits: u32 = list.word_le(raw, 0)
     let value: f64 = if bits & 2 == 0 {
@@ -28,13 +42,44 @@ pub fn number(n: workbook.Number) -> Option[f64] {
             },
         )
     }
-    Some(
-        if bits & 1 == 0 {
-            value
-        } else {
-            value / 100.0
-        },
-    )
+    if bits & 1 == 0 {
+        value
+    } else {
+        value / 100.0
+    }
+}
+
+/// The shortest decimal that gives the same double. Below 2^53 in size, a whole number's own
+/// digits are that decimal. At most 15 digits that divide back to the double are too, because no
+/// other decimal that short gives it.
+fn shortest(x: f64) -> String {
+    let size = float.abs(x)
+    if size < 9007199254740992.0 && float.eq(float.trunc(x), x) {
+        let whole: i64 = result.unwrap(float.to_int(x))
+        return "\(whole)"
+    }
+    let mut out = string.new()
+    if size < 1000000000.0 {
+        let scaled = float.round(size * 10000.0)
+        if float.eq(scaled / 10000.0, size) {
+            let units: u64 = result.unwrap(float.to_int(scaled))
+            if x < 0.0 {
+                string.push_char(mut out, '-')
+            }
+            string.push(mut out, "\(units / 10000)")
+            let mut part = units % 10000
+            let mut width = 4u64
+            while part % 10 == 0 {
+                part /= 10
+                width -= 1
+            }
+            string.push_char(mut out, '.')
+            string.push_uint(mut out, part, 10, width, '0')
+            return out
+        }
+    }
+    std.float.push_f64(mut out, x)
+    out
 }
 
 /// The smallest region with all stored cells, blank ones included, or None for an empty sheet.
@@ -184,7 +229,6 @@ fn format_of(mut c: Compiled, at: u64, style: workbook.Style) -> View[workbook.F
     c.formats[c.slots[at] - 1]
 }
 
-/// A binary number is formatted from the shortest decimal that gives the same double.
 fn shown(
     mut compiled: Compiled,
     value: workbook.Value,
@@ -195,10 +239,8 @@ fn shown(
         return Unsupported("unknown format")
     }
     let format = format_of(mut compiled, option.unwrap_or(style.index, 0), style)
-    if let Numeric(n) = value {
-        if let Some(decoded) = number(n) {
-            return workbook.render(Numeric(Lexeme("\(decoded)")), format, Some(dates))
-        }
+    if let Numeric(Encoded(_, raw)) = value {
+        return workbook.render(Numeric(Lexeme(shortest(decoded(raw)))), format, Some(dates))
     }
     workbook.render(value, format, Some(dates))
 }
@@ -290,16 +332,6 @@ fn place(
     Ok(())
 }
 
-fn encoded(stream: Bytes, mut b: biff.Body, form: String) -> Result[workbook.Value, Error] {
-    let count: u64 = if form == RK_NUMBER {
-        4
-    } else {
-        8
-    }
-    let raw = biff.take_bytes(stream, mut b, count) ?=> Records
-    Ok(Numeric(Encoded(string.from(form), take raw)))
-}
-
 fn content_of(
     book: Workbook,
     l: layout.Layout,
@@ -312,8 +344,14 @@ fn content_of(
     Ok(
         match kind {
             Blank | MulBlank => Blank,
-            Double => Literal(encoded(stream, mut b, DOUBLE)?),
-            Rk | MulRk => Literal(encoded(stream, mut b, RK_NUMBER)?),
+            Double => {
+                let raw = biff.take_bytes(stream, mut b, 8) ?=> Records
+                Literal(Numeric(Encoded(DOUBLE, take raw)))
+            },
+            Rk | MulRk => {
+                let raw = biff.take_bytes(stream, mut b, 4) ?=> Records
+                Literal(Numeric(Encoded(RK_NUMBER, take raw)))
+            },
             Label => {
                 let text = strings.plain(stream, mut b) ?=> Records
                 charge(mut out, string.byte_len(text))?
@@ -358,7 +396,7 @@ fn formula(
     let raw = biff.take_bytes(stream, mut b, 8) ?=> Records
     let mut cache: workbook.Cache = Missing
     if raw[6] != 0xff || raw[7] != 0xff {
-        cache = Cached(Numeric(Encoded(string.from(DOUBLE), take raw)))
+        cache = Cached(Numeric(Encoded(DOUBLE, take raw)))
     } else {
         match raw[0] {
             0 => {

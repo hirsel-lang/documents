@@ -302,6 +302,44 @@ fn numbers_have_the_values_the_format_gives_them() -> Result[(), xls.Error] {
     Ok(())
 }
 
+/// General shows the shortest decimal of the double, on both sides of 2^53 and of zero.
+@test
+fn a_number_shows_its_shortest_decimal() -> Result[(), xls.Error] {
+    let mut globals: Bytes = list.new()
+    let mut general: Bytes = list.new()
+    list.fill(mut general, 20, 0)
+    record(mut globals, 0x00e0, general)
+    let shown: List[
+        (Bytes, String),
+    ] = [
+        (x"0000000000000080", "~0"),
+        (x"000000000000f0bf", "~-1"),
+        (x"ffffffffffff3f43", "~9007199254740991"),
+        (x"ffffffffffff3fc3", "~-9007199254740991"),
+        (x"0000000000004043", "~9007199254740992"),
+        (x"0100000000004043", "~9007199254740994"),
+        (x"50efe2d6e41a4b44", "~1000000000000000000000"),
+        (x"343333333333d33f", "~0.30000000000000004"),
+        (x"000000000000f8bf", "~-1.5"),
+        (x"2d431cebe2361abf", "~-0.0001"),
+        (x"f168e388b5f8e43e", "~0.00001"),
+        (x"fcffffffffff2340", "~9.999999999999993"),
+        (x"000000000000f07f", "?invalid number"),
+    ]
+    let mut cells: Bytes = list.new()
+    for i in 0u64 .. list.len(shown) {
+        cell(mut cells, 0x0203, int.narrow(i), 0, 0, shown[i].0)
+    }
+    cell(mut cells, 0x027e, 13, 0, 0, x"4b130000")
+    cell(mut cells, 0x027e, 14, 0, 0, x"4a130000")
+    let s = select(one_sheet(globals, cells), "A1:A15")?
+    for i in 0u64 .. list.len(shown) {
+        assert(shown_as(s.cells[i]) == shown[i].1)
+    }
+    assert(shown_as(s.cells[13]) == "~12.34" && shown_as(s.cells[14]) == "~1234")
+    Ok(())
+}
+
 @test
 fn hidden_rows_and_columns_are_marked_and_still_read() -> Result[(), xls.Error] {
     // The second row is hidden by its own record. The fourth has no record.
