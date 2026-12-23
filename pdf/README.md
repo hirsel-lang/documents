@@ -1,16 +1,14 @@
 # PDFium page, text and rendering helper
 
-For trusted test inputs only. The test binary runs without confinement.
-There is no production host API yet. This single-threaded helper
-uses stdin and stdout only for framed data, disables default font paths and
-does not initialize a form environment. It uses the library in
-[PDFIUM.md](PDFIUM.md). An installed confined profile will require Linux 6.2
-or newer, a separate host interpreter pin and the complete library closure
-under the installation directory. The test path below is only for local use.
+For trusted test inputs only. The [session host](../packages/pdf_host/README.md)
+requires a launcher for normal use. This single-threaded helper uses stdin
+and stdout only for framed data, disables default font paths and does not
+initialize a form environment. See [PDFIUM.md](PDFIUM.md) for static linking.
+The shared-library replay below is a local, unconfined test.
 
 ## Build and replay on Linux
 
-Run the verification and extraction in PDFIUM.md first. From the repository
+Run the shared-library verification and extraction in PDFIUM.md first. From the repository
 root, set `lib` to the absolute directory containing the verified
 `libpdfium.so` for the host. Fetch the matching public headers outside the
 repository. Use Bash with the shared Hirsel kit.
@@ -78,8 +76,16 @@ cmp "$tmp/prior" "$tmp/partial"
 ## Version 1
 
 All integers and binary32 floats use big-endian byte order. Each frame has a
-u32 body length, then version 1, codec 1, operation (one byte each) and u64
-ID starting at 1. Send one request and read one reply at a time. Close stdin
+u32 body length, then version 1, codec, operation (one byte each) and u64 ID.
+
+The first request is the shared hello. Codec, operation and ID are all zero
+with no payload (11 bytes). The reply echoes that header with zero status,
+zero visits and one byte (21 bytes total). That byte is 1 exactly when
+`HIRSEL_CONFINED` is the string `1`, otherwise 0. No other answer is valid.
+The launcher sets that entry after checking isolation. The helper reserves
+exit codes 120 through 122 for launch failures.
+
+Document requests use codec 1 and IDs starting at 1. Send one request and read one reply at a time. Close stdin
 at a frame boundary to finish. A truncated frame, invalid length, repeated
 Open, invalid ID or unsupported operation terminates the helper with failure.
 

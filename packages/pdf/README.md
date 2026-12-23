@@ -2,9 +2,11 @@
 
 This package implements the request and reply bodies for the
 [PDFium helper](../../pdf/README.md). It takes no grants. The helper is
-currently for trusted fixtures only. There is no confined session API yet.
+currently for trusted fixtures only. See the [session API](../pdf_host/README.md).
 
-Use `frames.open_request` once. The result contains the request body and
+Send `frames.hello_request()` first and check `frames.hello_answer(body)`.
+Only an explicit trusted session may proceed on a valid false.
+Use `frames.open_request` once after that. The result contains the request body and
 an opaque `expected` value for `frames.decode(expected, reply_body)`.
 For `frames.text_request`, pass the next sequential ID, the one-based page
 and the actual page count from Open. The session owns the four-byte outer

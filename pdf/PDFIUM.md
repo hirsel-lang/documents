@@ -3,9 +3,51 @@
 Use PDFium **161.0.8216.0**, [source and public headers](https://pdfium.googlesource.com/pdfium/+/5f9b5daac01fad24c0d6604d120922ce10a7b910/).
 The same revision pins [DEPS](https://pdfium.googlesource.com/pdfium/+/5f9b5daac01fad24c0d6604d120922ce10a7b910/DEPS)
 and the [licence](https://pdfium.googlesource.com/pdfium/+/5f9b5daac01fad24c0d6604d120922ce10a7b910/LICENSE).
-Use the exact shared object for both the worker and any reference renders.
+Use the same build for the worker and reference renders.
 
-## Build and verification
+## Static helper for Linux x86-64
+
+Use the complete static archive with its own C++ runtime and linker. No
+shared library, external font directory or additional read path is required.
+From the repository root with GCC 15.2 and Bash, build in a fresh directory
+outside the checkout. The source revision pins the build tools and dependencies
+through DEPS. Retain the source licences and all third-party notices for this
+configuration. Include the C runtime and compiler runtime in any redistribution
+review. This recipe is for local testing only.
+
+```bash
+set -euo pipefail
+tmp=$(mktemp -d)
+src=$tmp/pdfium
+(
+    cd "$tmp"
+    git clone https://chromium.googlesource.com/chromium/tools/depot_tools.git
+    git -C depot_tools checkout --detach f16280dcfa3b87960a46ddd57f019f0f6a66c683
+    export PATH="$tmp/depot_tools:$PATH" DEPOT_TOOLS_UPDATE=0
+    gclient config --custom-var checkout_configuration=minimal --unmanaged https://pdfium.googlesource.com/pdfium.git
+    rev=5f9b5daac01fad24c0d6604d120922ce10a7b910
+    gclient sync --no-history --revision pdfium@"$rev"
+    cd "$src"
+    test "$(git rev-parse HEAD)" = "$rev"
+    buildtools/linux64/gn gen out/Static --args='use_glib=false use_siso=false is_debug=false treat_warnings_as_errors=false is_component_build=false pdf_is_standalone=true pdf_is_complete_lib=true pdf_use_partition_alloc=false pdf_enable_v8=false pdf_enable_xfa=false pdf_use_skia=false symbol_level=0'
+    third_party/ninja/ninja -C out/Static -j4 pdfium libc++ libc++abi
+)
+obj=$src/out/Static/obj
+mkdir -p target
+cc -B"$src/third_party/llvm-build/Release+Asserts/bin/" -fuse-ld=lld -Wl,--threads=2 \
+    -I"$src/public" -O2 -Wall -Wextra -Werror -std=c11 -static pdf/worker.c pdf/frames.c \
+    "$obj/libpdfium.a" "$obj/buildtools/third_party/libc++/libc++.a" \
+    "$obj/buildtools/third_party/libc++abi/libc++abi.a" -lm -pthread -o target/pdf
+chmod 0555 target/pdf
+readelf -l -d target/pdf
+sha256sum target/pdf
+```
+
+Check for no INTERP segment and no dynamic dependencies. Pin the verified
+executable digest in the [launch settings and profile](../packages/pdf_host/README.md#linux-launch).
+Builds on other systems need their own digest and checks.
+
+## Shared-library verification for trusted replay
 
 [The upstream builder](https://github.com/pypdfium2-team/pypdfium2/tree/36ca8c0b47893f80f827aba41713f42a3214ded4)
 ships the library in the pypdfium2 5.16.0 manylinux 2.17 wheels. Only the worker
@@ -47,15 +89,9 @@ printf '%s\n' "$out"
 
 ## Loading and confinement
 
-Use an installed, confined `pdf` profile with the helper and all libraries
-verified by digest and read-only. Link with a fixed absolute, read-only
-installation directory (for example `-Wl,--disable-new-dtags,-rpath,/opt/pdf/lib`).
-Use `DT_RPATH` so this also covers indirect dependencies. Both shared objects require `libpthread.so.0`, `libm.so.6`,
-`libgcc_s.so.1`, `libc.so.6` and the target loader (`ld-linux-x86-64.so.2`
-or `ld-linux-aarch64.so.1`). The host ELF interpreter lies outside the
-installation manifest. Pin it in the host image and check the complete
-dependency closure, including helper dependencies, for each deployment.
-Refuse a missing or unverifiable dependency or missing confinement.
+Only use the shared objects for trusted tests. Both require `libpthread.so.0`,
+`libm.so.6`, `libgcc_s.so.1`, `libc.so.6` and the target loader.
+The launcher profile uses the static build above with an empty read list.
 
 Allow no inherited environment, network, user files, scratch, external
 fonts or subprocesses. Use only document fonts and built-in fonts.

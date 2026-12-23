@@ -13,8 +13,83 @@ fn reply(out: Stdout, hex: String) waits {
     result.unwrap(stdout.write_bytes(out, result.unwrap(std.hex.decode_string(hex))))
 }
 
-pub fn main(input: Stdin, out: Stdout, err: Stderr, clock: Clock) -> Result[(), Exit] waits {
+fn acknowledge(argv: Args, input: Stdin, out: Stdout, clock: Clock) -> Result[bool, Exit] waits {
+    let path = if args.len(argv) == 0 {
+        "/direct"
+    } else {
+        assert(args.len(argv) == 7)
+        let mode = option.unwrap(args.get(argv, 0))
+        assert(option.unwrap(args.get(argv, 1)) == "--memory=268435456")
+        assert(option.unwrap(args.get(argv, 2)) == "--cpu=10")
+        assert(option.unwrap(args.get(argv, 3)) == "--files=16")
+        assert(
+            option.unwrap(args.get(argv, 4))
+                == "--sha256=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        )
+        assert(option.unwrap(args.get(argv, 5)) == "--")
+        let name = option.unwrap(args.get(argv, 6))
+        assert(
+            mode
+                == if name == "/verify" {
+                    "verify"
+                } else {
+                    "run"
+                },
+        )
+        clone(name)
+    }
+    match path {
+        "/usage" => return Error(Exit(status: 120)),
+        "/unavailable" => return Error(Exit(status: 121)),
+        "/missing-helper" => return Error(Exit(status: 122)),
+        _ => (),
+    }
+    assert(
+        read(input, 15) == result.unwrap(std.hex.decode_string("0000000b0100000000000000000000")),
+    )
+    let mut probe: Bytes = list.with_capacity(1)
+    match path {
+        "/direct" => {
+            reply(out, "00000015010000000000000000000000000000000000000000")
+            return Ok(true)
+        },
+        "/yes" | "/verify" | "/late" => {
+            let until = At(clock, std.clock.deadline_after_ms(host.mono_ns(clock), 25))
+            let Error(TimedOut) = stdin.read(input, mut probe, until) else {
+                fail("input before acknowledgement")
+            }
+            reply(out, "00000015010000000000000000000000000000000000000001")
+            return Ok(true)
+        },
+        "/no" => reply(out, "00000015010000000000000000000000000000000000000000"),
+        "/missing" => reply(out, "000000140100000000000000000000000000000000000000"),
+        "/wrong" => reply(out, "00000015020000000000000000000000000000000000000001"),
+        "/invalid" => reply(out, "00000015010000000000000000000000000000000000000002"),
+        "/short" => {
+            reply(out, "0000001501")
+            return Ok(false)
+        },
+        "/silent" => (),
+        _ => fail("unknown launcher case"),
+    }
+    assert(result.unwrap(stdin.read(input, mut probe, Never)) == 0)
+    Ok(false)
+}
+
+pub fn main(
+    argv: Args,
+    input: Stdin,
+    out: Stdout,
+    err: Stderr,
+    clock: Clock,
+) -> Result[(), Exit] waits {
+    if !acknowledge(argv, input, out, clock)? {
+        return Ok(())
+    }
     let request = read(input, 28)
+    if args.len(argv) > 0 && option.unwrap(args.get(argv, 6)) == "/late" {
+        return Error(Exit(status: 121))
+    }
     let mode = request[27]
     if mode == b'f' {
         let mut noise: Bytes = list.with_capacity(262144)
@@ -42,10 +117,20 @@ pub fn main(input: Stdin, out: Stdout, err: Stderr, clock: Clock) -> Result[(), 
         assert(count == 100 || count == 25 || count == 4)
         let mut frame: Bytes = list.new()
         list.put_word_be(mut frame, 20u32 + width * height * 4)
-        list.append(mut frame, result.unwrap(std.hex.decode_string("0101030000000000000002000000000000000000")))
+        list.append(
+            mut frame,
+            result.unwrap(std.hex.decode_string("0101030000000000000002000000000000000000")),
+        )
         for i in 0u64 .. count {
             list.append(mut frame, b"\x00\xfe\x80")
-            list.push(mut frame, if i == bad { 254u8 } else { 255u8 })
+            list.push(
+                mut frame,
+                if i == bad {
+                    254u8
+                } else {
+                    255u8
+                },
+            )
         }
         result.unwrap(stdout.write_bytes(out, frame))
         return Ok(())

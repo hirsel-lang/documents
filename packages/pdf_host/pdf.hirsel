@@ -20,6 +20,10 @@ pub type Error =
     Final(wire.frames.Refusal)
     | Passing(wire.frames.Failure)
     | Session(std.exec.SessionError)
+    | LauncherArguments
+    | IsolationUnavailable
+    | HelperStart
+    | NotConfined
     | Unconfirmed
     | FrameLimit(u64)
     | InvalidSelection(u32, Selection)
@@ -124,8 +128,82 @@ fn encode_error(e: wire.frames.EncodeError, page: u32) -> Error {
     }
 }
 
-/// Requires a trusted fixture until the caller deploys an enforced, confined
-/// pdf profile. Keep the document in the opening task.
+pub type Mode = Run | Verify
+
+/// Match the launcher's literal argument vector in the pdf profile.
+/// CPU seconds cover the entire session. The digest is 32 raw bytes.
+pub type Launcher {
+    mode: Mode,
+    helper: String,
+    sha256: Bytes,
+    memory_bytes: u64,
+    cpu_seconds: u64,
+    files: u32
+}
+
+pub fn launcher(mode: Mode, helper: String, sha256: Bytes) -> Launcher {
+    Launcher(
+        mode: mode,
+        helper: clone(helper),
+        sha256: clone(sha256),
+        memory_bytes: 268435456,
+        cpu_seconds: 10,
+        files: 16,
+    )
+}
+
+fn arguments(config: Launcher) -> Result[List[Bytes], Error] {
+    if list.len(config.sha256) != 32
+        || string.is_empty(config.helper)
+        || string.as_bytes(config.helper)[0] != b'/' {
+        return Error(LauncherArguments)
+    }
+    let mode: Bytes = match config.mode {
+        Run => b"run",
+        Verify => b"verify",
+    }
+    Ok([
+        take mode,
+        clone(string.as_bytes("--memory=\(config.memory_bytes)")),
+        clone(string.as_bytes("--cpu=\(config.cpu_seconds)")),
+        clone(string.as_bytes("--files=\(config.files)")),
+        clone(string.as_bytes("--sha256=\(std.hex.encode(config.sha256))")),
+        b"--",
+        clone(string.as_bytes(config.helper)),
+    ])
+}
+
+fn hello(
+    take worker: std.exec.Session,
+    deadline: u64,
+    require_confined: bool,
+) -> Result[std.exec.Session, Error] waits {
+    let mut s = take worker
+    let body = match std.exec.request(mut s, wire.frames.hello_request(), deadline) {
+        Ok(take answer) => take answer,
+        Error(e) => {
+            let report = std.exec.finish(take s, deadline)
+            return Error(
+                match report.termination {
+                    None => Unconfirmed,
+                    Some(Exited(120)) => LauncherArguments,
+                    Some(Exited(121)) => IsolationUnavailable,
+                    Some(Exited(122)) => HelperStart,
+                    _ => Session(e),
+                },
+            )
+        },
+    }
+    let reason = match wire.frames.hello_answer(body) {
+        Ok(confined) if confined || !require_confined => return Ok(take s),
+        Ok(_) => NotConfined,
+        Error(e) => Passing(e),
+    }
+    ended(std.exec.finish(take s, deadline))?
+    Error(reason)
+}
+
+/// Linux only. Require a positive launcher acknowledgement before sending input.
 pub fn open(
     tasks: Tasks,
     e: Exec,
@@ -133,37 +211,74 @@ pub fn open(
     deadline_ns: u64,
     input: Bytes,
     limits: Limits,
+    config: Launcher,
+) -> Result[Document, Error] waits {
+    start(tasks, e, c, deadline_ns, input, limits, Some(arguments(config)?))
+}
+
+/// Starts the helper directly without isolation. Only for trusted files.
+pub fn open_trusted_unconfined(
+    tasks: Tasks,
+    e: Exec,
+    c: Clock,
+    deadline_ns: u64,
+    input: Bytes,
+    limits: Limits,
+) -> Result[Document, Error] waits {
+    start(tasks, e, c, deadline_ns, input, limits, None)
+}
+
+fn start(
+    tasks: Tasks,
+    e: Exec,
+    c: Clock,
+    deadline_ns: u64,
+    input: Bytes,
+    limits: Limits,
+    take launcher_args: Option[List[Bytes]],
 ) -> Result[Document, Error] waits {
     if host.mono_ns(c) >= deadline_ns {
         return Error(Session(TimedOut))
     }
-    if limits.frames == 0 {
-        return Error(FrameLimit(0))
+    if limits.frames < 2 {
+        return Error(FrameLimit(limits.frames))
     }
-    if limits.reply_bytes < 65 {
-        return Error(Final(Limit(ReplyBytes, limits.reply_bytes, 65)))
+    if limits.reply_bytes < 21 + 65 {
+        return Error(Final(Limit(ReplyBytes, limits.reply_bytes, 21 + 65)))
     }
-    let room = (limits.reply_bytes - 24) / 41
+    if limits.request_bytes < 11 {
+        return Error(Final(Limit(RequestBytes, limits.request_bytes, 11)))
+    }
+    let mut left = limits
+    left.request_bytes -= 11
+    left.reply_bytes -= 21
+    let room = (left.reply_bytes - 24) / 41
     let cap: u32 = int.narrow(order.min(room, int.widen(limits.pages)))
-    let req = wire.frames.open_request(input, cap, limits.visited_bytes, limits.request_bytes)
+    let req = wire.frames.open_request(input, cap, left.visited_bytes, left.request_bytes)
         ?=> |err| encode_error(err, 0)
+    let require_confined = option.is_some(launcher_args)
+    let argv = match take launcher_args {
+        Some(take values) => take values,
+        None => list.new(),
+    }
     let launch = Launch(
         program: "pdf",
-        args: list.new(),
+        args: take argv,
         env: list.new(),
         dir: "work",
         path: "",
         io: Streams(stdin: Piped, stdout: Piped, stderr: Piped),
     )
-    let max_reply = order.min(limits.reply_bytes, 20 + 4 * wire.frames.MAX_PIXELS)
+    let max_reply = order.min(left.reply_bytes, 20 + 4 * wire.frames.MAX_PIXELS)
     let worker = std.exec.open(tasks, e, launch, bytes max_reply, bytes 0, c, deadline_ns)
         ?=> |err| Session(err)
+    let ready_worker = hello(take worker, deadline_ns, require_confined)?
     let mut d = Document(
-        worker: Some(take worker),
+        worker: Some(take ready_worker),
         deadline: deadline_ns,
         facts: list.new(),
-        sent: 0,
-        left: limits,
+        sent: 1,
+        left: left,
         failure: None,
     )
         ?=> |_| Passing(Allocation)
@@ -173,7 +288,7 @@ pub fn open(
             return Ok(take d)
         },
         Ok(Final(Limit(Pages, n, asked))) => if n == room && room < int.widen(limits.pages) {
-            Final(Limit(ReplyBytes, limits.reply_bytes, 24 + 41 * asked))
+            Final(Limit(ReplyBytes, left.reply_bytes, 24 + 41 * asked))
         } else {
             Final(Limit(Pages, n, asked))
         },
@@ -209,7 +324,7 @@ pub fn text(mut doc: Document, page: u32) -> Result[wire.frames.Text, Error] wai
     let room = left.reply_bytes - 21
     let cap = order.min(left.text_bytes, room)
     let req = wire.frames.text_request(
-        doc.sent + 1,
+        doc.sent,
         page,
         int.narrow(list.len(doc.facts)),
         cap,
@@ -242,7 +357,7 @@ pub fn render(
     check_page(doc, page)?
     let left = doc.left
     let req = wire.frames.render_request(
-        doc.sent + 1,
+        doc.sent,
         page,
         doc.facts,
         scale,

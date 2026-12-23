@@ -19,6 +19,29 @@ fn boundaries(req: frames.Request, data: Bytes) {
 }
 
 @test
+fn session_hello() {
+    assert(frames.hello_request() == bytes_of("0100000000000000000000"))
+    let mut answer = bytes_of("010000000000000000000000000000000000000001")
+    assert(result.unwrap(frames.hello_answer(answer)))
+    for i in 0u64 .. 21 {
+        let Error(Protocol) = frames.hello_answer(list.slice(answer, 0, i)) else {
+            fail("short hello")
+        }
+        let mut bad = clone(answer)
+        bad[i] = 2
+        let Error(Protocol) = frames.hello_answer(bad) else {
+            fail("invalid hello field")
+        }
+    }
+    answer[20] = 0
+    assert(!result.unwrap(frames.hello_answer(answer)))
+    list.push(mut answer, 1)
+    let Error(Protocol) = frames.hello_answer(answer) else {
+        fail("trailing hello")
+    }
+}
+
+@test
 fn request_fields_and_limits() -> Result[(), ()] {
     let r = result.unwrap(frames.open_request([37], 40, 1024, 24))
     assert(r.body == bytes_of("010101000000000000000100000000000004000000002825"))

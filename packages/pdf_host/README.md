@@ -1,16 +1,48 @@
 # PDF worker sessions
 
-**Trusted fixtures only.** This package requires a toolchain with worker sessions in
-`std.exec`. A grant named `pdf` selects the worker. An Exec grant by itself gives
-no confinement. Before accepting untrusted input, require Runtime enforcement and
-an installed, digest-bound policy for the worker and its libraries, with the host
-interpreter pinned separately. See the [worker requirements](../../pdf/PDFIUM.md).
+**Trusted fixtures only while isolation is being qualified.** This package
+requires worker sessions in `std.exec`. A grant named `pdf` selects the image.
+An Exec grant alone gives no confinement.
+
+## Linux launch
+
+Use `pdf.launcher(Run, helper_path, digest)` for the supplied launcher or
+`pdf.launcher(Verify, helper_path, digest)` inside operator-provided isolation.
+Pass the absolute path and 32 raw SHA-256 bytes of the read-only
+[static helper](../../pdf/PDFIUM.md). Pin the launcher as the profile image
+and fix the arguments to the same literals at build and execution. For example,
+with the trusted digest in `$digest` as 64 lowercase hex characters, generate
+the host policy as follows. Replace `run` with `verify` for the second mode.
+
+```bash
+printf 'exec_v1.Policy(profiles: [("pdf", Profile(image: "/opt/pdf/hirsel-confine", argv0: "hirsel-confine", args: [[Lit("run"), Lit("--memory=268435456"), Lit("--cpu=10"), Lit("--files=16"), Lit("--sha256=%s"), Lit("--"), Lit("/opt/pdf/pdf")]], env: [], dirs: [("work", "/opt/pdf")]))])\n' "$digest" > target/launcher.hdata
+```
+
+The read list is empty. The defaults in `Launcher` are 256 MiB of address
+space (`memory_bytes`), 10 CPU seconds across the entire session
+(`cpu_seconds`) and 16 file descriptors (`files`). Change the settings and
+profile together. These leave room over a measured 100.07 MiB peak and
+0.245 CPU seconds for a 25 MiB fixture with two 4096 × 4096 renders.
+That sample is not a worst case.
+
+Every session starts with a [hello](../../pdf/README.md#version-1).
+Only a valid yes permits sending a document to the normal entry point.
+A no returns `NotConfined`. A missing or malformed answer, wrong version,
+timeout or early exit ends the session. Before the first answer only,
+exits 120, 121 and 122 mean `LauncherArguments`, `IsolationUnavailable`
+and `HelperStart`. The marker detects a misconfigured launch. The operator
+must trust the launcher and control the profile.
+
+For trusted files only, `pdf.open_trusted_unconfined(tasks, exec, clock,
+deadline_ns, input, limits)` starts the helper directly with no arguments
+and **without isolation**. It still requires a valid hello. This is the
+only mode available on macOS. No failure switches to this entry point.
 
 ## One document per task
 
-* Give `pdf.open(tasks, exec, clock, deadline_ns, input, limits)` an absolute
-  monotonic deadline including startup and idle time. It starts the worker
-  with no arguments, environment entries or path, in the `work` directory
+* Give `pdf.open(tasks, exec, clock, deadline_ns, input, limits, config)` an absolute
+  monotonic deadline including startup and idle time. It starts the launcher
+  with the fixed arguments and no environment entries or path, in the `work` directory
   of the `pdf` profile, with three pipes. Diagnostics are drained and discarded.
 * `pdf.pages(doc)` borrows the page facts read at open. Number pages from one.
   `pdf.text(mut doc, page)` returns native text, Empty or Unmappable. Extraction
@@ -30,10 +62,10 @@ interpreter pinned separately. See the [worker requirements](../../pdf/PDFIUM.md
 
 ## Limits
 
-Count Open in the frame total. Request and reply budgets count all frame bodies,
+Count hello and Open in the frame total. Request and reply budgets count all frame bodies,
 including headers and refusals, excluding the four-byte prefixes. Before sending,
-reserve room for the possible reply, including a 38-byte limit refusal. Open
-requires room for at least one page (65 bytes). Text and page counts are capped
+reserve room for the possible reply, including a 38-byte limit refusal. Hello costs 11 request and 21 reply bytes. Open
+requires room for at least one page (65 more reply bytes). Text and page counts are capped
 to fit. The session bounds individual incoming frames before allocation and
 the document checks remaining bytes before decoding. Text bytes count returned
 UTF-8 and pixels count returned rectangles. Visited bytes count worker reads,
@@ -42,8 +74,9 @@ the amount requested. Invalid local selections use no frames.
 
 ## Native checks on Linux
 
-Run from the workspace root with the worker [built as described here](../../pdf/README.md)
-at `target/pdf`. The test peer speaks only the small exchange used in the laws.
+Run from the workspace root with the worker [built as described here](../../pdf/PDFIUM.md)
+at `target/pdf`. The test peer stands in for both the launcher and the helper. Only this test
+program accepts arbitrary arguments.
 Keep all test profiles and binaries outside version control.
 
 ```bash
@@ -52,8 +85,10 @@ mkdir -p target
 hirsel build packages/pdf_host/peer -o target/pdf-peer
 for image in pdf pdf-peer; do
     chmod 0555 "target/$image"
-    printf 'exec_v1.Policy(profiles: [("pdf", Profile(image: "%s/target/%s", argv0: "pdf", args: [[]], env: [], dirs: [("work", "%s")]))])\n' \
-        "$PWD" "$image" "$PWD" > "target/$image.hdata"
+    args='[[]]'
+    if [[ $image == pdf-peer ]]; then args='[[], [Rest]]'; fi
+    printf 'exec_v1.Policy(profiles: [("pdf", Profile(image: "%s/target/%s", argv0: "pdf", args: %s, env: [], dirs: [("work", "%s")]))])\n' \
+        "$PWD" "$image" "$args" "$PWD" > "target/$image.hdata"
 done
 hirsel test packages/pdf_host --all -j 4 --test-timeout 300 \
     --grant Tasks --grant Clock --grant Fs \
@@ -64,7 +99,8 @@ hirsel test packages/pdf_host --all -j 4 --test-timeout 300 \
 rotated region through the public calls. Its pixel checksum comes from the
 [recorded full-page comparison](../../pdf/README.md). The other laws cover
 cumulative limits, malformed replies, process failure and cleanup on the
-real clock.
+real clock. The peer checks the literal arguments and probes stdin before
+answering yes. On a refusal it expects EOF with no intervening bytes.
 
 ## Session workload
 

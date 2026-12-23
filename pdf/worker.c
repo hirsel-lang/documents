@@ -362,7 +362,19 @@ static int serve(struct document *doc) {
     }
 }
 
+static bool hello(void) {
+    static const uint8_t expected[15] = {0, 0, 0, 11, 1};
+    uint8_t request[sizeof expected];
+    if (fread(request, 1, sizeof request, stdin) != sizeof request ||
+        memcmp(request, expected, sizeof request) != 0) return false;
+    const char *marker = getenv("HIRSEL_CONFINED");
+    uint8_t answer[25] = {0, 0, 0, 21, 1};
+    answer[24] = marker && strcmp(marker, "1") == 0;
+    return fwrite(answer, 1, sizeof answer, stdout) == sizeof answer && fflush(stdout) == 0;
+}
+
 int main(void) {
+    if (!hello()) return 1;
     const char *no_fonts[] = {NULL};
     FPDF_LIBRARY_CONFIG config = {.version = 2, .m_pUserFontPaths = no_fonts};
     FPDF_InitLibraryWithConfig(&config);

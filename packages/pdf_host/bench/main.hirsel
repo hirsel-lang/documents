@@ -1,7 +1,7 @@
 fn begin(tasks: Tasks, e: Exec, clock: Clock, file: Bytes) -> reader.pdf.Document waits {
     let limits = reader.pdf.Limits(
         pages: 40,
-        frames: 41,
+        frames: 42,
         request_bytes: 1048576,
         reply_bytes: 16777216,
         visited_bytes: 100000000,
@@ -9,7 +9,7 @@ fn begin(tasks: Tasks, e: Exec, clock: Clock, file: Bytes) -> reader.pdf.Documen
         pixels: 4000000,
     )
     let end = std.clock.deadline_after_ms(host.mono_ns(clock), 10000)
-    match reader.pdf.open(tasks, e, clock, end, file, limits) {
+    match reader.pdf.open_trusted_unconfined(tasks, e, clock, end, file, limits) {
         Ok(take doc) => take doc,
         Error(_) => fail("open"),
     }

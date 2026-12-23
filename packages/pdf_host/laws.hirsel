@@ -17,7 +17,7 @@ fn limits() -> pdf.Limits {
 }
 
 fn begin(r: Rig, file: Bytes, caps: pdf.Limits, ms: u64) -> Result[pdf.Document, pdf.Error] waits {
-    pdf.open(
+    pdf.open_trusted_unconfined(
         r.tasks,
         r.programs,
         r.clock,
@@ -45,8 +45,8 @@ fn sample(dir: Dir, name: String) -> Bytes waits {
     }
     let mut data: Bytes = list.new()
     assert(std.hex.decode(mut data, hex))
-    let size: u32 = list.word_be(data, 0)
-    clone(list.slice(data, 27, 4 + int.widen(size)))
+    let size: u32 = list.word_be(data, 15)
+    clone(list.slice(data, 42, 19 + int.widen(size)))
 }
 
 fn rectangle() -> image_core.image.Region {
@@ -103,19 +103,34 @@ fn document_budgets(tasks: Tasks, clock: Clock, programs: Exec, dir: Dir) waits 
     let r = Rig(tasks, clock, programs)
     let file = sample(dir, "facts.hex")
     let mut cap = limits()
-    cap.request_bytes = list.len(file) + 23 + 30
+    cap.frames = 1
+    let Error(FrameLimit(1)) = begin(r, file, cap, 10000) else {
+        fail("hello and open")
+    }
+    cap = limits()
+    cap.request_bytes = 10
+    let Error(Final(Limit(RequestBytes, 10, 11))) = begin(r, file, cap, 10000) else {
+        fail("hello request")
+    }
+    cap = limits()
+    cap.reply_bytes = 85
+    let Error(Final(Limit(ReplyBytes, 85, 86))) = begin(r, file, cap, 10000) else {
+        fail("hello and first page")
+    }
+    cap = limits()
+    cap.request_bytes = 11 + list.len(file) + 23 + 30
     let mut a = start(r, file, cap, 10000)
     let Error(Final(Limit(RequestBytes, 30, 31))) = pdf.text(mut a, 1) else {
         fail("request")
     }
     result.unwrap(pdf.finish(take a))
     cap = limits()
-    cap.reply_bytes = 105
+    cap.reply_bytes = 21 + 105
     let Error(Final(Limit(ReplyBytes, 105, 106))) = begin(r, file, cap, 10000) else {
         fail("reply")
     }
     cap = limits()
-    cap.reply_bytes = 106 + 29 + 37
+    cap.reply_bytes = 21 + 106 + 29 + 37
     let mut partial = start(r, file, cap, 10000)
     let Ok(Found(_)) = pdf.text(mut partial, 1) else {
         fail("first reply")
@@ -136,7 +151,7 @@ fn document_budgets(tasks: Tasks, clock: Clock, programs: Exec, dir: Dir) waits 
     }
     cap = limits()
     cap.text_bytes = 8
-    cap.frames = 3
+    cap.frames = 4
     let mut b = start(r, file, cap, 10000)
     let Error(InvalidSelection(0, Page)) = pdf.text(mut b, 0) else {
         fail("invalid selection")
@@ -147,7 +162,7 @@ fn document_budgets(tasks: Tasks, clock: Clock, programs: Exec, dir: Dir) waits 
     let Error(Final(Limit(TextBytes, 0, _))) = pdf.text(mut b, 1) else {
         fail("text budget")
     }
-    let Error(FrameLimit(3)) = pdf.text(mut b, 2) else {
+    let Error(FrameLimit(4)) = pdf.text(mut b, 2) else {
         fail("frames")
     }
     result.unwrap(pdf.finish(take b))
@@ -228,7 +243,9 @@ fn worker_exit_and_deadlines(tasks: Tasks, clock: Clock, programs: Exec) waits {
         fail("exit at finish")
     }
     let expired = host.mono_ns(clock)
-    let Error(Session(TimedOut)) = pdf.open(tasks, programs, clock, expired, b"h", limits()) else {
+    let Error(
+        Session(TimedOut),
+    ) = pdf.open_trusted_unconfined(tasks, programs, clock, expired, b"h", limits()) else {
         fail("expired")
     }
 }
@@ -260,21 +277,96 @@ fn opaque_render_replies(tasks: Tasks, clock: Clock, programs: Exec) waits {
     let whole = image_core.image.Region(left: 0.0, top: 0.0, right: 100.0, bottom: 100.0)
     // 10x10 spans three groups and a tail, 5x5 only individual vectors
     // and a tail, 2x2 only a tail. Index 127 leaves every pixel opaque.
-    let cases: List[(f64, u8)] = [
-        (1.0, 0), (1.0, 49), (1.0, 95), (1.0, 99), (1.0, 127),
-        (0.5, 15), (0.5, 24), (0.5, 127), (0.125, 2), (0.125, 127),
+    let cases: List[
+        (f64, u8),
+    ] = [
+        (1.0, 0),
+        (1.0, 49),
+        (1.0, 95),
+        (1.0, 99),
+        (1.0, 127),
+        (0.5, 15),
+        (0.5, 24),
+        (0.5, 127),
+        (0.125, 2),
+        (0.125, 127),
     ]
     for (scale, bad) in cases {
         let mut d = start(r, [128 + bad], limits(), 10000)
         let answer = pdf.render(mut d, 1, scale, whole)
         if bad == 127 {
-            let Ok(picture) = answer else { fail("opaque render") }
+            let Ok(picture) = answer else {
+                fail("opaque render")
+            }
             assert(list.slice(picture.raster.rgba, 0, 4) == b"\x00\xfe\x80\xff")
             result.unwrap(pdf.finish(take d))
         } else {
-            let Error(Passing(Protocol)) = answer else { fail("invalid alpha") }
+            let Error(Passing(Protocol)) = answer else {
+                fail("invalid alpha")
+            }
             assert(list.is_empty(pdf.pages(d)))
-            let Error(_) = pdf.finish(take d) else { fail("invalid reply accepted") }
+            let Error(_) = pdf.finish(take d) else {
+                fail("invalid reply accepted")
+            }
         }
+    }
+}
+
+fn launched(r: Rig, path: String, ms: u64) -> Result[pdf.Document, pdf.Error] waits {
+    let mode: pdf.Mode = if path == "/verify" {
+        Verify
+    } else {
+        Run
+    }
+    let digest = result
+        .unwrap(std.hex.decode_string(
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    ))
+    let config = pdf.launcher(mode, path, digest)
+    let deadline = std.clock.deadline_after_ms(host.mono_ns(r.clock), ms)
+    pdf.open(r.tasks, r.programs, r.clock, deadline, b"f", limits(), config)
+}
+
+@test
+fn launcher_handshake(tasks: Tasks, clock: Clock, programs: Exec) waits {
+    let r = Rig(tasks, clock, programs)
+    for path in ["/yes", "/verify"] {
+        let mut d = result.unwrap(launched(r, path, 10000))
+        assert(float.eq(pdf.pages(d)[0].width_pt, 10.0))
+        let Ok(Empty) = pdf.text(mut d, 1) else {
+            fail("text after acknowledgement")
+        }
+        result.unwrap(pdf.finish(take d))
+    }
+    let Error(NotConfined) = launched(r, "/no", 10000) else {
+        fail("isolation required")
+    }
+    for path in ["/missing", "/wrong", "/invalid"] {
+        let Error(Passing(Protocol)) = launched(r, path, 10000) else {
+            fail("broken hello")
+        }
+    }
+    let Error(Session(Truncated)) = launched(r, "/short", 10000) else {
+        fail("short hello")
+    }
+    let Error(Session(TimedOut)) = launched(r, "/silent", 500) else {
+        fail("silent launcher")
+    }
+}
+
+@test
+fn launcher_exits(tasks: Tasks, clock: Clock, programs: Exec) waits {
+    let r = Rig(tasks, clock, programs)
+    let Error(LauncherArguments) = launched(r, "/usage", 10000) else {
+        fail("usage")
+    }
+    let Error(IsolationUnavailable) = launched(r, "/unavailable", 10000) else {
+        fail("isolation")
+    }
+    let Error(HelperStart) = launched(r, "/missing-helper", 10000) else {
+        fail("helper")
+    }
+    let Error(Session(Ended(Exited(121)))) = launched(r, "/late", 10000) else {
+        fail("late exit")
     }
 }

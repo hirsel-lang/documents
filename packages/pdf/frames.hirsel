@@ -5,6 +5,23 @@ pub const MAX_PAGES: u32 = 65536
 
 pub const MAX_TEXT: u64 = 16777216
 
+/// Session control uses codec, operation and request ID zero.
+pub fn hello_request() -> Bytes {
+    b"\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+}
+
+pub fn hello_answer(body: Bytes) -> Result[bool, Failure] {
+    if list.len(body) != 21 || body[0] != 1 || body[20] > 1 {
+        return Error(Protocol)
+    }
+    for i in 1u64 .. 20 {
+        if body[i] != 0 {
+            return Error(Protocol)
+        }
+    }
+    Ok(body[20] == 1)
+}
+
 pub type Box: send + codec {
     left: f32,
     bottom: f32,

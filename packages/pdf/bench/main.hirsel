@@ -22,6 +22,7 @@ fn check_pages(pages: List[pdf.frames.Page]) {
 }
 
 fn replay(mut c: std.cursor.Cursor, mapping: bool) -> u64 {
+    assert(frame(mut c) == pdf.frames.hello_request())
     let open = frame(mut c)
     let file = list.slice(open, 23, list.len(open))
     let req = result.unwrap(pdf.frames.open_request(file, 40, 10000000, 2048))
@@ -41,6 +42,7 @@ fn replay(mut c: std.cursor.Cursor, mapping: bool) -> u64 {
         assert(t.body == frame(mut c))
         list.push(mut requests, take t)
     }
+    assert(!result.unwrap(pdf.frames.hello_answer(frame(mut c))))
     let mut visited = 0u64
     for i in 0u64 .. n + 1 {
         let reply = result.unwrap(pdf.frames.decode(requests[i].expected, frame(mut c)))
@@ -62,12 +64,14 @@ fn replay(mut c: std.cursor.Cursor, mapping: bool) -> u64 {
 }
 
 fn subset(mut c: std.cursor.Cursor) -> u64 {
+    assert(frame(mut c) == pdf.frames.hello_request())
     let open = frame(mut c)
     let file = list.slice(open, 23, list.len(open))
     let req = result.unwrap(pdf.frames.open_request(file, 40, 10000000, 2048))
     assert(req.body == open)
     let t = result.unwrap(pdf.frames.text_request(2, 1, 1, 4, 9000000, 31))
     assert(t.body == frame(mut c))
+    assert(!result.unwrap(pdf.frames.hello_answer(frame(mut c))))
     let first = result.unwrap(pdf.frames.decode(req.expected, frame(mut c)))
     let Opened(pages) = first.answer else {
         fail("subset page")
@@ -86,10 +90,12 @@ fn subset(mut c: std.cursor.Cursor) -> u64 {
 }
 
 fn denied(mut c: std.cursor.Cursor, why: pdf.frames.Refusal) -> u64 {
+    assert(frame(mut c) == pdf.frames.hello_request())
     let open = frame(mut c)
     let file = list.slice(open, 23, list.len(open))
     let req = result.unwrap(pdf.frames.open_request(file, 40, 10000000, 2048))
     assert(req.body == open)
+    assert(!result.unwrap(pdf.frames.hello_answer(frame(mut c))))
     let reply = result.unwrap(pdf.frames.decode(req.expected, frame(mut c)))
     let Final(reason) = reply.answer else {
         fail("unexpected open result")
@@ -125,12 +131,14 @@ pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
 }
 
 fn render(mut c: std.cursor.Cursor) -> u64 {
+    assert(frame(mut c) == pdf.frames.hello_request())
     let open = frame(mut c)
     let file = list.slice(open, 23, list.len(open))
     let req = result.unwrap(pdf.frames.open_request(file, 40, 100000000, 2048))
     assert(req.body == open)
     let records = result.unwrap(std.cursor.take_bytes(mut c, 11 * (4 + 55)))
     let mut sent = std.cursor.new(records)
+    assert(!result.unwrap(pdf.frames.hello_answer(frame(mut c))))
     let reply = result.unwrap(pdf.frames.decode(req.expected, frame(mut c)))
     let Opened(pages) = reply.answer else {
         fail("page facts")
