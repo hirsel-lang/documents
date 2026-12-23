@@ -1,6 +1,5 @@
 type Above {
     row: u64,
-    column: u64,
     width: u64,
     cell: u64,
     last: u64
@@ -14,11 +13,11 @@ fn table(s: Input, mut w: Walk, at: u64) -> Result[Option[Table], Error] {
     let mut style = styles.table
     if let Some(p) = properties(t, at, "w:tblPr", w.story.choice) {
         if let Some(take id) = value(t, p, "w:tblStyle") {
-            match map.get(styles.index, id) {
-                Some(n) if styles.all[n].kind == "table" => {
+            match find(styles, "table", id) {
+                Some(n) => {
                     style = Some(n)
                 },
-                _ => {
+                None => {
                     let _ = left_out(mut w, at, MissingStyle(string.from(id)), None, None)
                     facts(w, s.caps)?
                 },
@@ -29,12 +28,9 @@ fn table(s: Input, mut w: Walk, at: u64) -> Result[Option[Table], Error] {
     w.table_vanish = None
     if let Some(n) = style {
         w.table_vanish = styles.all[n].vanish
-        if let Some(missing) = styles.all[n].missing {
-            let _ = left_out(mut w, at, MissingStyle(string.from(missing)), None, None)
-            facts(w, s.caps)?
-        }
+        missing_style(mut w, at, styles.all[n].missing, s.caps)?
     }
-    let mut above: List[Above] = list.new()
+    let mut above: Map[u64, Above] = map.new()
     let removed = rows(s, mut w, at, mut out, mut above)?
     w.table_vanish = outer
     if removed && list.len(out.rows) == 0 {
@@ -57,7 +53,7 @@ fn rows(
     mut w: Walk,
     at: u64,
     mut out: Table,
-    mut above: List[Above],
+    mut above: Map[u64, Above],
 ) -> Result[bool, Error] {
     let t = s.t
     let mut removed = false
@@ -105,7 +101,7 @@ fn row(
     mut w: Walk,
     at: u64,
     mut out: Table,
-    mut above: List[Above],
+    mut above: Map[u64, Above],
 ) -> Result[(), Error] {
     let t = s.t
     let mut line = Row(at: at, header: false, hidden: false, cells: list.new())
@@ -127,7 +123,7 @@ fn cells(
     mut out: Table,
     mut line: Row,
     mut column: u64,
-    mut above: List[Above],
+    mut above: Map[u64, Above],
 ) -> Result[(), Error] {
     let t = s.t
     let mut i = at + 1
@@ -203,6 +199,21 @@ fn vertical(t: Tree, at: u64, choice: Choice) -> Join {
     }
 }
 
+// The cells of a row are in rising column order.
+fn cell_from(cells: List[Cell], column: u64) -> u64 {
+    let mut low = 0u64
+    let mut high = list.len(cells)
+    while high - low > 1 {
+        let middle = low + (high - low) / 2
+        if cells[middle].column <= column {
+            low = middle
+        } else {
+            high = middle
+        }
+    }
+    low
+}
+
 fn cell(
     s: Input,
     mut w: Walk,
@@ -210,7 +221,7 @@ fn cell(
     mut out: Table,
     mut line: Row,
     mut column: u64,
-    mut above: List[Above],
+    mut above: Map[u64, Above],
 ) -> Result[(), Error] {
     let t = s.t
     spend(mut w.blocks, 1, Blocks, s.caps.blocks)?
@@ -237,15 +248,10 @@ fn cell(
                 _ => (here, line.cells[n - 1].column),
             }
             if top == here {
-                let mut k = 0u64
-                while k < n {
-                    if line.cells[k].column == first {
-                        line.cells[k].merge = match line.cells[k].merge {
-                            Anchor(r, c) => Anchor(r, c + width),
-                            _ => Anchor(1, line.cells[k].width + width),
-                        }
-                    }
-                    k += 1
+                let k = cell_from(line.cells, first)
+                line.cells[k].merge = match line.cells[k].merge {
+                    Anchor(r, c) => Anchor(r, c + width),
+                    _ => Anchor(1, line.cells[k].width + width),
                 }
             }
             merge = Follower(top, first)
@@ -253,20 +259,13 @@ fn cell(
         }
     }
     if !settled {
-        let mut slot: Option[u64] = None
-        let mut k = 0u64
-        while k < list.len(above) {
-            if above[k].column == left {
-                slot = Some(k)
-            }
-            k += 1
-        }
         let mut anchored = false
         if let Continue = down {
-            if let Some(k) = slot {
-                if above[k].width == width && above[k].last + 1 == here {
-                    let a = above[k]
-                    above[k].last = here
+            if let Some(found) = map.get(above, left) {
+                let mut a = found
+                if a.width == width && a.last + 1 == here {
+                    a.last = here
+                    map.insert(mut above, left, a)
                     let found = out.rows[a.row].cells[a.cell].merge
                     out.rows[a.row].cells[a.cell].merge = match found {
                         Anchor(r, c) => Anchor(r + 1, c),
@@ -279,18 +278,11 @@ fn cell(
         }
         // A continuation with nothing to continue starts a cell of its own.
         if !anchored && down != Apart {
-            let start = Above(
-                row: here,
-                column: left,
-                width: width,
-                cell: list.len(line.cells),
-                last: here,
+            map.insert(
+                mut above,
+                left,
+                Above(row: here, width: width, cell: list.len(line.cells), last: here),
             )
-            if let Some(k) = slot {
-                above[k] = start
-            } else {
-                list.push(mut above, start)
-            }
         }
     }
     let inside = contents(s, mut w, at)?

@@ -3,7 +3,7 @@ pkg_v1.Package(
     version: "0.0.0",
     min_hirsel: "0.5.0",
     charge: ChargeV1,
-    program: Some(Program(module: Some("main"), grants: Some([Stdin, Stdout]))),
+    program: Some(Program(module: Some("main"), grants: Some([Stdin, Stdout, Stderr, Clock]))),
     build: Some(Build(root_limit: Some(536870912))),
     sources: [("main.hirsel", "main")],
     dependencies: [

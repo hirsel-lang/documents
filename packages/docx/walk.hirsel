@@ -1,6 +1,7 @@
+// `code` is the innermost field whose instruction is still being read.
 type OpenField {
     field: u64,
-    result: bool
+    code: Option[u64]
 }
 
 type Seen {
@@ -15,7 +16,10 @@ type Walk {
     blocks: u64,
     text: u64,
     depth: u64,
-    table_vanish: Option[bool]
+    table_vanish: Option[bool],
+    counts: Counts,
+    box_counts: Counts,
+    said: Option[(u64, String)]
 }
 
 // What a run inherits from the paragraph and the link around it.
@@ -32,7 +36,7 @@ type Flow {
 scoped type Input {
     t: View[Tree],
     styles: View[Styles],
-    rels: View[List[opc.Relationship]],
+    rels: View[Map[String, opc.Relationship]],
     caps: View[Limits]
 }
 
@@ -73,21 +77,35 @@ fn left_out(
     n
 }
 
-fn linked(t: Tree, rels: List[opc.Relationship], at: u64, key: String) -> Option[Target] {
+fn linked(t: Tree, rels: Map[String, opc.Relationship], at: u64, key: String) -> Option[Target] {
     let Some(id) = attr(t, at, key) else {
         return None
     }
-    for rel in rels {
-        if rel.id == id {
-            return Some(
-                match rel.target {
-                    Internal(part, anchor) => Part(string.from(part), clone(anchor)),
-                    External(uri) => External(string.from(uri)),
-                },
-            )
-        }
+    let Some(rel) = map.get(rels, id) else {
+        return Some(Unresolved(string.from(id)))
     }
-    Some(Unresolved(string.from(id)))
+    Some(
+        match rel.target {
+            Internal(part, anchor) => Part(string.from(part), clone(anchor)),
+            External(uri) => External(string.from(uri)),
+        },
+    )
+}
+
+// Text of a definition that many paragraphs can point to is charged each
+// time it is copied.
+fn lend(mut w: Walk, from: Option[String], caps: Limits) -> Result[Option[String], Error] {
+    if let Some(text) = from {
+        spend(mut w.text, string.byte_len(text), TextBytes, caps.text_bytes)?
+    }
+    Ok(clone(from))
+}
+
+fn missing_style(mut w: Walk, at: u64, name: Option[String], caps: Limits) -> Result[(), Error] {
+    if let Some(take id) = lend(mut w, name, caps)? {
+        let _ = left_out(mut w, at, MissingStyle(take id), None, None)
+    }
+    facts(w, caps)
 }
 
 // The branch to read: the first choice this reader knows, or the fallback.
@@ -139,14 +157,21 @@ fn plain(t: Tree, at: u64, mut out: String) {
 
 // Changes, controls and unused branches are listed for the whole story
 // before the walk, so that the chosen version can't lose any of them.
-fn survey(t: Tree, at: u64, parent: u64, mut w: Walk, caps: Limits) -> Result[(), Error] {
+fn survey(
+    t: Tree,
+    at: u64,
+    parent: u64,
+    outer: u64,
+    mut w: Walk,
+    caps: Limits,
+) -> Result[(), Error] {
     let label = name(t, at)
     if label == "mc:AlternateContent" {
         let used = branch(t, at)
         let mut i = at + 1
         while i < t.nodes[at].end {
             if used == Some(i) {
-                survey(t, i, at, mut w, caps)?
+                survey(t, i, at, parent, mut w, caps)?
             } else {
                 let what = match attr(t, i, "Requires") {
                     Some(needs) => "\(name(t, i)) \(needs)",
@@ -178,14 +203,9 @@ fn survey(t: Tree, at: u64, parent: u64, mut w: Walk, caps: Limits) -> Result[()
         let mut what = found
         match name(t, parent) {
             "w:rPr" => string.push(mut text, "\n"),
-            "w:trPr" => {
+            "w:trPr" | "w:tcPr" => {
                 if found != Reformatted {
-                    plain(t, enclosing(t, parent, "w:tr"), mut text)
-                }
-            },
-            "w:tcPr" => {
-                if found != Reformatted {
-                    plain(t, enclosing(t, parent, "w:tc"), mut text)
+                    text = whole_text(t, outer, mut w)
                 }
             },
             "w:numPr" => {
@@ -230,19 +250,23 @@ fn survey(t: Tree, at: u64, parent: u64, mut w: Walk, caps: Limits) -> Result[()
     facts(w, caps)?
     let mut i = at + 1
     while i < t.nodes[at].end {
-        survey(t, i, at, mut w, caps)?
+        survey(t, i, at, parent, mut w, caps)?
         i = t.nodes[i].end
     }
     Ok(())
 }
 
-// Property lists are always direct children, right after the start tag.
-fn enclosing(t: Tree, at: u64, key: String) -> u64 {
-    let mut i = at
-    while i > 0 && (name(t, i) != key || t.nodes[i].end < t.nodes[at].end) {
-        i -= 1
+// Several changes can name the same row or cell.
+fn whole_text(t: Tree, at: u64, mut w: Walk) -> String {
+    if let Some((old, text)) = w.said {
+        if old == at {
+            return string.from(text)
+        }
     }
-    i
+    let mut text = ""
+    plain(t, at, mut text)
+    w.said = Some((at, string.from(text)))
+    take text
 }
 
 // The properties of the chosen version: a tracked change keeps the old ones.
@@ -363,7 +387,7 @@ fn blocks(s: Input, mut w: Walk, at: u64, mut flow: Flow) -> Result[(), Error] {
         match label {
             "w:p" => paragraph(s, mut w, here, mut flow)?,
             "w:tbl" => {
-                release(mut flow)
+                release(s, mut w, mut flow)?
                 deeper(mut w, s.caps)?
                 if let Some(take grid) = table(s, mut w, here)? {
                     spend(mut w.blocks, 1, Blocks, s.caps.blocks)?
@@ -397,7 +421,7 @@ fn blocks(s: Input, mut w: Walk, at: u64, mut flow: Flow) -> Result[(), Error] {
                 let target = linked(t, s.rels, here, "r:id")
                 let n = left_out(mut w, here, take reason, take target, None)
                 facts(w, s.caps)?
-                release(mut flow)
+                release(s, mut w, mut flow)?
                 list.push(mut flow.out, Skipped(n))
             },
         }
@@ -406,19 +430,58 @@ fn blocks(s: Input, mut w: Walk, at: u64, mut flow: Flow) -> Result[(), Error] {
 }
 
 // A joined paragraph that finds no partner keeps its text on its own.
-fn release(mut flow: Flow) {
+fn release(s: Input, mut w: Walk, mut flow: Flow) -> Result[(), Error] {
     let held = core.replace(mut flow.held, None)
     if let Some(take p) = held {
         if list.len(p.runs) != 0 {
-            list.push(mut flow.out, Words(take p))
+            place_paragraph(s, mut w, take p, mut flow)?
         }
     }
+    Ok(())
+}
+
+// Only a paragraph that appears in the chosen version takes a number.
+fn place_paragraph(s: Input, mut w: Walk, take p: Paragraph, mut flow: Flow) -> Result[(), Error] {
+    let mut p = take p
+    let numbering = core.replace(mut p.numbering, None)
+    if let Some(take facts) = numbering {
+        let mut n = take facts
+        if let Some(found) = abstract_of(s.styles, n.list) {
+            let listing = option.unwrap(map.get(s.styles.lists, n.list))
+            if n.level < LEVELS {
+                let now = advance(mut w.counts, found, listing, n.level)
+                n.label = label(found, listing, n.level, now)
+            }
+            let kept = on_level(
+                found,
+                listing,
+                n.level,
+                scoped fn(l: Level) -> Result[(Option[String], Option[String]), Error] {
+                    Ok((lend(mut w, l.format, s.caps)?, lend(mut w, l.pattern, s.caps)?))
+                },
+            )
+            if let Some(take kept) = kept {
+                let (take format, take pattern) = kept?
+                n.format = take format
+                n.pattern = take pattern
+            }
+            match n.label {
+                Shown(text) | Uncounted(text) => {
+                    spend(mut w.text, string.byte_len(text), TextBytes, s.caps.text_bytes)?
+                },
+                Undefined => {},
+            }
+        }
+        p.numbering = Some(take n)
+    }
+    list.push(mut flow.out, Words(take p))
+    Ok(())
 }
 
 fn contents(s: Input, mut w: Walk, at: u64) -> Result[List[Block], Error] {
     let mut flow = Flow(out: list.new(), held: None)
     blocks(s, mut w, at, mut flow)?
-    release(mut flow)
+    release(s, mut w, mut flow)?
     let Flow(out: take out, held: _) = take flow
     Ok(take out)
 }
@@ -442,12 +505,12 @@ fn paragraph(s: Input, mut w: Walk, at: u64, mut flow: Flow) -> Result[(), Error
     let props = properties(t, at, "w:pPr", w.story.choice)
     if let Some(pp) = props {
         if let Some(take id) = value(t, pp, "w:pStyle") {
-            match map.get(styles.index, id) {
-                Some(n) if styles.all[n].kind == "paragraph" => {
+            match find(styles, "paragraph", id) {
+                Some(n) => {
                     style = Some(n)
-                    p.style_name = clone(styles.all[n].name)
+                    p.style_name = lend(mut w, styles.all[n].name, s.caps)?
                 },
-                _ => {
+                None => {
                     let _ = left_out(mut w, at, MissingStyle(string.from(id)), None, None)
                 },
             }
@@ -476,9 +539,7 @@ fn paragraph(s: Input, mut w: Walk, at: u64, mut flow: Flow) -> Result[(), Error
                 level = found.level
             }
         }
-        if let Some(missing) = found.missing {
-            let _ = left_out(mut w, at, MissingStyle(string.from(missing)), None, None)
-        }
+        missing_style(mut w, at, found.missing, s.caps)?
     }
     if let Some(n) = outline {
         if n < 9 {
@@ -487,16 +548,21 @@ fn paragraph(s: Input, mut w: Walk, at: u64, mut flow: Flow) -> Result[(), Error
     }
     if let Some(id) = items {
         if id != "0" {
-            if option.is_none(abstract_of(styles, id)) {
+            spend(mut w.text, string.byte_len(id), TextBytes, s.caps.text_bytes)?
+            let mut n = option.unwrap_or(level, 0)
+            if let Some(found) = abstract_of(styles, id) {
+                n = level_for(found, level, list_style)
+            } else {
                 let _ = left_out(mut w, at, MissingList(string.from(id)), None, None)
             }
-            // A style's list finds its level through the style's own name.
-            let named = if option.is_some(list_style) && linked_level(styles, id, list_style) {
-                None
-            } else {
-                level
-            }
-            p.numbering = Some(numbering(styles, id, named, list_style))
+            p
+                .numbering = Some(Numbering(
+                list: string.from(id),
+                level: n,
+                format: None,
+                pattern: None,
+                label: Undefined,
+            ))
         }
     }
     facts(w, s.caps)?
@@ -519,21 +585,9 @@ fn paragraph(s: Input, mut w: Walk, at: u64, mut flow: Flow) -> Result[(), Error
     if joined {
         flow.held = Some(take p)
     } else {
-        list.push(mut flow.out, Words(take p))
+        place_paragraph(s, mut w, take p, mut flow)?
     }
     Ok(())
-}
-
-fn linked_level(styles: Styles, id: String, style: Option[String]) -> bool {
-    let Some(found) = abstract_of(styles, id) else {
-        return false
-    }
-    for l in found.levels {
-        if option.is_some(l.style) && l.style == style {
-            return true
-        }
-    }
-    false
 }
 
 fn single(at: u64, around: Around, take piece: Piece) -> Run {
@@ -554,12 +608,21 @@ fn inline(s: Input, mut w: Walk, at: u64, around: Around, mut out: List[Run]) ->
                     Some(Part(part, None)) => Part(take part, owned(t, here, "w:anchor")),
                     Some(External(uri)) => External(
                         match attr(t, here, "w:anchor") {
-                            Some(anchor) => "\(uri)#\(anchor)",
+                            Some(anchor) => {
+                                let (page, _) = option.unwrap(string.next_split(uri, 0, "#"))
+                                "\(page)#\(anchor)"
+                            },
                             None => take uri,
                         },
                     ),
                     Some(take found) => take found,
-                    None => Bookmark(option.unwrap_or(owned(t, here, "w:anchor"), "")),
+                    None => {
+                        let Some(take anchor) = owned(t, here, "w:anchor") else {
+                            inline(s, mut w, here, around, mut out)?
+                            continue
+                        }
+                        Bookmark(take anchor)
+                    },
                 }
                 let n = list.len(w.story.links)
                 list.push(mut w.story.links, Link(at: here, target: take target))
@@ -573,7 +636,8 @@ fn inline(s: Input, mut w: Walk, at: u64, around: Around, mut out: List[Run]) ->
                     Field(at: here, instruction: option.unwrap_or(owned(t, here, "w:instr"), "")),
                 )
                 facts(w, s.caps)?
-                list.push(mut w.fields, OpenField(field: n, result: true))
+                let outside = code(w)
+                list.push(mut w.fields, OpenField(field: n, code: outside))
                 let depth = list.len(w.fields)
                 inline(s, mut w, here, around, mut out)?
                 if list.len(w.fields) != depth {
@@ -620,11 +684,11 @@ fn hides(s: Input, mut w: Walk, at: u64, around: Around) -> Result[bool, Error] 
     let mut character = styles.character
     if let Some(p) = properties(s.t, at, "w:rPr", w.story.choice) {
         if let Some(take id) = value(s.t, p, "w:rStyle") {
-            match map.get(styles.index, id) {
-                Some(n) if styles.all[n].kind == "character" => {
+            match find(styles, "character", id) {
+                Some(n) => {
                     character = Some(n)
                 },
-                _ => {
+                None => {
                     let _ = left_out(mut w, at, MissingStyle(take id), None, None)
                     facts(w, s.caps)?
                 },
@@ -637,10 +701,7 @@ fn hides(s: Input, mut w: Walk, at: u64, around: Around) -> Result[bool, Error] 
     let mut own: Option[bool] = None
     if let Some(n) = character {
         own = styles.all[n].vanish
-        if let Some(missing) = styles.all[n].missing {
-            let _ = left_out(mut w, at, MissingStyle(string.from(missing)), None, None)
-            facts(w, s.caps)?
-        }
+        missing_style(mut w, at, styles.all[n].missing, s.caps)?
     }
     if styles.vanish {
         return Ok(true)
@@ -685,16 +746,12 @@ fn close(w: Walk, mut r: Run, mut out: List[Run]) {
     }
 }
 
-// The innermost field whose instruction is still being read.
 fn code(w: Walk) -> Option[u64] {
-    let mut i = list.len(w.fields)
-    while i > 0 {
-        i -= 1
-        if !w.fields[i].result {
-            return Some(w.fields[i].field)
-        }
+    let n = list.len(w.fields)
+    if n == 0 {
+        return None
     }
-    None
+    w.fields[n - 1].code
 }
 
 fn say(mut w: Walk, mut r: Run, take piece: Piece) {
@@ -758,17 +815,20 @@ fn pieces(s: Input, mut w: Walk, at: u64, mut r: Run, mut out: List[Run]) -> Res
             },
             "w:tab" | "w:ptab" => say(mut w, mut r, Tab),
             "w:cr" => say(mut w, mut r, Break(Line)),
-            "w:br" => say(
-                mut w,
-                mut r,
-                Break(
-                    match attr(t, here, "w:type") {
-                        Some("page") => Page,
-                        Some("column") => Column,
-                        _ => Line,
+            "w:br" => {
+                let kind = match attr(t, here, "w:type") {
+                    None | Some("textWrapping") => Line,
+                    Some("page") => Page,
+                    Some("column") => Column,
+                    Some(other) => {
+                        let n = left_out(mut w, here, Unknown("w:br \(other)"), None, None)
+                        facts(w, s.caps)?
+                        say(mut w, mut r, LeftOut(n))
+                        continue
                     },
-                ),
-            ),
+                }
+                say(mut w, mut r, Break(kind))
+            },
             "w:noBreakHyphen" => say(mut w, mut r, Text("\u{2011}")),
             "w:softHyphen" => say(mut w, mut r, Text("\u{00ad}")),
             "w:sym" => {
@@ -890,14 +950,18 @@ fn field_mark(s: Input, mut w: Walk, at: u64) -> Result[(), Error] {
         Some("begin") => {
             let n = list.len(w.story.fields)
             list.push(mut w.story.fields, Field(at: at, instruction: ""))
-            list.push(mut w.fields, OpenField(field: n, result: false))
+            list.push(mut w.fields, OpenField(field: n, code: Some(n)))
             if let Some(data) = child(t, at, "w:ffData") {
                 let _ = left_out(mut w, data, Unknown("w:ffData"), None, None)
             }
             facts(w, s.caps)
         },
         Some("separate") if top != 0 => {
-            w.fields[top - 1].result = true
+            w.fields[top - 1].code = if top == 1 {
+                None
+            } else {
+                w.fields[top - 2].code
+            }
             Ok(())
         },
         Some("end") if top != 0 => {
@@ -913,6 +977,14 @@ type Found {
     description: Option[String]
 }
 
+fn describe(t: Tree, at: u64, key: String, mut found: Found) {
+    if let Some(text) = attr(t, at, key) {
+        if option.is_none(found.description) && string.trim_ascii(text) != "" {
+            found.description = Some(string.from(text))
+        }
+    }
+}
+
 // Shapes nest in groups, so everything below the anchor is searched.
 fn media(s: Input, mut w: Walk, at: u64, mut r: Run, mut found: Found) -> Result[(), Error] {
     let t = s.t
@@ -923,14 +995,24 @@ fn media(s: Input, mut w: Walk, at: u64, mut r: Run, mut found: Found) -> Result
         let label = name(t, here)
         let item = match label {
             "wp:docPr" => {
-                found.description = owned(t, here, "descr")
+                describe(t, here, "descr", mut found)
+                describe(t, here, "title", mut found)
+                if let Some(c) = child(t, here, "a:hlinkClick") {
+                    if let Some(take target) = linked(t, s.rels, c, "r:id") {
+                        list.push(mut w.story.links, Link(at: c, target: take target))
+                        facts(w, s.caps)?
+                    }
+                }
                 continue
             },
             "w:txbxContent" => {
                 found.any = true
                 deeper(mut w, s.caps)?
                 let fields = core.replace(mut w.fields, list.new())
+                let counts = core.replace(mut w.counts, no_counts())
+                w.counts = core.replace(mut w.box_counts, no_counts())
                 let inside = contents(s, mut w, here)?
+                w.box_counts = core.replace(mut w.counts, take counts)
                 closed(t, w, here)?
                 w.fields = take fields
                 w.depth -= 1
@@ -957,20 +1039,25 @@ fn media(s: Input, mut w: Walk, at: u64, mut r: Run, mut found: Found) -> Result
                 }
                 (Picture, take target)
             },
-            "v:imagedata" => (Picture, linked(t, s.rels, here, "r:id")),
+            "v:imagedata" => {
+                describe(t, here, "o:title", mut found)
+                (Picture, linked(t, s.rels, here, "r:id"))
+            },
             "o:OLEObject"
                 | "w:objectEmbed"
                 | "w:objectLink"
                 | "w:control" => (Embedded, linked(t, s.rels, here, "r:id")),
             "c:chart" => (Chart, linked(t, s.rels, here, "r:id")),
             _ => {
+                describe(t, here, "alt", mut found)
                 media(s, mut w, here, mut r, mut found)?
                 continue
             },
         }
         let (take reason, take target) = item
         found.any = true
-        let n = left_out(mut w, here, take reason, take target, clone(found.description))
+        let said = lend(mut w, found.description, s.caps)?
+        let n = left_out(mut w, here, take reason, take target, take said)
         facts(w, s.caps)?
         say(mut w, mut r, LeftOut(n))
     }

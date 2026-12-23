@@ -13,24 +13,35 @@ type Style {
 
 type Level {
     at: u64,
+    start: Option[u64],
+    restart: Option[u64],
+    legal: bool,
     format: Option[String],
     pattern: Option[String],
     style: Option[String]
 }
 
 type Abstract {
+    slot: u64,
     link: Option[String],
     levels: List[Level]
 }
 
+type Start {
+    level: u64,
+    value: Option[u64]
+}
+
 type Listing {
+    slot: u64,
     base: String,
-    changed: List[Level]
+    changed: List[Level],
+    starts: List[Start]
 }
 
 type Styles {
     all: List[Style],
-    index: Map[String, u64],
+    index: Map[String, Map[String, u64]],
     paragraph: Option[u64],
     character: Option[u64],
     table: Option[u64],
@@ -50,6 +61,17 @@ fn no_styles() -> Styles {
         abstracts: map.new(),
         lists: map.new(),
     )
+}
+
+// IDs are looked up per kind, as some files use one twice.
+fn find(s: Styles, kind: String, id: String) -> Option[u64] {
+    let Some(ids) = map.get(s.index, kind) else {
+        return None
+    }
+    match map.get(ids, id) {
+        Some(n) => Some(n),
+        None => None,
+    }
 }
 
 // Built-in heading styles may leave their outline level out.
@@ -91,10 +113,10 @@ fn read_style(t: Tree, i: u64, mut s: Styles) -> Result[(), Error] {
     let Some(take id) = owned(t, i, "w:styleId") else {
         return Ok(())
     }
-    if map.contains(s.index, id) {
+    let kind = option.unwrap_or(owned(t, i, "w:type"), "paragraph")
+    if option.is_some(find(s, kind, id)) {
         return Ok(())
     }
-    let kind = option.unwrap_or(owned(t, i, "w:type"), "paragraph")
     let label = value(t, i, "w:name")
     let mut style = Style(
         id: string.from(id),
@@ -139,7 +161,14 @@ fn read_style(t: Tree, i: u64, mut s: Styles) -> Result[(), Error] {
             _ => {},
         }
     }
-    map.insert(mut s.index, take id, n)
+    map.update_or_insert(
+        mut s.index,
+        string.from(style.kind),
+        map.new(),
+        scoped fn(mut ids: Map[String, u64]) -> () {
+            map.insert(mut ids, string.from(id), n)
+        },
+    )
     list.push(mut s.all, take style)
     Ok(())
 }
@@ -169,11 +198,8 @@ fn settle(mut s: Styles) -> Result[(), Error] {
             state[i] = 2
             if let Some(b) = base_of(s, i) {
                 inherit(mut s, i, b)
-            } else if let Some(base) = s.all[i].base {
-                if !map.contains(s.index, base) {
-                    let gone = string.from(base)
-                    s.all[i].missing = Some(take gone)
-                }
+            } else {
+                s.all[i].missing = clone(s.all[i].base)
             }
         }
         first += 1
@@ -181,18 +207,11 @@ fn settle(mut s: Styles) -> Result[(), Error] {
     Ok(())
 }
 
-// A base of another kind has no effect.
 fn base_of(s: Styles, i: u64) -> Option[u64] {
     let Some(base) = s.all[i].base else {
         return None
     }
-    let Some(b) = map.get(s.index, base) else {
-        return None
-    }
-    if s.all[b].kind != s.all[i].kind {
-        return None
-    }
-    Some(b)
+    find(s, s.all[i].kind, base)
 }
 
 fn inherit(mut s: Styles, i: u64, b: u64) {
@@ -223,24 +242,42 @@ fn read_lists(t: Tree, mut s: Styles) -> Result[(), Error] {
     while i < t.nodes[0].end {
         if name(t, i) == "w:abstractNum" {
             if let Some(take id) = owned(t, i, "w:abstractNumId") {
-                let found = Abstract(link: value(t, i, "w:numStyleLink"), levels: levels(t, i)?)
+                let found = Abstract(
+                    slot: i,
+                    link: value(t, i, "w:numStyleLink"),
+                    levels: levels(t, i)?,
+                )
                 map.insert(mut s.abstracts, take id, take found)
             }
         }
         if name(t, i) == "w:num" {
             if let Some(take id) = owned(t, i, "w:numId") {
                 let mut changed: List[Level] = list.new()
+                let mut starts: List[Start] = list.new()
                 let mut c = i + 1
                 while c < t.nodes[i].end {
                     if name(t, c) == "w:lvlOverride" {
                         for take level in levels(t, c)? {
-                            list.push(mut changed, take level)
+                            settle_level(mut changed, take level)
+                        }
+                        if let Some(o) = child(t, c, "w:startOverride") {
+                            let n = whole(option.unwrap_or(owned(t, c, "w:ilvl"), ""))
+                            if let Some(n) = n {
+                                let value = whole(option.unwrap_or(owned(t, o, "w:val"), ""))
+                                if n < LEVELS && list.len(starts) < LEVELS {
+                                    list.push(mut starts, Start(level: n, value: value))
+                                }
+                            }
                         }
                     }
                     c = t.nodes[c].end
                 }
                 let base = option.unwrap_or(value(t, i, "w:abstractNumId"), "")
-                map.insert(mut s.lists, take id, Listing(base: take base, changed: take changed))
+                map.insert(
+                    mut s.lists,
+                    take id,
+                    Listing(slot: i, base: take base, changed: take changed, starts: take starts),
+                )
             }
         }
         i = t.nodes[i].end
@@ -248,27 +285,84 @@ fn read_lists(t: Tree, mut s: Styles) -> Result[(), Error] {
     Ok(())
 }
 
+fn whole(raw: String) -> Option[u64] {
+    match int.parse_decimal_span(string.as_bytes(raw), 0, string.byte_len(raw), 4294967295) {
+        Ok(n) => Some(n),
+        Error(_) => None,
+    }
+}
+
+// At most one definition per level, so a lookup stays short.
+fn settle_level(mut out: List[Level], take level: Level) {
+    for i in 0 .. list.len(out) {
+        if out[i].at == level.at {
+            out[i] = take level
+            return
+        }
+    }
+    list.push(mut out, take level)
+}
+
 fn levels(t: Tree, at: u64) -> Result[List[Level], Error] {
     let mut out: List[Level] = list.new()
+    let mut loose: Option[Level] = None
     let mut i = at + 1
     while i < t.nodes[at].end {
         if name(t, i) == "w:lvl" {
-            let raw = option.unwrap_or(owned(t, i, "w:ilvl"), "")
-            let n = int.parse_decimal_span(string.as_bytes(raw), 0, string.byte_len(raw), 8)
-                ?=> |_| Invalid(string.from(t.part), i)
-            list.push(
-                mut out,
-                Level(
-                    at: n,
-                    format: value(t, i, "w:numFmt"),
-                    pattern: value(t, i, "w:lvlText"),
-                    style: value(t, i, "w:pStyle"),
-                ),
+            let mut level = Level(
+                at: 0,
+                start: match child(t, i, "w:start") {
+                    Some(c) => whole(option.unwrap_or(owned(t, c, "w:val"), "")),
+                    None => Some(0),
+                },
+                restart: match value(t, i, "w:lvlRestart") {
+                    Some(raw) => whole(raw),
+                    None => None,
+                },
+                legal: toggle(t, i, "w:isLgl")? == Some(true),
+                format: format_of(t, i),
+                pattern: value(t, i, "w:lvlText"),
+                style: value(t, i, "w:pStyle"),
             )
+            if let Some(raw) = attr(t, i, "w:ilvl") {
+                level
+                    .at = int.parse_decimal_span(string.as_bytes(raw), 0, string.byte_len(raw), 8)
+                    ?=> |_| Invalid(string.from(t.part), i)
+                settle_level(mut out, take level)
+            } else {
+                loose = Some(take level)
+            }
         }
         i = t.nodes[i].end
     }
+    // A level without an index is the first one, unless that exists.
+    if let Some(take level) = loose {
+        let mut first = false
+        for other in out {
+            first = first || other.at == 0
+        }
+        if !first {
+            list.push(mut out, take level)
+        }
+    }
     Ok(take out)
+}
+
+fn format_of(t: Tree, at: u64) -> Option[String] {
+    let mut from = at
+    if let Some(a) = child(t, at, "mc:AlternateContent") {
+        if let Some(b) = branch(t, a) {
+            from = b
+        }
+    }
+    let Some(i) = child(t, from, "w:numFmt") else {
+        return None
+    }
+    // A picture of the number overrides the named style.
+    if option.is_some(attr(t, i, "w:format")) {
+        return Some("custom")
+    }
+    owned(t, i, "w:val")
 }
 
 // The abstract list behind an ID, through at most one numbering style.
@@ -282,7 +376,7 @@ fn abstract_of(s: Styles, id: String) -> Option[View[Abstract]] in s {
     let Some(link) = found.link else {
         return Some(found)
     }
-    let Some(i) = map.get(s.index, link) else {
+    let Some(i) = find(s, "numbering", link) else {
         return Some(found)
     }
     let Some(next) = s.all[i].list else {
@@ -294,33 +388,14 @@ fn abstract_of(s: Styles, id: String) -> Option[View[Abstract]] in s {
     map.get(s.abstracts, other.base)
 }
 
-fn numbering(s: Styles, id: String, level: Option[u64], style: Option[String]) -> Numbering {
-    let mut at = option.unwrap_or(level, 0)
-    let mut out = Numbering(list: string.from(id), level: at, format: None, pattern: None)
-    let Some(found) = abstract_of(s, id) else {
-        return take out
-    }
-    if let None = level {
-        if let Some(wanted) = style {
-            for l in found.levels {
-                if l.style == Some(string.from(wanted)) {
-                    at = l.at
-                }
+// A style's list finds its level through the style's own name.
+fn level_for(found: Abstract, level: Option[u64], style: Option[String]) -> u64 {
+    if option.is_some(style) {
+        for l in found.levels {
+            if l.style == style {
+                return l.at
             }
         }
     }
-    out.level = at
-    for l in found.levels {
-        if l.at == at {
-            out.format = clone(l.format)
-            out.pattern = clone(l.pattern)
-        }
-    }
-    for l in option.unwrap(map.get(s.lists, id)).changed {
-        if l.at == at {
-            out.format = clone(l.format)
-            out.pattern = clone(l.pattern)
-        }
-    }
-    take out
+    option.unwrap_or(level, 0)
 }

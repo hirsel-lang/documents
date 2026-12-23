@@ -123,6 +123,8 @@ pub fn open(take dir: archive.zip.Directory, caps: Limits) -> Result[Document, E
     let links = opc.relationships(mut dir, Some(string.from(part)), caps.xml) ?=> |e| Package(e)
     visited += links.visited
     let mut styles = no_styles()
+    let mut listed: Map[String, bool] = map.new()
+    map.insert(mut listed, string.from(part), true)
     let mut sources: List[Source] = [Source(kind: Main, part: take part)]
     for link in links.links {
         let what = role(link)
@@ -137,11 +139,8 @@ pub fn open(take dir: archive.zip.Directory, caps: Limits) -> Result[Document, E
             }
             if let Some(k) = kind {
                 let source = Source(kind: k, part: string.from(path))
-                let mut known_part = false
-                for other in sources {
-                    known_part = known_part || other.part == path
-                }
-                if !known_part {
+                if !map.contains(listed, path) {
+                    map.insert(mut listed, string.from(path), true)
                     list.push(mut sources, take source)
                 }
                 continue
@@ -225,9 +224,16 @@ fn place_of(kind: Kind, id: String) -> Place {
 pub fn read(mut doc: Document, source: Source, choice: Choice) -> Result[Reading, Error] waits {
     let caps = doc.caps
     let (take t, size) = load(mut doc.dir, source.part, root_name(source.kind), caps)?
-    let rels = opc.relationships(mut doc.dir, Some(string.from(source.part)), caps.xml)
-        ?=> |e| Package(e)
-    let mut visited = size + rels.visited
+    let opc.Relationships(
+        links: take links,
+        visited: more,
+    ) = opc.relationships(mut doc.dir, Some(string.from(source.part)), caps.xml) ?=> |e| Package(e)
+    let mut rels: Map[String, opc.Relationship] = map.new()
+    for take link in take links {
+        let id = string.from(link.id)
+        map.insert(mut rels, take id, take link)
+    }
+    let mut visited = size + more
     let mut stories: List[Story] = list.new()
     let mut w = Walk(
         story: blank(source, choice, Body),
@@ -237,13 +243,16 @@ pub fn read(mut doc: Document, source: Source, choice: Choice) -> Result[Reading
         text: 0,
         depth: 0,
         table_vanish: None,
+        counts: no_counts(),
+        box_counts: no_counts(),
+        said: None,
     )
     match source.kind {
         Main => {
             let mut i = 1u64
             while i < t.nodes[0].end {
                 match name(t, i) {
-                    "w:body" => tell(t, doc, rels.links, i, mut w)?,
+                    "w:body" => tell(t, doc, rels, i, mut w)?,
                     "w:background" => {},
                     _ => {
                         let what = string.from(name(t, i))
@@ -257,7 +266,7 @@ pub fn read(mut doc: Document, source: Source, choice: Choice) -> Result[Reading
         },
         Headers | Footers => {
             w.story.place = place_of(source.kind, "")
-            tell(t, doc, rels.links, 0, mut w)?
+            tell(t, doc, rels, 0, mut w)?
             visited += resolve_notes(mut doc, mut w)?
             list.push(mut stories, core.replace(mut w.story, blank(source, choice, Body)))
         },
@@ -282,7 +291,7 @@ pub fn read(mut doc: Document, source: Source, choice: Choice) -> Result[Reading
                 }
                 w.story = blank(source, choice, place_of(source.kind, id))
                 list.clear(mut w.seen)
-                tell(t, doc, rels.links, here, mut w)?
+                tell(t, doc, rels, here, mut w)?
                 visited += resolve_notes(mut doc, mut w)?
                 let done = core.replace(mut w.story, blank(source, choice, Body))
                 list.push(mut stories, take done)
@@ -309,14 +318,14 @@ fn blank(source: Source, choice: Choice, take place: Place) -> Story {
 fn tell(
     t: Tree,
     doc: Document,
-    rels: List[opc.Relationship],
+    rels: Map[String, opc.Relationship],
     at: u64,
     mut w: Walk,
 ) -> Result[(), Error] {
     list.clear(mut w.fields)
     let mut i = at + 1
     while i < t.nodes[at].end {
-        survey(t, i, at, mut w, doc.caps)?
+        survey(t, i, at, at, mut w, doc.caps)?
         i = t.nodes[i].end
     }
     let s = Input(t: view t, styles: view doc.styles, rels: view rels, caps: view doc.caps)

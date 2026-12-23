@@ -1,0 +1,164 @@
+@test
+fn labels_count_like_the_standard() -> Result[(), ()] waits {
+    // Digits name the list and the level. A question mark is a number style
+    // that is reported and not written.
+    let cases: List[
+        (String, String, String),
+    ] = [
+        (
+            "<w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.'/></w:lvl><w:lvl w:ilvl='1'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.%2'/></w:lvl><w:lvl w:ilvl='2'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%3)'/></w:lvl></w:abstractNum><w:num w:numId='5'><w:abstractNumId w:val='1'/></w:num>",
+            "50 51 52 52 51 52 50 51",
+            "1.|1.1|1)|2)|1.2|1)|2.|2.1",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.'/></w:lvl><w:lvl w:ilvl='1'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlRestart w:val='0'/><w:lvlText w:val='%1.%2'/></w:lvl><w:lvl w:ilvl='2'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%3)'/></w:lvl></w:abstractNum><w:num w:numId='5'><w:abstractNumId w:val='1'/></w:num>",
+            "50 51 51 50 51",
+            "1.|1.1|1.2|2.|2.3",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1'/></w:lvl><w:lvl w:ilvl='1'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%2'/></w:lvl><w:lvl w:ilvl='2'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlRestart w:val='1'/><w:lvlText w:val='%3'/></w:lvl></w:abstractNum><w:num w:numId='5'><w:abstractNumId w:val='1'/></w:num>",
+            "50 51 52 51 52 50 52",
+            "1|1|1|2|2|2|1",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1'/></w:lvl></w:abstractNum><w:num w:numId='5'><w:abstractNumId w:val='1'/></w:num><w:num w:numId='6'><w:abstractNumId w:val='1'/><w:lvlOverride w:ilvl='0'><w:startOverride w:val='1'/></w:lvlOverride></w:num>",
+            "50 50 60 50 60",
+            "1|2|1|2|3",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.'/></w:lvl></w:abstractNum><w:num w:numId='5'><w:abstractNumId w:val='1'/></w:num><w:abstractNum w:abstractNumId='2'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.'/></w:lvl></w:abstractNum><w:num w:numId='6'><w:abstractNumId w:val='2'/></w:num>",
+            "50 60 50 60",
+            "1.|1.|2.|2.",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='2'/><w:numFmt w:val='upperRoman'/><w:lvlText w:val='%1'/></w:lvl><w:lvl w:ilvl='1'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:isLgl/><w:lvlText w:val='%1.%2'/></w:lvl><w:lvl w:ilvl='2'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.%2.%3'/></w:lvl></w:abstractNum><w:num w:numId='5'><w:abstractNumId w:val='1'/></w:num>",
+            "50 51 52",
+            "II|2.1|II.1.1",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='3'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1'/></w:lvl><w:lvl w:ilvl='1'><w:start w:val='1'/><w:numFmt w:val='lowerLetter'/><w:lvlText w:val='%1%2'/></w:lvl></w:abstractNum><w:num w:numId='5'><w:abstractNumId w:val='1'/></w:num>",
+            "51 51 50 51",
+            "3a|3b|3|3a",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1 of %2 %'/></w:lvl><w:lvl w:ilvl='1'><w:start w:val='1'/><w:numFmt w:val='bullet'/><w:lvlText w:val='%1'/></w:lvl></w:abstractNum><w:num w:numId='5'><w:abstractNumId w:val='1'/></w:num>",
+            "50 51",
+            "1 of  %|%1",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:numFmt w:val='decimal'/><w:lvlText w:val='%1'/></w:lvl></w:abstractNum><w:num w:numId='5'><w:abstractNumId w:val='1'/></w:num>",
+            "50 50",
+            "0|1",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='26'/><w:numFmt w:val='lowerLetter'/><w:lvlText w:val='%1'/></w:lvl></w:abstractNum><w:num w:numId='5'><w:abstractNumId w:val='1'/></w:num>",
+            "50 50",
+            "z|aa",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='53'/><w:numFmt w:val='upperLetter'/><w:lvlText w:val='%1'/></w:lvl></w:abstractNum><w:num w:numId='5'><w:abstractNumId w:val='1'/></w:num>",
+            "50 50",
+            "AAA|BBB",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='780'/><w:numFmt w:val='lowerLetter'/><w:lvlText w:val='%1'/></w:lvl></w:abstractNum><w:num w:numId='5'><w:abstractNumId w:val='1'/></w:num>",
+            "50 50",
+            "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz|?lowerLetter",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='1994'/><w:numFmt w:val='upperRoman'/><w:lvlText w:val='%1'/></w:lvl></w:abstractNum><w:num w:numId='5'><w:abstractNumId w:val='1'/></w:num>",
+            "50 50",
+            "MCMXCIV|MCMXCV",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='48'/><w:numFmt w:val='lowerRoman'/><w:lvlText w:val='%1'/></w:lvl></w:abstractNum><w:num w:numId='5'><w:abstractNumId w:val='1'/></w:num>",
+            "50 50",
+            "xlviii|xlix",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='0'/><w:numFmt w:val='upperRoman'/><w:lvlText w:val='%1'/></w:lvl></w:abstractNum><w:num w:numId='5'><w:abstractNumId w:val='1'/></w:num>",
+            "50 50",
+            "?upperRoman|I",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='9'/><w:numFmt w:val='decimalZero'/><w:lvlText w:val='%1'/></w:lvl></w:abstractNum><w:num w:numId='5'><w:abstractNumId w:val='1'/></w:num>",
+            "50 50",
+            "09|10",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='none'/><w:lvlText w:val='-%1'/></w:lvl></w:abstractNum><w:num w:numId='5'><w:abstractNumId w:val='1'/></w:num>",
+            "50 50",
+            "-|-",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='ordinal'/><w:lvlText w:val='%1'/></w:lvl></w:abstractNum><w:num w:numId='5'><w:abstractNumId w:val='1'/></w:num>",
+            "50 50",
+            "?ordinal|?ordinal",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='cardinalText'/><w:lvlText w:val='%1'/></w:lvl></w:abstractNum><w:num w:numId='5'><w:abstractNumId w:val='1'/></w:num>",
+            "50 50",
+            "?cardinalText|?cardinalText",
+        ),
+    ]
+    for (lists, order, expected) in cases {
+        let mut body = ""
+        let digits = string.as_bytes(order)
+        let mut i = 0u64
+        while i < list.len(digits) {
+            let id = digits[i] - b'0'
+            let level = digits[i + 1] - b'0'
+            string.push(
+                mut body, "<w:p><w:pPr><w:numPr><w:ilvl w:val='\(level)'/><w:numId w:val='\(id)'/></w:numPr></w:pPr></w:p>",
+            )
+            i += 3
+        }
+        let s = story(package(body, [("numbering", "n.xml", string.from(lists))], []), Final)
+        let found = labels(s)
+        if found != expected {
+            fail("\(lists)\nfound    \(found)\nexpected \(expected)")
+        }
+    }
+    Ok(())
+}
+
+fn labels(s: docx.Story) -> String {
+    let mut out = ""
+    for block in s.blocks {
+        let Words(p) = block else {
+            continue
+        }
+        let Some(n) = p.numbering else {
+            continue
+        }
+        if out != "" {
+            string.push(mut out, "|")
+        }
+        string.push(
+            mut out,
+            match n.label {
+                Shown(text) => string.from(text),
+                Uncounted(style) => "?\(style)",
+                Undefined => "undefined",
+            },
+        )
+    }
+    take out
+}
+
+@test
+fn each_version_counts_its_own_paragraphs() -> Result[(), ()] waits {
+    let item = fn(mark: String, run: String) -> String {
+        "<w:p><w:pPr><w:numPr><w:ilvl w:val='0'/><w:numId w:val='5'/></w:numPr><w:rPr>\(mark)</w:rPr></w:pPr>\(run)</w:p>"
+    }
+    let word = "<w:r><w:t>x</w:t></w:r>"
+    let body = "\(item("", word))\(item("<w:del/>", "<w:del>\(word)</w:del>"))\(item("<w:ins/>", "<w:ins>\(word)</w:ins>"))\(item("<w:ins/>", "<w:ins>\(word)</w:ins>"))\(item("", word))"
+    let lists =
+        "<w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1'/></w:lvl></w:abstractNum><w:num w:numId='5'><w:abstractNumId w:val='1'/></w:num>"
+    let cases: List[(docx.Choice, String)] = [(Final, "1|2|3|4"), (Original, "1|2|3")]
+    for (choice, expected) in cases {
+        let s = story(package(body, [("numbering", "n.xml", string.from(lists))], []), choice)
+        assert(labels(s) == expected)
+    }
+    Ok(())
+}

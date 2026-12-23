@@ -15,7 +15,6 @@ type Attr {
 
 type Scope {
     prefix: String,
-    uri: String,
     depth: u64
 }
 
@@ -25,12 +24,16 @@ type Tree {
     part: String,
     form: Form,
     names: List[String],
-    index: Map[String, Map[String, u64]],
+    spaces: Map[String, u64],
+    index: List[Map[String, u64]],
+    space: String,
+    recent: u64,
     nodes: List[Node],
     attrs: List[Attr],
     arena: String,
     open: List[u64],
-    scopes: List[Scope]
+    scopes: List[Scope],
+    bound: Map[String, List[String]]
 }
 
 const W: String = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -71,12 +74,21 @@ fn known(uri: String) -> Option[String] {
 }
 
 fn intern(mut t: Tree, name: xml.Name) -> u64 {
-    if let Some(locals) = map.get(t.index, name.namespace_uri) {
-        if let Some(id) = map.get(locals, name.local) {
-            return id
+    // Neighbours mostly share a namespace, and its URI is long to hash.
+    if list.len(t.index) == 0 || t.space != name.namespace_uri {
+        t.recent = match map.get(t.spaces, name.namespace_uri) {
+            Some(n) => n,
+            None => {
+                let n = list.len(t.index)
+                map.insert(mut t.spaces, string.from(name.namespace_uri), n)
+                list.push(mut t.index, map.new())
+                n
+            },
         }
-    } else {
-        map.insert(mut t.index, string.from(name.namespace_uri), map.new())
+        t.space = string.from(name.namespace_uri)
+    }
+    if let Some(id) = map.get(t.index[t.recent], name.local) {
+        return id
     }
     let id = list.len(t.names)
     list.push(
@@ -87,13 +99,7 @@ fn intern(mut t: Tree, name: xml.Name) -> u64 {
             None => "{\(name.namespace_uri)}\(name.local)",
         },
     )
-    let _ = map.update(
-        mut t.index,
-        name.namespace_uri,
-        scoped fn(mut locals: Map[String, u64]) -> () {
-            map.insert(mut locals, string.from(name.local), id)
-        },
-    )
+    map.insert(mut t.index[t.recent], string.from(name.local), id)
     id
 }
 
@@ -112,17 +118,15 @@ fn foreign(t: Tree, prefixes: String) -> Option[String] {
         if word == "" {
             continue
         }
-        let mut uri: Option[String] = None
-        for scope in t.scopes {
-            if scope.prefix == word {
-                uri = Some(string.from(scope.uri))
-            }
-        }
-        let Some(take found) = uri else {
+        let Some(uris) = map.get(t.bound, word) else {
             return Some(string.from(word))
         }
-        if let None = known(found) {
-            return Some(take found)
+        if list.len(uris) == 0 {
+            return Some(string.from(word))
+        }
+        let uri = view uris[list.len(uris) - 1]
+        if let None = known(uri) {
+            return Some(string.from(uri))
         }
     }
     None
@@ -137,9 +141,16 @@ fn start(mut t: Tree, node: xml.Element, caps: Limits) -> Result[(), Error] {
     let first = list.len(t.attrs)
     for a in node.attributes {
         if a.name.namespace_uri == "http://www.w3.org/2000/xmlns/" {
-            list.push(
-                mut t.scopes,
-                Scope(prefix: string.from(a.name.local), uri: string.from(a.value), depth: depth),
+            list.push(mut t.scopes, Scope(prefix: string.from(a.name.local), depth: depth))
+            if !map.contains(t.bound, a.name.local) {
+                map.insert(mut t.bound, string.from(a.name.local), list.new())
+            }
+            let _ = map.update(
+                mut t.bound,
+                a.name.local,
+                scoped fn(mut uris: List[String]) -> () {
+                    list.push(mut uris, string.from(a.value))
+                },
             )
         }
     }
@@ -191,7 +202,14 @@ fn grow(mut t: Tree, events: List[xml.Event], caps: Limits) -> Result[(), Error]
                 t.nodes[at].end = list.len(t.nodes)
                 let depth = list.len(t.open)
                 while list.len(t.scopes) != 0 && t.scopes[list.len(t.scopes) - 1].depth >= depth {
-                    let _ = list.pop(mut t.scopes)
+                    let scope = option.unwrap(list.pop(mut t.scopes))
+                    let _ = map.update(
+                        mut t.bound,
+                        scope.prefix,
+                        scoped fn(mut uris: List[String]) -> () {
+                            let _ = list.pop(mut uris)
+                        },
+                    )
                 }
             },
             Text(value) => {
@@ -236,12 +254,16 @@ fn load(
         part: string.from(part),
         form: Transitional,
         names: list.new(),
-        index: map.new(),
+        spaces: map.new(),
+        index: list.new(),
+        space: "",
+        recent: 0,
         nodes: list.new(),
         attrs: list.new(),
         arena: "",
         open: list.new(),
         scopes: list.new(),
+        bound: map.new(),
     )
     let mut parser = xml.stream(caps.xml)
     let mut failure: Option[Error] = None
@@ -274,7 +296,7 @@ fn load(
     if name(t, 0) != root {
         return Error(Invalid(string.from(part), 0))
     }
-    if let Some(_) = map.get(t.index, W_STRICT) {
+    if let Some(_) = map.get(t.spaces, W_STRICT) {
         t.form = Strict
     }
     Ok((take t, size))

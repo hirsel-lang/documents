@@ -94,12 +94,21 @@ pub type Run: codec + send {
     pieces: List[Piece]
 }
 
-/// Facts for the list label. The label itself is not counted out.
+/// Shown is the counted label, and for a bullet its text as stored, which
+/// may be a code point of a symbol font. Uncounted names a number style
+/// that this package doesn't write out, or can't for this number.
+/// Undefined means the list, the level or its start has no usable
+/// definition. The count follows the paragraphs of the chosen version in
+/// story order. Notes of one part and the text boxes of a story each count
+/// as one sequence of their own.
+pub type Label: key + codec + send = Shown(String) | Uncounted(String) | Undefined
+
 pub type Numbering: codec + send {
     list: String,
     level: u64,
     format: Option[String],
-    pattern: Option[String]
+    pattern: Option[String],
+    label: Label
 }
 
 /// `heading` is 1 to 9 from the outline level, direct or through styles.

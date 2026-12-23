@@ -1,0 +1,216 @@
+// The last number used at each level of a list, None before the first use
+// and after a restart. Lists on the same abstract definition share it.
+type Counts {
+    lists: Map[u64, List[Option[u64]]],
+    begun: Map[u64, bool]
+}
+
+fn no_counts() -> Counts {
+    Counts(lists: map.new(), begun: map.new())
+}
+
+const LEVELS: u64 = 9
+
+// The list's own definition of a level comes before the shared one.
+fn on_level[T](
+    found: Abstract,
+    listing: Listing,
+    n: u64,
+    look: scoped fn(Level) -> T,
+) -> Option[T] {
+    for l in listing.changed {
+        if l.at == n {
+            return Some(look(l))
+        }
+    }
+    for l in found.levels {
+        if l.at == n {
+            return Some(look(l))
+        }
+    }
+    None
+}
+
+fn first_number(found: Abstract, listing: Listing, n: u64) -> Option[u64] {
+    for s in listing.starts {
+        if s.level == n {
+            return s.value
+        }
+    }
+    option.unwrap_or(
+        on_level(
+            found,
+            listing,
+            n,
+            scoped fn(l: Level) -> Option[u64] {
+                l.start
+            },
+        ),
+        None,
+    )
+}
+
+// 17.9.10: by default any earlier level restarts a level. A value names the
+// last level that does, and zero none.
+fn restarts(found: Abstract, listing: Listing, level: u64, used: u64) -> bool {
+    let mut last = level
+    let own = on_level(
+        found,
+        listing,
+        level,
+        scoped fn(l: Level) -> Option[u64] {
+            l.restart
+        },
+    )
+    if let Some(Some(n)) = own {
+        if n <= level {
+            last = n
+        }
+    }
+    used < last
+}
+
+fn advance(mut counts: Counts, found: Abstract, listing: Listing, level: u64) -> List[Option[u64]] {
+    let mut now: List[Option[u64]] = list.new()
+    if let Some(old) = map.get(counts.lists, found.slot) {
+        now = clone(old)
+    } else {
+        for _ in 0 .. LEVELS {
+            list.push(mut now, None)
+        }
+    }
+    if !map.contains(counts.begun, listing.slot) {
+        map.insert(mut counts.begun, listing.slot, true)
+        for s in listing.starts {
+            now[s.level] = None
+        }
+    }
+    now[level] = match now[level] {
+        Some(n) => Some(n + 1),
+        None => first_number(found, listing, level),
+    }
+    for k in level + 1 .. LEVELS {
+        if restarts(found, listing, k, level) {
+            now[k] = None
+        }
+    }
+    map.insert(mut counts.lists, found.slot, clone(now))
+    take now
+}
+
+fn numeral(style: String, n: u64) -> Option[String] {
+    match style {
+        "decimal" => Some("\(n)"),
+        "decimalZero" => Some(
+            if n < 10 {
+                "0\(n)"
+            } else {
+                "\(n)"
+            },
+        ),
+        "none" => Some(""),
+        "upperRoman" => roman(n, "M CM D CD C XC L XL X IX V IV I"),
+        "lowerRoman" => roman(n, "m cm d cd c xc l xl x ix v iv i"),
+        "upperLetter" => letters(n, "ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
+        "lowerLetter" => letters(n, "abcdefghijklmnopqrstuvwxyz"),
+        _ => None,
+    }
+}
+
+fn roman(n: u64, signs: String) -> Option[String] {
+    if n == 0 || n > 32767 {
+        return None
+    }
+    let mut left = n
+    let mut out = ""
+    let mut at = 0u64
+    for value in ([1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1] : List[u64]) {
+        let (sign, next) = option.unwrap(string.next_split(signs, at, " "))
+        at = next
+        while left >= value {
+            string.push(mut out, sign)
+            left -= value
+        }
+    }
+    Some(take out)
+}
+
+// After the last letter the same letters come back doubled, then tripled.
+fn letters(n: u64, alphabet: String) -> Option[String] {
+    if n == 0 || n > 780 {
+        return None
+    }
+    let k = (n - 1) % 26
+    let mut out = ""
+    for _ in 0 .. (n - 1) / 26 + 1 {
+        string.push(mut out, string.slice(alphabet, k, k + 1))
+    }
+    Some(take out)
+}
+
+fn label(found: Abstract, listing: Listing, level: u64, now: List[Option[u64]]) -> Label {
+    let own = on_level(
+        found,
+        listing,
+        level,
+        scoped fn(l: Level) -> Label {
+            filled(found, listing, l, now)
+        },
+    )
+    option.unwrap_or(take own, Undefined)
+}
+
+fn filled(found: Abstract, listing: Listing, own: Level, now: List[Option[u64]]) -> Label {
+    let Some(pattern) = own.pattern else {
+        return Shown("")
+    }
+    if own.format == Some("bullet") {
+        return Shown(string.from(pattern))
+    }
+    let data = string.as_bytes(pattern)
+    let mut out = ""
+    let mut from = 0u64
+    let mut i = 0u64
+    while i + 1 < list.len(data) {
+        if data[i] != b'%' || data[i + 1] < b'1' || data[i + 1] > b'9' {
+            i += 1
+            continue
+        }
+        string.push(mut out, string.slice(pattern, from, i))
+        let k: u64 = int.widen(data[i + 1] - b'1')
+        i += 2
+        from = i
+        if k > own.at {
+            continue
+        }
+        let number = match now[k] {
+            Some(n) => Some(n),
+            None => first_number(found, listing, k),
+        }
+        let part = on_level(
+            found,
+            listing,
+            k,
+            scoped fn(l: Level) -> Label {
+                let Some(n) = number else {
+                    return Undefined
+                }
+                let style = if own.legal {
+                    "decimal"
+                } else {
+                    option.unwrap_or(clone(l.format), "decimal")
+                }
+                match numeral(style, n) {
+                    Some(take text) => Shown(take text),
+                    None => Uncounted(take style),
+                }
+            },
+        )
+        match option.unwrap_or(take part, Undefined) {
+            Shown(take text) => string.push(mut out, text),
+            take other => return take other,
+        }
+    }
+    string.push(mut out, string.slice(pattern, from, list.len(data)))
+    Shown(take out)
+}

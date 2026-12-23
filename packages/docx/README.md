@@ -45,9 +45,15 @@ table cells hold blocks again.
   names its anchor. `docx.cell_at` returns the cell that fills a position.
 - **Fields** keep the stored result and the instruction. Nothing is
   evaluated. A `HYPERLINK` field is a field, not a link.
-- **Links** are reported and never fetched.
-- **List labels** are given as list, level, format and pattern. The
-  number itself is not counted out.
+- **Links** are reported and never fetched. The link of a picture is in
+  `links` at the position of its `a:hlinkClick`.
+- **List labels** come with list, level, format and pattern. `label` is
+  the counted text: `decimal`, `decimalZero`, Roman numerals to 32767,
+  letters to 780 and `none`, with restarts and start values as in Part 1,
+  17.9. A bullet is the stored character. `Uncounted` names any other
+  number style, such as `ordinal` or a `custom` picture. A level that no
+  paragraph has used yet shows its start value and keeps it for its first
+  paragraph.
 - **Anything not read**, such as a picture, an embedded object or an
   equation, has an entry in `omissions` at its position. So has a style,
   list or note reference that leads to nothing.
@@ -66,6 +72,7 @@ budget adds up over all reads of one document.
 ## Workload
 
 `hirsel run packages/docx/bench --locked` reads a document on stdin and
-prints every block of its body, then the expanded bytes visited.
+prints every block of its body. The work line on stderr has the expanded
+bytes visited.
 
 Run `hirsel test packages/docx --all`.

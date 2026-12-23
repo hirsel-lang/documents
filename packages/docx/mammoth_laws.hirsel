@@ -1,0 +1,502 @@
+// Inputs and answers adapted from mammoth's tests/docx:
+// https://github.com/mwilliamson/python-mammoth
+//
+// Copyright (c) 2013, Michael Williamson
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+// 1. Redistributions of source code must retain the above copyright notice, this
+// list of conditions and the following disclaimer.
+// 2. Redistributions in binary form must reproduce the above copyright notice,
+// this list of conditions and the following disclaimer in the documentation
+// and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+// ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
+// ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+fn target(t: docx.Target) -> String {
+    match t {
+        Part(path, _) => string.from(path),
+        External(uri) => string.from(uri),
+        Bookmark(name) => "#\(name)",
+        Unresolved(id) => "?\(id)",
+    }
+}
+
+fn told(blocks: List[docx.Block]) -> String {
+    let mut out = ""
+    for block in blocks {
+        match block {
+            Words(p) => {
+                string.push(mut out, "[")
+                if let Some(id) = p.style {
+                    string.push(mut out, id)
+                    if let Some(name) = p.style_name {
+                        string.push(mut out, "=\(name)")
+                    }
+                    string.push(mut out, ";")
+                }
+                if let Some(n) = p.numbering {
+                    string.push(mut out, "\(n.list)/\(n.level);")
+                }
+                for r in p.runs {
+                    let mut said = ""
+                    for piece in r.pieces {
+                        match piece {
+                            Text(part) => string.push(mut said, part),
+                            Tab => string.push(mut said, "\t"),
+                            Break(Line) => string.push(mut said, "\n"),
+                            Break(Page) => string.push(mut said, "^page"),
+                            Break(Column) => string.push(mut said, "^column"),
+                            Symbol(font, code) => string.push(mut said, "\(font) \(code)"),
+                            Mark(Footnote(id)) | Mark(Endnote(id)) | Mark(Comment(id)) => {
+                                string.push(mut said, "{\(id)}")
+                            },
+                            Mark(_) => {},
+                            TextBox(inner) => string.push(mut said, "<\(told(inner))>"),
+                            LeftOut(_) => string.push(mut said, "*"),
+                        }
+                    }
+                    if said == "" {
+                        continue
+                    }
+                    if let Some(n) = r.field {
+                        string.push(mut out, "(\(n):\(said))")
+                    } else if let Some(n) = r.link {
+                        string.push(mut out, "<\(n):\(said)>")
+                    } else {
+                        string.push(mut out, said)
+                    }
+                }
+                string.push(mut out, "]")
+            },
+            Grid(t) => {
+                if let Some(id) = t.style {
+                    string.push(mut out, "\(id);")
+                }
+                for row in t.rows {
+                    string.push(mut out, "{")
+                    if row.header {
+                        string.push(mut out, "header")
+                    }
+                    for cell in row.cells {
+                        string.push(mut out, "(")
+                        if cell.width != 1 {
+                            string.push(mut out, "\(cell.width) wide")
+                        }
+                        match cell.merge {
+                            Single => {},
+                            Anchor(rows, columns) => string.push(mut out, "\(rows)x\(columns)"),
+                            Follower(r, c) => string.push(mut out, "to \(r),\(c)"),
+                        }
+                        string.push(mut out, "\(told(cell.blocks)))")
+                    }
+                    string.push(mut out, "}")
+                }
+            },
+            Skipped(_) => string.push(mut out, "*"),
+        }
+    }
+    take out
+}
+
+fn whole(s: docx.Story) -> String {
+    let mut out = told(s.blocks)
+    for link in s.links {
+        string.push(mut out, " link \(target(link.target))")
+    }
+    for field in s.fields {
+        string.push(mut out, " field\(field.instruction)")
+    }
+    for o in s.omissions {
+        let why = match o.reason {
+            Picture => "picture",
+            ForeignContent => "foreign",
+            Alternative => "alternative",
+            MissingStyle(id) => "style \(id)",
+            Unknown(name) => "unknown \(name)",
+            _ => "other",
+        }
+        string.push(mut out, " !\(why)")
+        if let Some(text) = o.description {
+            string.push(mut out, " \(text)")
+        }
+        if let Some(to) = o.target {
+            string.push(mut out, " \(target(to))")
+        }
+    }
+    take out
+}
+
+@test
+fn bodies_read_as_upstream() -> Result[(), ()] waits {
+    let styles =
+        "<w:style w:type='paragraph' w:styleId='One'><w:name w:val='Name one'/></w:style><w:style w:type='paragraph' w:styleId='One'><w:name w:val='Later'/></w:style><w:style w:type='character' w:styleId='One'><w:name w:val='Run one'/></w:style><w:style w:type='table' w:styleId='One'><w:name w:val='Table one'/></w:style><w:style w:type='paragraph' w:styleId='Two'><w:name w:val='Name two'/></w:style><w:style w:type='paragraph' w:styleId='Bare'/><w:style w:type='paragraph' w:styleId='Listed'><w:pPr><w:numPr><w:numId w:val='42'/></w:numPr></w:pPr></w:style>"
+    let numbers =
+        "<w:abstractNum w:abstractNumId='7'><w:lvl w:ilvl='0'><w:numFmt w:val='decimal'/></w:lvl><w:lvl w:ilvl='1'><w:numFmt w:val='decimal'/></w:lvl></w:abstractNum><w:num w:numId='42'><w:abstractNumId w:val='7'/></w:num><w:num w:numId='43'><w:abstractNumId w:val='7'/></w:num>"
+    let cases: List[
+        (String, String),
+    ] = [
+        ("<w:p><w:r><w:t>Hello</w:t></w:r></w:p>", "[Hello]"),
+        ("<w:p><w:pPr><w:pStyle w:val='One'/></w:pPr></w:p>", "[One=Name one;]"),
+        ("<w:p><w:pPr><w:pStyle w:val='Bare'/></w:pPr></w:p>", "[Bare;]"),
+        ("<w:p><w:pPr><w:pStyle w:val='Gone'/></w:pPr></w:p>", "[Gone;] !style Gone"),
+        (
+            "<w:p><w:pPr><w:numPr><w:ilvl w:val='1'/><w:numId w:val='42'/></w:numPr></w:pPr></w:p>",
+            "[42/1;]",
+        ),
+        ("<w:p><w:pPr><w:pStyle w:val='Listed'/></w:pPr></w:p>", "[Listed;42/0;]"),
+        (
+            "<w:p><w:pPr><w:pStyle w:val='Listed'/><w:numPr><w:ilvl w:val='1'/><w:numId w:val='43'/></w:numPr></w:pPr></w:p>",
+            "[Listed;43/1;]",
+        ),
+        ("<w:p><w:pPr><w:numPr><w:numId w:val='42'/></w:numPr></w:pPr></w:p>", "[42/0;]"),
+        ("<w:p><w:pPr><w:numPr><w:ilvl w:val='1'/></w:numPr></w:pPr></w:p>", "[]"),
+        (
+            "<w:p><w:pPr><w:pStyle w:val='One'/><w:rPr><w:del/></w:rPr></w:pPr><w:r><w:t>One</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val='Two'/></w:pPr><w:r><w:t>Two</w:t></w:r></w:p><w:p><w:r><w:t>Three</w:t></w:r></w:p>",
+            "[Two=Name two;OneTwo][Three]",
+        ),
+        ("<w:p><w:r><w:rPr><w:rStyle w:val='One'/></w:rPr><w:t>a</w:t></w:r></w:p>", "[a]"),
+        (
+            "<w:p><w:r><w:rPr><w:rStyle w:val='Two'/></w:rPr><w:t>a</w:t></w:r></w:p>",
+            "[a] !style Two",
+        ),
+        (
+            "<w:p><w:r><w:fldChar w:fldCharType='begin'/></w:r><w:r><w:instrText> HYPERLINK &quot;https://example.com/&quot;</w:instrText></w:r><w:r><w:fldChar w:fldCharType='separate'/></w:r><w:r><w:t>in</w:t></w:r><w:r><w:fldChar w:fldCharType='end'/></w:r><w:r><w:t>out</w:t></w:r></w:p>",
+            "[(0:in)out] field HYPERLINK \"https://example.com/\"",
+        ),
+        (
+            "<w:p><w:r><w:fldChar w:fldCharType='begin'/></w:r><w:r><w:instrText> HYPE</w:instrText></w:r><w:r><w:instrText>RLINK 1</w:instrText></w:r><w:r><w:fldChar w:fldCharType='separate'/></w:r><w:r><w:t>in</w:t></w:r><w:r><w:fldChar w:fldCharType='end'/></w:r></w:p>",
+            "[(0:in)] field HYPERLINK 1",
+        ),
+        (
+            "<w:p><w:r><w:fldChar w:fldCharType='begin'/></w:r><w:r><w:instrText> HYPERLINK &quot;https://example.com/&quot;</w:instrText></w:r><w:r><w:fldChar w:fldCharType='separate'/></w:r><w:r><w:fldChar w:fldCharType='begin'/></w:r><w:r><w:instrText> AUTHOR</w:instrText></w:r><w:r><w:fldChar w:fldCharType='separate'/></w:r><w:r><w:t>x</w:t></w:r><w:r><w:fldChar w:fldCharType='end'/></w:r><w:r><w:t>in</w:t></w:r><w:r><w:fldChar w:fldCharType='end'/></w:r></w:p>",
+            "[(1:x)(0:in)] field HYPERLINK \"https://example.com/\" field AUTHOR",
+        ),
+        (
+            "<w:p><w:r><w:fldChar w:fldCharType='begin'/></w:r><w:r><w:instrText> HYPERLINK &quot;https://example.com/&quot;</w:instrText></w:r><w:r><w:fldChar w:fldCharType='separate'/></w:r><w:r><w:fldChar w:fldCharType='begin'/></w:r><w:r><w:fldChar w:fldCharType='end'/></w:r><w:r><w:t>in</w:t></w:r><w:r><w:fldChar w:fldCharType='end'/></w:r></w:p>",
+            "[(0:in)] field HYPERLINK \"https://example.com/\" field",
+        ),
+        ("<w:p><w:r><w:tab/><w:noBreakHyphen/><w:softHyphen/></w:r></w:p>", "[\t\u{2011}\u{ad}]"),
+        (
+            "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>TL</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>TR</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>BL</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>BR</w:t></w:r></w:p></w:tc></w:tr></w:tbl>",
+            "{([TL])([TR])}{([BL])([BR])}",
+        ),
+        ("<w:tbl><w:tblPr><w:tblStyle w:val='One'/></w:tblPr></w:tbl>", "One;"),
+        ("<w:tbl><w:tblPr><w:tblStyle w:val='Two'/></w:tblPr></w:tbl>", "Two; !style Two"),
+        ("<w:tbl><w:tr><w:trPr><w:tblHeader/></w:trPr></w:tr><w:tr></w:tr></w:tbl>", "{header}{}"),
+        (
+            "<w:tbl><w:tr><w:tc></w:tc><w:tc><w:tcPr><w:gridSpan w:val='2'/></w:tcPr></w:tc><w:tc></w:tc></w:tr></w:tbl>",
+            "{()(2 wide)()}",
+        ),
+        (
+            "<w:tbl><w:tr><w:tc></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge w:val='restart'/></w:tcPr></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge w:val='continue'/></w:tcPr></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge w:val='continue'/></w:tcPr></w:tc></w:tr><w:tr><w:tc></w:tc></w:tr></w:tbl>",
+            "{()}{(3x1)}{(to 1,0)}{(to 1,0)}{()}",
+        ),
+        (
+            "<w:tbl><w:tr><w:tc><w:tcPr><w:vMerge w:val='restart'/></w:tcPr></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr></w:tc></w:tr></w:tbl>",
+            "{(2x1)}{(to 0,0)}",
+        ),
+        (
+            "<w:tbl><w:tr><w:tc></w:tc><w:tc></w:tc><w:tc><w:tcPr><w:vMerge w:val='restart'/></w:tcPr></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:gridSpan w:val='2'/></w:tcPr></w:tc><w:tc><w:tcPr><w:vMerge w:val='continue'/></w:tcPr></w:tc></w:tr><w:tr><w:tc></w:tc><w:tc></w:tc><w:tc><w:tcPr><w:vMerge w:val='continue'/></w:tcPr></w:tc></w:tr><w:tr><w:tc></w:tc><w:tc></w:tc><w:tc></w:tc></w:tr></w:tbl>",
+            "{()()(3x1)}{(2 wide)(to 0,2)}{()()(to 0,2)}{()()()}",
+        ),
+        (
+            "<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val='2'/></w:tcPr></w:tc><w:tc><w:tcPr><w:vMerge w:val='restart'/></w:tcPr></w:tc></w:tr><w:tr><w:tc></w:tc><w:tc><w:tcPr><w:vMerge w:val='continue'/></w:tcPr></w:tc></w:tr></w:tbl>",
+            "{(2 wide)()}{()()}",
+        ),
+        (
+            "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:trPr><w:del/></w:trPr><w:tc><w:p><w:r><w:t>2</w:t></w:r></w:p></w:tc></w:tr></w:tbl>",
+            "{([1])}",
+        ),
+        (
+            "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc></w:tr><w:p/><w:tr><w:tc><w:p><w:r><w:t>2</w:t></w:r></w:p></w:tc></w:tr></w:tbl>",
+            "{([1])}{([2])} !unknown w:p",
+        ),
+        (
+            "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc><w:p/><w:tc><w:p><w:r><w:t>2</w:t></w:r></w:p></w:tc></w:tr></w:tbl>",
+            "{([1])([2])} !unknown w:p",
+        ),
+        (
+            "<w:p><w:customXml><w:r><w:t>customXml</w:t></w:r></w:customXml><w:ins><w:r><w:t>ins</w:t></w:r></w:ins><w:moveTo><w:r><w:t>moveTo</w:t></w:r></w:moveTo><w:smartTag><w:r><w:t>smartTag</w:t></w:r></w:smartTag></w:p>",
+            "[customXmlinsmoveTosmartTag]",
+        ),
+        (
+            "<w:p><w:r><w:object><v:group><v:rect><v:textbox><w:txbxContent><w:p><w:r><w:t>in</w:t></w:r></w:p></w:txbxContent></v:textbox></v:rect></v:group></w:object></w:r></w:p>",
+            "[<[in]>]",
+        ),
+        (
+            "<w:p><w:hyperlink r:id='u'><w:r><w:t>a</w:t></w:r></w:hyperlink></w:p>",
+            "[<0:a>] link http://example.com/#old",
+        ),
+        (
+            "<w:p><w:hyperlink r:id='u' w:anchor='new'><w:r><w:t>a</w:t></w:r></w:hyperlink></w:p>",
+            "[<0:a>] link http://example.com/#new",
+        ),
+        (
+            "<w:p><w:hyperlink w:anchor='start'><w:r><w:t>a</w:t></w:r></w:hyperlink></w:p>",
+            "[<0:a>] link #start",
+        ),
+        ("<w:p><w:hyperlink><w:r><w:t>a</w:t></w:r></w:hyperlink></w:p>", "[a]"),
+        (
+            "<w:p><w:r><w:br/><w:br w:type='textWrapping'/><w:br w:type='page'/><w:br w:type='column'/><w:br w:type='unknownBreakType'/></w:r></w:p>",
+            "[\n\n^page^column*] !unknown w:br unknownBreakType",
+        ),
+        (
+            "<w:p><w:r><w:pict><v:shape><v:imagedata r:id='i' o:title='hat'/></v:shape></w:pict></w:r></w:p>",
+            "[*] !picture hat x/hat.png",
+        ),
+        (
+            "<w:p><w:r><w:pict><v:shape><v:imagedata/></v:shape></w:pict></w:r></w:p>",
+            "[*] !picture",
+        ),
+        (
+            "<w:p><w:r><w:drawing><wp:inline><wp:docPr descr='hat'></wp:docPr><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed='i'/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>",
+            "[*] !picture hat x/hat.png",
+        ),
+        (
+            "<w:p><w:r><w:drawing><wp:inline><wp:docPr title='hat'></wp:docPr><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed='i'/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>",
+            "[*] !picture hat x/hat.png",
+        ),
+        (
+            "<w:p><w:r><w:drawing><wp:inline><wp:docPr descr=' ' title='hat'></wp:docPr><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed='i'/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>",
+            "[*] !picture hat x/hat.png",
+        ),
+        (
+            "<w:p><w:r><w:drawing><wp:inline><wp:docPr descr='hat' title='cap'></wp:docPr><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed='i'/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>",
+            "[*] !picture hat x/hat.png",
+        ),
+        (
+            "<w:p><w:r><w:drawing><wp:anchor><wp:docPr descr='hat'></wp:docPr><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed='i'/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>",
+            "[*] !picture hat x/hat.png",
+        ),
+        (
+            "<w:p><w:r><w:drawing><wp:inline><wp:docPr descr='hat'></wp:docPr><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:link='far'/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>",
+            "[*] !picture hat file:///media/hat.png",
+        ),
+        (
+            "<w:p><w:r><w:drawing><wp:inline><wp:docPr descr='hat'></wp:docPr><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>",
+            "[*] !picture hat",
+        ),
+        (
+            "<w:p><w:r><w:drawing/></w:r><w:r><w:drawing><wp:inline/></w:drawing></w:r></w:p>",
+            "[**] !foreign !foreign",
+        ),
+        (
+            "<w:p><w:r><w:drawing><wp:inline><wp:docPr ><a:hlinkClick r:id='u'/></wp:docPr><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed='i'/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>",
+            "[*] link http://example.com/#old !picture x/hat.png",
+        ),
+        (
+            "<w:p><w:r><w:footnoteReference w:id='4'/><w:commentReference w:id='4'/></w:r></w:p>",
+            "[{4}{4}]",
+        ),
+        (
+            "<w:p><w:bookmarkEnd/><w:moveFromRangeStart/><w:moveFromRangeEnd/><w:moveToRangeStart/><w:moveToRangeEnd/></w:p>",
+            "[]",
+        ),
+        ("<w:p><w:r><w:t>Hello!</w:t><w:huh/></w:r></w:p>", "[Hello!*] !unknown w:huh"),
+        (
+            "<w:p><w:r><w:pict><v:shape><v:textbox><w:txbxContent><w:p><w:pPr><w:pStyle w:val='One'/></w:pPr></w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>",
+            "[<[One=Name one;]>]",
+        ),
+        (
+            "<mc:AlternateContent><mc:Choice Requires='q'><w:p><w:r><w:t>1</w:t></w:r></w:p></mc:Choice><mc:Fallback><w:p><w:r><w:t>2</w:t></w:r></w:p></mc:Fallback></mc:AlternateContent>",
+            "[2] !alternative mc:Choice q",
+        ),
+        (
+            "<mc:AlternateContent><mc:Choice Requires='q'><w:p><w:r><w:t>1</w:t></w:r></w:p></mc:Choice></mc:AlternateContent>",
+            " !alternative mc:Choice q",
+        ),
+        (
+            "<w:p><w:sdt><w:sdtContent><w:r><w:t>Blackdown</w:t></w:r></w:sdtContent></w:sdt></w:p>",
+            "[Blackdown]",
+        ),
+        ("<w:p><w:r>[text]</w:r></w:p>", "[]"),
+        ("<w:p><w:moveFrom><w:r><w:t>a</w:t></w:r></w:moveFrom></w:p>", "[]"),
+    ]
+    for (body, expected) in cases {
+        let s = story(
+            package(
+                body,
+                [
+                    ("styles", "s.xml", string.from(styles)),
+                    ("numbering", "n.xml", string.from(numbers)),
+                    ("footnotes", "f.xml", "<w:footnote w:id='4'><w:p/></w:footnote>"),
+                    ("comments", "c.xml", "<w:comment w:id='4'><w:p/></w:comment>"),
+                ],
+                [
+                    ("u", "hyperlink", "http://example.com/#old"),
+                    ("i", "image", "hat.png"),
+                    ("far", "image", "file:///media/hat.png"),
+                ],
+            ),
+            Final,
+        )
+        let found = whole(s)
+        if found != expected {
+            fail("\(body)\nfound    \(found)\nexpected \(expected)")
+        }
+    }
+    Ok(())
+}
+
+@test
+fn list_levels_are_found_as_upstream() -> Result[(), ()] waits {
+    let styles =
+        "<w:style w:type='numbering' w:styleId='List1'><w:pPr><w:numPr><w:numId w:val='200'/></w:numPr></w:pPr></w:style><w:style w:type='numbering' w:styleId='List2'><w:name w:val='Two'/></w:style>"
+    let cases: List[
+        (String, String, String, String),
+    ] = [
+        ("", "47", "0", "none"),
+        (
+            "<w:abstractNum w:abstractNumId='42'><w:lvl w:ilvl='1'><w:numFmt w:val='decimal'/></w:lvl></w:abstractNum><w:num w:numId='47'><w:abstractNumId w:val='42'/></w:num>",
+            "47",
+            "1",
+            "decimal",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='42'><w:lvl w:ilvl='0'><w:numFmt w:val='bullet'/></w:lvl></w:abstractNum><w:num w:numId='47'><w:abstractNumId w:val='42'/></w:num>",
+            "47",
+            "0",
+            "bullet",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='42'><w:lvl w:ilvl='0'></w:lvl></w:abstractNum><w:num w:numId='47'><w:abstractNumId w:val='42'/></w:num>",
+            "47",
+            "0",
+            "default",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='42'><w:lvl w:ilvl='0'><w:numFmt w:val='decimal'/></w:lvl></w:abstractNum><w:num w:numId='47'><w:abstractNumId w:val='42'/></w:num>",
+            "47",
+            "1",
+            "none",
+        ),
+        ("<w:num w:numId='47'><w:abstractNumId w:val='42'/></w:num>", "47", "0", "none"),
+        (
+            "<w:abstractNum w:abstractNumId='42'><w:lvl><w:numFmt w:val='decimal'/></w:lvl></w:abstractNum><w:num w:numId='47'><w:abstractNumId w:val='42'/></w:num>",
+            "47",
+            "0",
+            "decimal",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='42'><w:lvl w:ilvl='0'><w:numFmt w:val='bullet'/></w:lvl><w:lvl><w:numFmt w:val='decimal'/></w:lvl></w:abstractNum><w:num w:numId='47'><w:abstractNumId w:val='42'/></w:num>",
+            "47",
+            "0",
+            "bullet",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='42'><w:lvl><w:numFmt w:val='decimal'/></w:lvl><w:lvl w:ilvl='0'><w:numFmt w:val='bullet'/></w:lvl></w:abstractNum><w:num w:numId='47'><w:abstractNumId w:val='42'/></w:num>",
+            "47",
+            "0",
+            "bullet",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='100'><w:lvl w:ilvl='0'><w:numFmt w:val='decimal'/></w:lvl></w:abstractNum><w:abstractNum w:abstractNumId='101'><w:numStyleLink w:val='List1'/></w:abstractNum><w:num w:numId='200'><w:abstractNumId w:val='100'/></w:num><w:num w:numId='201'><w:abstractNumId w:val='101'/></w:num>",
+            "201",
+            "0",
+            "decimal",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='100'><w:numStyleLink w:val='List1'/></w:abstractNum><w:num w:numId='200'><w:abstractNumId w:val='100'/></w:num>",
+            "200",
+            "0",
+            "none",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='100'><w:numStyleLink w:val='List2'/></w:abstractNum><w:num w:numId='200'><w:abstractNumId w:val='100'/></w:num>",
+            "200",
+            "0",
+            "none",
+        ),
+        (
+            "<w:abstractNum w:abstractNumId='100'><w:numStyleLink w:val='List3'/></w:abstractNum><w:num w:numId='200'><w:abstractNumId w:val='100'/></w:num>",
+            "200",
+            "0",
+            "none",
+        ),
+    ]
+    for (lists, id, level, expected) in cases {
+        let s = story(
+            package(
+                "<w:p><w:pPr><w:numPr><w:ilvl w:val='\(level)'/><w:numId w:val='\(id)'/></w:numPr></w:pPr></w:p>",
+                [
+                    ("styles", "s.xml", string.from(styles)),
+                    ("numbering", "n.xml", string.from(lists)),
+                ],
+                [],
+            ),
+            Final,
+        )
+        let Some(n) = first(s).numbering else {
+            fail("numbering")
+        }
+        let found = if n.label == Undefined {
+            "none"
+        } else {
+            option.unwrap_or(clone(n.format), "default")
+        }
+        if found != expected || "\(n.level)" != level {
+            fail("\(lists)\nfound \(found), expected \(expected)")
+        }
+    }
+    Ok(())
+}
+
+@test
+fn notes_and_comments_read_as_upstream() -> Result[(), ()] waits {
+    let note = "<w:p><w:r><w:t>This is a note</w:t></w:r></w:p>"
+    let marks = "<w:footnote w:type='separator' w:id='-1'><w:p/></w:footnote><w:footnote w:type='continuationSeparator' w:id='0'><w:p/></w:footnote><w:footnote w:id='1'>\(note)</w:footnote>"
+    let dir = package(
+        "",
+        [
+            ("footnotes", "f.xml", take marks),
+            ("endnotes", "e.xml", "<w:endnote w:id='1'>\(note)</w:endnote>"),
+            ("comments", "c.xml", "<w:comment w:id='1' w:initials='TP'>\(note)</w:comment>"),
+        ],
+        [],
+    )
+    let mut doc = result.unwrap(docx.open(take dir, docx.defaults()))
+    let mut found: List[(docx.Place, String)] = list.new()
+    for source in docx.sources(doc) {
+        for s in result.unwrap(docx.read(mut doc, source, Final)).stories {
+            list.push(mut found, (clone(s.place), whole(s)))
+        }
+    }
+    let expected: List[
+        (docx.Place, String),
+    ] = [
+        (Body, ""),
+        (Footnote("1"), "[This is a note]"),
+        (Endnote("1"), "[This is a note]"),
+        (Comment("1"), "[This is a note]"),
+    ]
+    assert(found == expected)
+    Ok(())
+}
+
+@test
+fn a_missing_main_part_is_refused() -> Result[(), ()] waits {
+    let types =
+        "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'><Default Extension='rels' ContentType='application/xml'/></Types>"
+    let root = rels(T, [("a", "officeDocument", "m.xml")])
+    let Error(
+        _,
+    ) = docx.open(
+        zipped([entry("[Content_Types].xml", types), entry("_rels/.rels", root)]),
+        docx.defaults(),
+    ) else {
+        fail("no main part")
+    }
+    Ok(())
+}
