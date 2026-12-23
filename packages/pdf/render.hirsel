@@ -98,12 +98,8 @@ fn pixels(
         return Error(Invalid)
     }
     let data = std.cursor.take_bytes(mut c, size)?
-    let mut i = 3u64
-    while i < size {
-        if data[i] != 255 {
-            return Error(Invalid)
-        }
-        i += 4
+    if image_core.image.first_nonopaque(data) != None {
+        return Error(Invalid)
     }
     let raster = image_core.image.Raster(
         width: transform.area.width,

@@ -253,3 +253,28 @@ fn cancel_and_drop(tasks: Tasks, clock: Clock, programs: Exec) waits {
         fail("caller remained")
     }
 }
+
+@test
+fn opaque_render_replies(tasks: Tasks, clock: Clock, programs: Exec) waits {
+    let r = Rig(tasks, clock, programs)
+    let whole = image_core.image.Region(left: 0.0, top: 0.0, right: 100.0, bottom: 100.0)
+    // 10x10 spans three groups and a tail, 5x5 only individual vectors
+    // and a tail, 2x2 only a tail. Index 127 leaves every pixel opaque.
+    let cases: List[(f64, u8)] = [
+        (1.0, 0), (1.0, 49), (1.0, 95), (1.0, 99), (1.0, 127),
+        (0.5, 15), (0.5, 24), (0.5, 127), (0.125, 2), (0.125, 127),
+    ]
+    for (scale, bad) in cases {
+        let mut d = start(r, [128 + bad], limits(), 10000)
+        let answer = pdf.render(mut d, 1, scale, whole)
+        if bad == 127 {
+            let Ok(picture) = answer else { fail("opaque render") }
+            assert(list.slice(picture.raster.rgba, 0, 4) == b"\x00\xfe\x80\xff")
+            result.unwrap(pdf.finish(take d))
+        } else {
+            let Error(Passing(Protocol)) = answer else { fail("invalid alpha") }
+            assert(list.is_empty(pdf.pages(d)))
+            let Error(_) = pdf.finish(take d) else { fail("invalid reply accepted") }
+        }
+    }
+}
