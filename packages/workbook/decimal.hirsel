@@ -1,15 +1,41 @@
+/// `digits` holds only ASCII digits and starts with a zero that no part covers, so that rounding
+/// up never needs room. The whole part is `first .. point`, without leading zeros. The fraction is
+/// `point .. last`, without trailing zeros.
 type Decimal {
     negative: bool,
-    whole: String,
-    fraction: String
+    digits: String,
+    first: u64,
+    point: u64,
+    last: u64
 }
 
-fn zeros(n: u64) -> String {
-    let mut out = string.with_capacity(n)
-    for _ in 0 .. n {
-        string.push_char(mut out, '0')
+fn is_zero(x: Decimal) -> bool noalloc {
+    x.first == x.last
+}
+
+fn whole(x: Decimal) -> View[String] in x noalloc {
+    string.slice(x.digits, x.first, x.point)
+}
+
+fn fraction(x: Decimal) -> View[String] in x noalloc {
+    string.slice(x.digits, x.point, x.last)
+}
+
+fn trim(mut x: Decimal) noalloc {
+    let b = string.as_bytes(x.digits)
+    let mut first = x.first
+    let mut last = x.last
+    while first < x.point && b[first] == b'0' {
+        first += 1
     }
-    take out
+    while last > x.point && b[last - 1] == b'0' {
+        last -= 1
+    }
+    x.first = first
+    x.last = last
+    if first == last {
+        x.negative = false
+    }
 }
 
 fn decimal(raw: String) -> Result[Decimal, String] {
@@ -27,20 +53,23 @@ fn decimal(raw: String) -> Result[Decimal, String] {
     while at < n && int.is_ascii_digit(b[at]) {
         at += 1
     }
-    let mut left = at - start
-    let mut digits = string.from(string.slice(raw, start, at))
+    let point = at - start + 1
+    let mut digits = string.with_capacity(n + 1)
+    string.push_char(mut digits, '0')
+    string.push(mut digits, string.slice(raw, start, at))
     if at < n && b[at] == b'.' {
         at += 1
-        let first = at
+        let from = at
         while at < n && int.is_ascii_digit(b[at]) {
             at += 1
         }
-        string.push(mut digits, string.slice(raw, first, at))
+        string.push(mut digits, string.slice(raw, from, at))
     }
-    if string.byte_len(digits) == 0 {
+    let last = string.byte_len(digits)
+    if last == 1 {
         return Error("invalid number")
     }
-    let mut right = 0u64
+    let mut x = Decimal(negative, digits: take digits, first: 1, point, last)
     if at < n && int.to_ascii_upper(b[at]) == b'E' {
         at += 1
         let down = at < n && b[at] == b'-'
@@ -57,56 +86,57 @@ fn decimal(raw: String) -> Result[Decimal, String] {
         }
         let power = int.parse_decimal_span(b, at, n, 1024) ?=> |_| "number limit"
         if down {
-            right = power
+            shift(mut x, 0, power)
         } else {
-            left += power
+            shift(mut x, power, 0)
         }
     } else if at != n {
         return Error("invalid number")
+    } else {
+        trim(mut x)
     }
-    Ok(shifted(digits, left, right, negative))
+    Ok(take x)
 }
 
-fn shifted(digits: String, left: u64, right: u64, negative: bool) -> Decimal {
-    let mut text = ""
-    if right > left {
-        text = zeros(right - left)
+/// Multiplies by ten to the power `up` and divides by ten to the power `down`.
+fn shift(mut x: Decimal, up: u64, down: u64) {
+    if up >= down {
+        x.point += up - down
+        let n = string.byte_len(x.digits)
+        if x.point > n {
+            string.push_fill(mut x.digits, '0', x.point - n)
+        }
+        x.last = std.order.max(x.last, x.point)
+    } else {
+        let left = down - up
+        if left >= x.point {
+            let more = left - x.point + 1
+            let mut digits = string.with_capacity(more + string.byte_len(x.digits))
+            string.push_fill(mut digits, '0', more)
+            string.push(mut digits, x.digits)
+            x.digits = take digits
+            x.point += more
+            x.last += more
+        }
+        x.point -= left
+        x.first = std.order.min(x.point, x.first)
     }
-    string.push(mut text, digits)
-    let point = std.order.max(left, right) - right
-    if point > string.byte_len(text) {
-        let missing = point - string.byte_len(text)
-        string.push(mut text, zeros(missing))
-    }
-    let b = string.as_bytes(text)
-    let mut first = 0u64
-    let mut last = list.len(b)
-    while first < point && b[first] == b'0' {
-        first += 1
-    }
-    while last > point && b[last - 1] == b'0' {
-        last -= 1
-    }
-    Decimal(
-        negative: negative && first != last,
-        whole: string.from(string.slice(text, first, point)),
-        fraction: string.from(string.slice(text, point, last)),
-    )
+    trim(mut x)
 }
 
 fn magnitude(x: Decimal, y: Decimal) -> u64 {
-    let a = string.byte_len(x.whole)
-    let b = string.byte_len(y.whole)
-    if a < b || (a == b && x.whole < y.whole) {
+    let a = x.point - x.first
+    let b = y.point - y.first
+    if a < b || (a == b && whole(x) < whole(y)) {
         return 0
     }
-    if a > b || x.whole > y.whole {
+    if a > b || whole(x) > whole(y) {
         return 2
     }
-    if x.fraction < y.fraction {
+    if fraction(x) < fraction(y) {
         return 0
     }
-    if x.fraction > y.fraction {
+    if fraction(x) > fraction(y) {
         return 2
     }
     1
@@ -125,38 +155,25 @@ fn compare(x: Decimal, y: Decimal) -> u64 {
     magnitude(x, y)
 }
 
-fn rounded(x: Decimal, places: u64) -> Decimal {
-    let f = string.as_bytes(x.fraction)
-    if list.len(f) <= places {
-        return clone(x)
+/// Rounds half away from zero to at most `places` decimals.
+fn round(mut x: Decimal, places: u64) {
+    if x.last - x.point <= places {
+        return
     }
-    let mut buf = clone(string.as_bytes(x.whole))
-    for i in 0 .. places {
-        list.push(mut buf, f[i])
-    }
-    if f[places] >= b'5' {
-        let mut i = list.len(buf)
-        while i > 0 && buf[i - 1] == b'9' {
+    let cut = x.point + places
+    let up = string.as_bytes(x.digits)[cut] >= b'5'
+    string.truncate(mut x.digits, cut)
+    x.last = cut
+    if up {
+        let mut b = string.into_bytes(core.replace(mut x.digits, string.new()))
+        let mut i = cut - 1
+        while b[i] == b'9' {
+            b[i] = b'0'
             i -= 1
-            buf[i] = b'0'
         }
-        if i == 0 {
-            return shifted("1", string.byte_len(x.whole) + 1, 0, x.negative)
-        }
-        buf[i - 1] += 1
+        b[i] += 1
+        x.first = std.order.min(x.first, i)
+        x.digits = result.unwrap(string.from_utf8(take b))
     }
-    shifted(result.unwrap(string.from_utf8(take buf)), string.byte_len(x.whole), 0, x.negative)
-}
-
-fn general(x: Decimal) -> String {
-    let mut out = if x.whole == "" {
-        "0"
-    } else {
-        clone(x.whole)
-    }
-    if x.fraction != "" {
-        string.push_char(mut out, '.')
-        string.push(mut out, x.fraction)
-    }
-    take out
+    trim(mut x)
 }

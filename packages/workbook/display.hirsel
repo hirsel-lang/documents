@@ -3,16 +3,44 @@ pub type DisplayLimits {
     result_bytes: u64
 }
 
+/// One section of a format code, as positions in the section's own text: literals in
+/// `first .. begin` and `end ..`, the mask between them. A date section is all mask.
 type Section {
-    before: String,
-    mask: String,
-    after: String,
-    condition: Option[(String, Decimal)],
+    first: u64,
+    begin: u64,
+    end: u64,
+    general: bool,
+    condition: Option[(u64, Decimal)],
     percent: u64,
     dates: bool,
     text: bool,
     english: bool,
     currency: String
+}
+
+fn plain_section() -> Section noalloc {
+    Section(
+        first: 0,
+        begin: 0,
+        end: 0,
+        general: false,
+        condition: None,
+        percent: 0,
+        dates: false,
+        text: false,
+        english: false,
+        currency: string.new(),
+    )
+}
+
+/// Section `i` of a code is `cuts[i] .. cuts[i + 1] - 1`.
+type Parts {
+    count: u64,
+    cuts: Inline[u64, 5]
+}
+
+fn part(code: String, parts: Parts, i: u64) -> View[String] in code noalloc {
+    string.slice(code, parts.cuts[i], parts.cuts[i + 1] - 1)
 }
 
 fn builtin(id: u64) -> Result[String, String] {
@@ -55,27 +83,26 @@ fn next_char(b: Bytes, start: u64) -> u64 {
     at
 }
 
-fn split(code: String) -> Result[List[String], String] {
+fn split(code: String) -> Result[Parts, String] {
     let b = string.as_bytes(code)
-    let mut parts: List[String] = []
+    let mut parts = Parts(count: 1, cuts: [0, 0, 0, 0, 0])
     let mut at = 0u64
-    let mut start = 0u64
     while at < list.len(b) {
         let c = b[at]
         at += 1
         if c == b';' {
-            if list.len(parts) == 3 {
+            if parts.count == 4 {
                 return Error("format syntax")
             }
-            list.push(mut parts, string.from(string.slice(code, start, at - 1)))
-            start = at
+            parts.cuts[parts.count] = at
+            parts.count += 1
         } else if c == b'"' || c == b'[' {
             let close = if c == b'"' {
-                "\""
+                b'"'
             } else {
-                "]"
+                b']'
             }
-            let Some(end) = string.find(code, at, close) else {
+            let Some(end) = std.list.find_byte(b, at, list.len(b), close) else {
                 return Error("format syntax")
             }
             at = end + 1
@@ -86,8 +113,8 @@ fn split(code: String) -> Result[List[String], String] {
             at = next_char(b, at)
         }
     }
-    list.push(mut parts, string.from(string.slice(code, start, list.len(b))))
-    Ok(take parts)
+    parts.cuts[parts.count] = list.len(b) + 1
+    Ok(parts)
 }
 
 fn color(name: String) -> bool {
@@ -111,17 +138,7 @@ fn color(name: String) -> bool {
 }
 
 fn parse_section(code: String) -> Result[Section, String] {
-    let mut s = Section(
-        before: "",
-        mask: "",
-        after: "",
-        condition: None,
-        percent: 0,
-        dates: false,
-        text: false,
-        english: false,
-        currency: "",
-    )
+    let mut s = plain_section()
     let mut at = 0u64
     let b = string.as_bytes(code)
     let n = list.len(b)
@@ -151,31 +168,22 @@ fn parse_section(code: String) -> Result[Section, String] {
             }
             string.push(mut s.currency, string.slice(code, at + 2, last))
         } else if !color(name) {
-            let ops = ["<=", ">=", "<>", "<", ">", "="]
-            let mut found = false
-            for op in ops {
-                if string.starts_with(name, op) {
-                    if let Some(_) = s.condition {
-                        return Error("format syntax")
-                    }
-                    let cut = string.byte_len(op)
-                    let limit = decimal(string.slice(name, cut, string.byte_len(name)))?
-                    s.condition = Some((clone(op), take limit))
-                    found = true
-                    break
-                }
-            }
-            if !found {
+            let Some((accepted, cut)) = comparison(name) else {
                 return Error("format syntax")
             }
+            if let Some(_) = s.condition {
+                return Error("format syntax")
+            }
+            let limit = decimal(string.slice(name, cut, string.byte_len(name)))?
+            s.condition = Some((accepted, take limit))
         }
         at = end + 1
     }
     if string.eq_ignore_ascii_case(string.slice(code, at, n), "General") {
-        s.mask = "General"
+        s.general = true
         return Ok(take s)
     }
-    let first = at
+    s.first = at
     let mut begin = n
     let mut end = n
     while at < n {
@@ -209,52 +217,66 @@ fn parse_section(code: String) -> Result[Section, String] {
         }
     }
     if s.dates {
-        s.mask = string.from(string.slice(code, first, n))
+        s.begin = s.first
+        s.end = n
     } else {
-        string.push(mut s.before, string.slice(code, first, begin))
-        s.mask = string.from(string.slice(code, begin, end))
-        s.after = string.from(string.slice(code, end, n))
+        s.begin = begin
+        s.end = end
     }
     Ok(take s)
 }
 
-fn accepts(op: String, order: u64) -> bool {
-    (op == "=" && order == 1)
-        || (op == "<>" && order != 1)
-        || (op == "<" && order == 0)
-        || (op == ">" && order == 2)
-        || (op == "<=" && order != 2)
-        || (op == ">=" && order != 0)
+/// The orders that a condition accepts, as a set of the bits 1 (less), 2 (equal) and 4 (greater),
+/// and the length of its operator.
+fn comparison(name: String) -> Option[(u64, u64)] noalloc {
+    if string.starts_with(name, "<=") {
+        Some((3, 2))
+    } else if string.starts_with(name, ">=") {
+        Some((6, 2))
+    } else if string.starts_with(name, "<>") {
+        Some((5, 2))
+    } else if string.starts_with(name, "<") {
+        Some((1, 1))
+    } else if string.starts_with(name, ">") {
+        Some((4, 1))
+    } else if string.starts_with(name, "=") {
+        Some((2, 1))
+    } else {
+        None
+    }
 }
 
-fn select(parts: List[String], x: Decimal) -> Result[(Section, bool), String] {
-    let mut n = std.order.min(3u64, list.len(parts))
-    if n == list.len(parts) && string.contains(parts[n - 1], "@") {
-        let last = parse_section(parts[n - 1])?
+/// The section that shows `x`, its index, and whether a minus sign is due.
+fn select(code: String, parts: Parts, x: Decimal) -> Result[(Section, u64, bool), String] {
+    let mut n = std.order.min(3u64, parts.count)
+    if n == parts.count && string.contains(part(code, parts, n - 1), "@") {
+        let last = parse_section(part(code, parts, n - 1))?
         if last.text {
             if n == 1 {
-                return Ok((parse_section("General")?, x.negative))
+                let mut general = plain_section()
+                general.general = true
+                return Ok((take general, 0, x.negative))
             }
             n -= 1
         }
     }
     let mut conditional = false
     for i in 0 .. n {
-        let section = parse_section(parts[i])?
-        if let Some((op, limit)) = section.condition {
+        let section = parse_section(part(code, parts, i))?
+        if let Some((accepted, limit)) = section.condition {
             if i > 1 {
                 return Error("format syntax")
             }
             conditional = true
-            if accepts(op, compare(x, limit)) {
-                return Ok((take section, x.negative && n == 1))
+            if accepted >> compare(x, limit) & 1 == 1 {
+                return Ok((take section, i, x.negative && n == 1))
             }
         } else if conditional
             || n == 1
             || i == 2
-            || (i == 0 && !x.negative && (n < 3 || x.whole != "" || x.fraction != ""))
+            || (i == 0 && !x.negative && (n < 3 || !is_zero(x)))
             || (i == 1 && x.negative) {
-            return Ok((take section, x.negative && n == 1))
+            return Ok((take section, i, x.negative && n == 1))
         }
     }
     Error("no matching section")
@@ -274,7 +296,12 @@ fn emit(mut out: Output, text: String) -> Result[(), String] {
     Ok(())
 }
 
-fn literal(mut out: Output, code: String, at: u64, value: Option[String]) -> Result[u64, String] {
+fn literal(
+    mut out: Output,
+    code: String,
+    at: u64,
+    value: Option[View[String]],
+) -> Result[u64, String] {
     let b = string.as_bytes(code)
     let c = b[at]
     if c == b'"' {
@@ -319,7 +346,7 @@ fn literal(mut out: Output, code: String, at: u64, value: Option[String]) -> Res
     Ok(end)
 }
 
-fn literals(mut out: Output, code: String, value: Option[String]) -> Result[(), String] {
+fn literals(mut out: Output, code: String, value: Option[View[String]]) -> Result[(), String] {
     let mut at = 0u64
     while at < string.byte_len(code) {
         at = literal(mut out, code, at, value)?
@@ -336,15 +363,50 @@ fn nonzero(text: String) -> bool {
     false
 }
 
+/// What stands before the digits: the sign, the currency and the section's leading literals.
+fn open_number(mut out: Output, s: Section, code: String, sign: bool) -> Result[(), String] {
+    if sign {
+        emit(mut out, "-")?
+    }
+    emit(mut out, s.currency)?
+    literals(mut out, string.slice(code, s.first, s.begin), None)
+}
+
+fn general(mut out: Output, x: Decimal, currency: String, sign: bool) -> Result[(), String] {
+    out.approximate = true
+    string.reserve(mut out.text, string.byte_len(currency) + x.last - x.first + 3)
+    if sign {
+        emit(mut out, "-")?
+    }
+    emit(mut out, currency)?
+    emit(
+        mut out,
+        if x.first < x.point {
+            whole(x)
+        } else {
+            "0"
+        },
+    )?
+    if x.point < x.last {
+        emit(mut out, ".")?
+        emit(mut out, fraction(x))?
+    }
+    Ok(())
+}
+
 fn numeric(
     mut out: Output,
     raw: String,
     code: String,
     system: Option[DateSystem],
 ) -> Result[(), String] {
-    let x = decimal(raw)?
+    let mut x = decimal(raw)?
+    if code == "General" {
+        return general(mut out, x, "", x.negative)
+    }
     let parts = split(code)?
-    let (take s, sign) = select(parts, x)?
+    let (take s, index, sign) = select(code, parts, x)?
+    let own = part(code, parts, index)
     if s.dates {
         let Some(epoch) = system else {
             return Error("date system")
@@ -352,51 +414,61 @@ fn numeric(
         if x.negative || s.currency != "" {
             return Error("date range")
         }
-        return calendar(mut out, s.mask, x, epoch, s.english)
+        return calendar(mut out, string.slice(own, s.begin, s.end), x, epoch, s.english)
     }
-    if s.mask == "General" {
-        out.approximate = true
-        if sign {
-            emit(mut out, "-")?
-        }
-        emit(mut out, s.currency)?
-        return emit(mut out, general(x))
+    if s.general {
+        return general(mut out, x, s.currency, sign)
     }
-    let mut rendered = ""
-    if s.mask != "" {
-        rendered = render_number(x, s.mask, s.percent, mut out.approximate)?
+    if s.begin < s.end {
+        write_number(mut out, take x, s, own, sign)?
+    } else {
+        open_number(mut out, s, own, false)?
     }
-    if sign && nonzero(rendered) {
-        emit(mut out, "-")?
-    }
-    emit(mut out, s.currency)?
-    literals(mut out, s.before, None)?
-    emit(mut out, rendered)?
-    literals(mut out, s.after, None)
+    literals(mut out, string.slice(own, s.end, string.byte_len(own)), None)
 }
 
 fn text_display(mut out: Output, text: String, code: String) -> Result[(), String] {
+    if code == "General" {
+        return emit(mut out, text)
+    }
     let parts = split(code)?
-    let n = list.len(parts)
-    let last = parts[n - 1]
-    if n < 4 && !string.contains(last, "@") {
+    let last = part(code, parts, parts.count - 1)
+    if parts.count < 4 && !string.contains(last, "@") {
         return emit(mut out, text)
     }
     let s = parse_section(last)?
-    if n < 4 && !s.text {
+    if parts.count < 4 && !s.text {
         return emit(mut out, text)
     }
-    if s.mask != "" {
+    if s.general || s.begin < s.end {
         return Error("format syntax")
     }
     emit(mut out, s.currency)?
+    let body = string.slice(last, s.first, string.byte_len(last))
     if !s.text {
-        return literals(mut out, s.before, None)
+        return literals(mut out, body, None)
     }
     if string.byte_len(text) > out.cap {
         return Error("result limit")
     }
-    literals(mut out, s.before, Some(clone(text)))
+    literals(mut out, body, Some(view text))
+}
+
+fn write_value(
+    mut out: Output,
+    value: Value,
+    code: String,
+    system: Option[DateSystem],
+) -> Result[(), String] {
+    match value {
+        Numeric(Lexeme(raw)) => numeric(mut out, raw, code, system),
+        Numeric(Encoded(_, _)) => Error("encoded number"),
+        Duration(_) => Error("duration"),
+        DateTime(_) => Error("date text"),
+        Text(text) => text_display(mut out, text, code),
+        Boolean(_) => Error("locale"),
+        ErrorValue(text) => emit(mut out, text)
+    }
 }
 
 fn write_display(
@@ -412,27 +484,17 @@ fn write_display(
     if let Numeric(Encoded(_, _)) = value {
         return Error("encoded number")
     }
-    let code = match style.format_code {
-        Some(custom) => {
-            if string.byte_len(custom) > format_cap {
-                return Error("format limit")
-            }
-            clone(custom)
-        },
-        None => builtin(option.unwrap_or(style.format_id, 0))?
+    if let Some(custom) = style.format_code {
+        if string.byte_len(custom) > format_cap {
+            return Error("format limit")
+        }
+        return write_value(mut out, value, custom, system)
     }
+    let code = builtin(option.unwrap_or(style.format_id, 0))?
     if string.byte_len(code) > format_cap {
         return Error("format limit")
     }
-    match value {
-        Numeric(Lexeme(raw)) => numeric(mut out, raw, code, system),
-        Numeric(Encoded(_, _)) => Error("encoded number"),
-        Duration(_) => Error("duration"),
-        DateTime(_) => Error("date text"),
-        Text(text) => text_display(mut out, text, code),
-        Boolean(_) => Error("locale"),
-        ErrorValue(text) => emit(mut out, text)
-    }
+    write_value(mut out, value, code, system)
 }
 
 /// Render a value without changing the source cell. Serial 60 in Excel1900

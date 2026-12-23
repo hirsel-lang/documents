@@ -2,30 +2,43 @@ fn placeholder(c: u8) -> bool {
     c == b'#' || c == b'0' || c == b'?'
 }
 
-fn fixed(x: Decimal, mask: String) -> Result[String, String] {
+/// What a mask of digits, commas and one point asks for. `dot` is the mask's length without a
+/// point. `required` digits are shown at least, `spaces` more positions are filled with blanks.
+type Layout {
+    dot: u64,
+    places: u64,
+    group: bool,
+    required: u64,
+    spaces: u64,
+    decimals: u64
+}
+
+fn layout(mask: String) -> Result[Layout, String] {
     let b = string.as_bytes(mask)
     let n = list.len(b)
-    let dot = option.unwrap_or(string.find(mask, 0, "."), n)
+    let mut dot = 0u64
     let mut group = false
     let mut width = 0u64
     let mut required = 0u64
     let mut spaces = 0u64
-    for i in 0 .. dot {
-        if b[i] == b',' {
-            if i == 0 || i + 1 == dot || b[i - 1] == b',' {
+    while dot < n && b[dot] != b'.' {
+        let c = b[dot]
+        if c == b',' {
+            if dot == 0 || dot + 1 == n || b[dot + 1] == b'.' || b[dot - 1] == b',' {
                 return Error("format syntax")
             }
             group = true
-        } else if placeholder(b[i]) {
+        } else if placeholder(c) {
             width += 1
-            if b[i] == b'0' || required > 0 {
+            if c == b'0' || required > 0 {
                 required += 1
-            } else if b[i] == b'?' {
+            } else if c == b'?' {
                 spaces += 1
             }
         } else {
             return Error("format syntax")
         }
+        dot += 1
     }
     let places = n - std.order.min(n, dot + 1)
     if width + places == 0 {
@@ -41,39 +54,76 @@ fn fixed(x: Decimal, mask: String) -> Result[String, String] {
             decimals = i + 1
         }
     }
-    let r = rounded(x, places)
-    let mut out = ""
-    let len = string.byte_len(r.whole)
-    let count = std.order.max(required, len)
-    for _ in count .. std.order.max(count, required + spaces) {
-        string.push_char(mut out, ' ')
+    Ok(Layout(dot, places, group, required, spaces, decimals))
+}
+
+/// The number of bytes that `write_fixed` appends for a number already rounded to `l.places`.
+fn fixed_size(x: Decimal, mask: String, l: Layout) -> u64 {
+    let count = std.order.max(l.required, x.point - x.first)
+    let mut size = std.order.max(count, l.required + l.spaces)
+    if l.group && count > 0 {
+        size += (count - 1) / 3
     }
-    for i in 0 .. count {
-        if group && i > 0 && (count - i) % 3 == 0 {
+    if l.dot < string.byte_len(mask) {
+        size += 1 + x.last - x.point
+        for i in x.last - x.point .. l.places {
+            if i < l.decimals || string.as_bytes(mask)[l.dot + 1 + i] == b'?' {
+                size += 1
+            }
+        }
+    }
+    size
+}
+
+fn write_fixed(mut out: String, x: Decimal, mask: String, l: Layout) {
+    let len = x.point - x.first
+    let count = std.order.max(l.required, len)
+    let blanks = std.order.max(count, l.required + l.spaces) - count
+    if blanks > 0 {
+        string.push_fill(mut out, ' ', blanks)
+    }
+    if !l.group {
+        if count > len {
+            string.push_fill(mut out, '0', count - len)
+        }
+        string.push(mut out, whole(x))
+    } else if count == len {
+        let mut at = x.first
+        let mut end = x.first + (len + 2) % 3 + 1
+        while end < x.point {
+            string.push(mut out, string.slice(x.digits, at, end))
             string.push_char(mut out, ',')
+            at = end
+            end += 3
         }
-        if i < count - len {
-            string.push_char(mut out, '0')
-        } else {
-            let at = i - (count - len)
-            string.push(mut out, string.slice(r.whole, at, at + 1))
+        string.push(mut out, string.slice(x.digits, at, x.point))
+    } else {
+        for i in 0 .. count {
+            if i > 0 && (count - i) % 3 == 0 {
+                string.push_char(mut out, ',')
+            }
+            if i < count - len {
+                string.push_char(mut out, '0')
+            } else {
+                let at = x.first + i - (count - len)
+                string.push(mut out, string.slice(x.digits, at, at + 1))
+            }
         }
     }
-    if dot < n {
+    if l.dot < string.byte_len(mask) {
         string.push_char(mut out, '.')
-        string.push(mut out, r.fraction)
-        for i in string.byte_len(r.fraction) .. places {
-            if i < decimals {
+        string.push(mut out, fraction(x))
+        for i in x.last - x.point .. l.places {
+            if i < l.decimals {
                 string.push_char(mut out, '0')
-            } else if b[dot + 1 + i] == b'?' {
+            } else if string.as_bytes(mask)[l.dot + 1 + i] == b'?' {
                 string.push_char(mut out, ' ')
             }
         }
     }
-    Ok(take out)
 }
 
-fn scientific(x: Decimal, mask: String, e: u64) -> Result[String, String] {
+fn scientific(take x: Decimal, mask: String, e: u64) -> Result[String, String] {
     let b = string.as_bytes(mask)
     let n = list.len(b)
     if e == 0 || e + 2 >= n || (b[e + 1] != b'+' && b[e + 1] != b'-') {
@@ -90,22 +140,22 @@ fn scientific(x: Decimal, mask: String, e: u64) -> Result[String, String] {
         return Error("format syntax")
     }
     let places = e - std.order.min(e, dot + 1)
-    let mut digits = clone(x.whole)
-    string.push(mut digits, x.fraction)
-    let mut first = 0u64
-    while first < string.byte_len(digits) && string.as_bytes(digits)[first] == b'0' {
-        first += 1
-    }
-    let whole = string.byte_len(x.whole)
+    let l = layout(base)?
     let mut up = 0u64
     let mut down = 0u64
-    if whole > first {
-        up = (whole - first - 1) / dot * dot
-    } else if digits != "" {
-        down = ((first - whole) / dot + 1) * dot
+    if x.point > x.first {
+        up = (x.point - x.first - 1) / dot * dot
+    } else if !is_zero(x) {
+        let mut zeros = 0u64
+        while string.as_bytes(x.digits)[x.point + zeros] == b'0' {
+            zeros += 1
+        }
+        down = (zeros / dot + 1) * dot
     }
-    let mut mantissa = shifted(digits, whole + down, up, false)
-    if string.byte_len(rounded(mantissa, places).whole) > dot {
+    let mut mantissa = take x
+    shift(mut mantissa, down, up)
+    round(mut mantissa, places)
+    if mantissa.point - mantissa.first > dot {
         if down > 0 {
             down -= dot
         } else {
@@ -113,7 +163,8 @@ fn scientific(x: Decimal, mask: String, e: u64) -> Result[String, String] {
         }
         mantissa = decimal("1")?
     }
-    let mut out = fixed(mantissa, base)?
+    let mut out = string.new()
+    write_fixed(mut out, mantissa, base, l)
     string.push(mut out, string.slice(mask, e, e + 1))
     if down > 0 {
         string.push_char(mut out, '-')
@@ -124,7 +175,7 @@ fn scientific(x: Decimal, mask: String, e: u64) -> Result[String, String] {
     Ok(take out)
 }
 
-fn fraction(x: Decimal, mask: String, slash: u64, mut approx: bool) -> Result[String, String] {
+fn ratio(x: Decimal, mask: String, slash: u64, mut approx: bool) -> Result[String, String] {
     let b = string.as_bytes(mask)
     let n = list.len(b)
     let mixed = string.starts_with(mask, "# ")
@@ -156,22 +207,17 @@ fn fraction(x: Decimal, mask: String, slash: u64, mut approx: bool) -> Result[St
             return Error("format syntax")
         }
     }
-    let mut whole = 0u64
-    if x.whole != "" {
-        whole = int.parse_decimal_span(
-            string.as_bytes(x.whole),
-            0,
-            string.byte_len(x.whole),
-            999999999999999,
-        )
+    let mut units = 0u64
+    if x.first < x.point {
+        units = int.parse_decimal_span(string.as_bytes(x.digits), x.first, x.point, 999999999999999)
             ?=> |_| "number limit"
     }
     let mut part = 0u64
     let mut unit = 1u64
-    if string.byte_len(x.fraction) > 12 {
+    if x.last - x.point > 12 {
         return Error("number limit")
     }
-    for c in string.as_bytes(x.fraction) {
+    for c in string.as_bytes(fraction(x)) {
         part = part * 10 + int.widen(c - b'0')
         unit *= 10
     }
@@ -202,11 +248,11 @@ fn fraction(x: Decimal, mask: String, slash: u64, mut approx: bool) -> Result[St
     let mut out = ""
     if mixed {
         if num == den {
-            whole += 1
+            units += 1
             num = 0
         }
-        if whole > 0 || num == 0 {
-            string.push_uint(mut out, whole, 10, 0, '0')
+        if units > 0 || num == 0 {
+            string.push_uint(mut out, units, 10, 0, '0')
         }
         string.push_char(mut out, ' ')
         if num == 0 {
@@ -216,7 +262,7 @@ fn fraction(x: Decimal, mask: String, slash: u64, mut approx: bool) -> Result[St
             return Ok(take out)
         }
     } else {
-        num += whole * den
+        num += units * den
     }
     string.push_uint(mut out, num, 10, slash - start, ' ')
     string.push_char(mut out, '/')
@@ -228,29 +274,52 @@ fn fraction(x: Decimal, mask: String, slash: u64, mut approx: bool) -> Result[St
     Ok(take out)
 }
 
-fn render_number(
-    x: Decimal,
-    mask: String,
-    percent: u64,
-    mut approx: bool,
-) -> Result[String, String] {
+/// Writes `x` scaled by the mask's trailing commas and by `percent` into `out`.
+fn write_number(
+    mut out: Output,
+    take x: Decimal,
+    s: Section,
+    code: String,
+    sign: bool,
+) -> Result[(), String] {
+    let mask = string.slice(code, s.begin, s.end)
     let mut end = string.byte_len(mask)
     while end > 0 && string.as_bytes(mask)[end - 1] == b',' {
         end -= 1
     }
     let scale = (string.byte_len(mask) - end) * 3
-    let mut digits = clone(x.whole)
-    string.push(mut digits, x.fraction)
-    let value = shifted(digits, string.byte_len(x.whole) + percent * 2, scale, false)
+    if s.percent > 0 || scale > 0 {
+        shift(mut x, s.percent * 2, scale)
+    }
     let pattern = string.slice(mask, 0, end)
-    if let Some(slash) = string.find(pattern, 0, "/") {
-        return fraction(value, pattern, slash, mut approx)
+    let slash = string.find(pattern, 0, "/")
+    let mut special = slash
+    if special == None {
+        special = string.find(pattern, 0, "E")
     }
-    if let Some(e) = string.find(pattern, 0, "E") {
-        return scientific(value, pattern, e)
+    if special == None {
+        special = string.find(pattern, 0, "e")
     }
-    if let Some(e) = string.find(pattern, 0, "e") {
-        return scientific(value, pattern, e)
+    if let Some(at) = special {
+        let rendered = if slash != None {
+            ratio(x, pattern, at, mut out.approximate)?
+        } else {
+            scientific(take x, pattern, at)?
+        }
+        open_number(mut out, s, code, sign && nonzero(rendered))?
+        return emit(mut out, rendered)
     }
-    fixed(value, pattern)
+    let l = layout(pattern)?
+    round(mut x, l.places)
+    let size = fixed_size(x, pattern, l)
+    if size <= out.cap {
+        let literals = s.begin - s.first + string.byte_len(code) - s.end
+        string.reserve(mut out.text, size + string.byte_len(s.currency) + literals + 1)
+    }
+    open_number(mut out, s, code, sign && !is_zero(x))?
+    if size > out.cap - string.byte_len(out.text) {
+        return Error("result limit")
+    }
+    write_fixed(mut out.text, x, pattern, l)
+    Ok(())
 }
