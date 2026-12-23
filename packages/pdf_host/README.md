@@ -65,3 +65,37 @@ rotated region through the public calls. Its pixel checksum comes from the
 [recorded full-page comparison](../../pdf/README.md). The other laws cover
 cumulative limits, malformed replies, process failure and cleanup on the
 real clock.
+
+## Session workload
+
+Use only trusted fixtures. With the same read-only worker and local test
+policy as above, build and run from the workspace root on Linux x86-64.
+
+```bash
+hirsel build packages/pdf_host/bench --release --json \
+    --grant Args --grant Stdin --grant Stdout --grant Stderr --grant Clock --grant Tasks \
+    --grant 'Exec=target/pdf.hdata pdf' -o target/reader > target/reader.json
+target/reader '--hirsel-exec=target/pdf.hdata pdf' open < sample.pdf > facts.bin
+```
+
+The benchmark takes one raw PDF on stdin (up to 512 KiB, 40 pages).
+It writes complete results to stdout and work counters to stderr.
+The dependency lists Net because the session receives from pipes through
+the shared stream primitive. There is no network grant.
+
+* `open` emits the count and all page facts in the Open reply format.
+* `text` and `warm-text` emit the last page's mapped UTF-8. The warm
+  interval starts after opening. Both expect a nonempty mapped page.
+* `session` and `restart` concatenate mapped UTF-8 in page order.
+  The latter closes and opens a new worker for each successive page.
+* Use a 600 by 800 point page for the following selectors. `page` emits
+  the first page at scale 1. `region` emits the central half of each axis
+  at scale 2. `cut` produces the same rectangle from a full scale 2 render.
+  `preview` emits the page then the region. `repeat` emits the region twice.
+  Each result is 600 by 800 pixels of row-major RGBA.
+
+First output records when the first complete result is ready. The operation
+interval includes writing the bytes and excludes the final worker shutdown.
+Whole-process counters include startup and shutdown. For comparison use
+the same PDFium build and call the worker functions directly in a separate
+native program with the same page selection, tile grid and output format.

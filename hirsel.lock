@@ -171,6 +171,13 @@ pkg_v1.Lock(
             ),
             edges: ["std@1"],
         )),
+        ("local/pdf_sessions@0", LockRow(
+            kind: Member(
+                version: "0.0.0",
+                dir: "packages/pdf_host/bench",
+            ),
+            edges: ["hirsel.ai/image_core@1", "hirsel.ai/pdf@1", "hirsel.ai/pdf_host@1", "std@1"],
+        )),
         ("local/workbook_coordinates@0", LockRow(
             kind: Member(
                 version: "0.0.0",

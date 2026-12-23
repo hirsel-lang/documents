@@ -1,0 +1,138 @@
+fn begin(tasks: Tasks, e: Exec, clock: Clock, file: Bytes) -> reader.pdf.Document waits {
+    let limits = reader.pdf.Limits(
+        pages: 40,
+        frames: 41,
+        request_bytes: 1048576,
+        reply_bytes: 16777216,
+        visited_bytes: 100000000,
+        text_bytes: 65536,
+        pixels: 4000000,
+    )
+    let end = std.clock.deadline_after_ms(host.mono_ns(clock), 10000)
+    match reader.pdf.open(tasks, e, clock, end, file, limits) {
+        Ok(take doc) => take doc,
+        Error(_) => fail("open"),
+    }
+}
+
+fn bounds(mut b: Bytes, r: wire.frames.Box) {
+    list.put_word_be(mut b, float.to_bits32(r.left))
+    list.put_word_be(mut b, float.to_bits32(r.bottom))
+    list.put_word_be(mut b, float.to_bits32(r.right))
+    list.put_word_be(mut b, float.to_bits32(r.top))
+}
+
+fn facts(doc: reader.pdf.Document) -> Bytes {
+    let pages = reader.pdf.pages(doc)
+    let mut b: Bytes = list.new()
+    let count: u32 = int.narrow(list.len(pages))
+    list.put_word_be(mut b, count)
+    for p in pages {
+        list.put_word_be(mut b, float.to_bits32(p.width_pt))
+        list.put_word_be(mut b, float.to_bits32(p.height_pt))
+        list.push(mut b, p.rotation)
+        bounds(mut b, p.media)
+        bounds(mut b, p.visible)
+    }
+    take b
+}
+
+fn read_page(mut doc: reader.pdf.Document, page: u32) -> Bytes waits {
+    let Ok(Found(text)) = reader.pdf.text(mut doc, page) else {
+        fail("expected text")
+    }
+    clone(string.as_bytes(text))
+}
+
+fn render(mut doc: reader.pdf.Document, mode: String) -> Bytes waits {
+    let whole = image_core.image.Region(left: 0.0, top: 0.0, right: 100.0, bottom: 100.0)
+    let crop = image_core.image.Region(left: 25.0, top: 25.0, right: 75.0, bottom: 75.0)
+    let area = if mode == "region" {
+        crop
+    } else {
+        whole
+    }
+    let scale: f64 = if mode == "page" {
+        1.0
+    } else {
+        2.0
+    }
+    let mut picture = result.unwrap(reader.pdf.render(mut doc, 1, scale, area))
+    if mode != "cut" {
+        return replace(mut picture.raster.rgba, list.new())
+    }
+    // Same 600 by 800 point test page, first rendered at twice the scale.
+    assert(picture.raster.width == 1200 && picture.raster.height == 1600)
+    let mut pixels: Bytes = list.with_capacity(600 * 800 * 4)
+    for y in 400u64 .. 1200 {
+        let start = (y * 1200 + 300) * 4
+        list.append(mut pixels, list.slice(picture.raster.rgba, start, start + 2400))
+    }
+    take pixels
+}
+
+pub fn main(
+    argv: Args,
+    input: Stdin,
+    out: Stdout,
+    err: Stderr,
+    clock: Clock,
+    tasks: Tasks,
+    e: Exec,
+) -> Result[(), Exit] waits {
+    let mode = option.unwrap(args.get(argv, 0))
+    let mut file: Bytes = list.new()
+    loop {
+        let mut part: Bytes = list.with_capacity(8192)
+        let n = result.unwrap(stdin.read(input, mut part, Never))
+        if n == 0 {
+            break
+        }
+        assert(list.len(file) + n <= 524288)
+        list.append(mut file, list.slice(part, 0, n))
+    }
+    let mut start = host.mono_ns(clock)
+    let mut doc = begin(tasks, e, clock, file)
+    let count = list.len(reader.pdf.pages(doc))
+    let mut prior = 0u64
+    if mode == "warm-text" {
+        prior = 1
+        start = host.mono_ns(clock)
+    }
+    let times = if mode == "session" || mode == "restart" {
+        count
+    } else if mode == "preview" || mode == "repeat" {
+        2u64
+    } else {
+        1u64
+    }
+    let mut first = 0u64
+    let mut returned = 0u64
+    for i in 0u64 .. times {
+        if i > 0 && mode == "restart" {
+            result.unwrap(reader.pdf.finish(take doc))
+            doc = begin(tasks, e, clock, file)
+        }
+        let answer = match mode {
+            "open" => facts(doc),
+            "text" | "warm-text" => read_page(mut doc, int.narrow(count)),
+            "session" | "restart" => read_page(mut doc, int.narrow(i + 1)),
+            "page" | "cut" | "region" => render(mut doc, mode),
+            "preview" if i == 0 => render(mut doc, "page"),
+            "preview" | "repeat" => render(mut doc, "region"),
+            _ => fail("unknown selector"),
+        }
+        if i == 0 {
+            first = host.mono_ns(clock) - start
+        }
+        returned += list.len(answer)
+        result.unwrap(stdout.write_bytes(out, answer))
+    }
+    let elapsed = host.mono_ns(clock) - start
+    result.unwrap(reader.pdf.finish(take doc))
+    stderr.write(
+        err, "hirsel-perf {\"helpers\":[\"pdf\"],\"cache_hit\":false,\"prior_ops\":\(prior),\"returned_bytes\":\(returned),\"first_ns\":\(first),\"elapsed_ns\":\(elapsed)}\n",
+    )
+        ?=> |_| Exit(status: 74)
+    Ok(())
+}
