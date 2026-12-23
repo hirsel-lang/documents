@@ -10,6 +10,12 @@ pub type Limits {
     text_bytes: u64
 }
 
+/// Changes when a selection of the same file can hold something else. The second part follows
+/// `workbook` by itself. Raise the first when this reader changes a result.
+pub fn revision() -> String {
+    "xls/1.0.0 \(workbook.revision())"
+}
+
 pub fn limits() -> Limits {
     Limits(container: ole2.limits(), sheets: 4096, cells: 262144, text_bytes: 67108864)
 }

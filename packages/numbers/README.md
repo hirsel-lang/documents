@@ -114,6 +114,9 @@ limit. Four further limits apply cumulatively:
 A read checks the whole request before reserving output. A refused read
 leaves the book unchanged.
 
+Store `revision()` with a stored selection and read the file again when it differs.
+It joins this reader's own version and `workbook.revision()`.
+
 ## Checking the reader
 
 Run `hirsel test packages/numbers --all` in the workspace.

@@ -98,6 +98,9 @@ parser. The name is the requested central directory key. An unrelated
 worksheet remains readable. If required metadata has conflicting names,
 `xlsx.open` returns an error.
 
+Store `revision()` with a stored selection and read the file again when it differs.
+It joins this reader's own version and `workbook.revision()`.
+
 ## Workload
 
 Run `hirsel run packages/xlsx/bench --locked` from the workspace. Supply

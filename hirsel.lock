@@ -72,10 +72,10 @@ pkg_v1.Lock(
         ("hirsel.ai/plist@1", LockRow(
             kind: Published(
                 version: "1.0.0",
-                root: "sha256:e640dd0d6360bfcef668a76c7afbf10c83d4016f59892864b1602fb6c21fda99",
-                source: Git(url: "https://github.com/hirsel-lang/formats", rev: "ec548ea0aaa2f52af0f7c07788de7d48fe270f97", dir: Some("packages/plist")),
+                root: "sha256:b6f09edc9fed9ce888096297ba717daa1df558b8b885c1354d8f2ba6bf0e9741",
+                source: Git(url: "https://github.com/hirsel-lang/formats", rev: "9ed63ec15eccd557555ac38473aae77c9041784b", dir: Some("packages/plist")),
             ),
-            edges: ["hirsel.ai/xml@1", "std@1"],
+            edges: ["hirsel.ai/xml@2", "std@1"],
         )),
         ("hirsel.ai/proto@1", LockRow(
             kind: Published(
@@ -113,14 +113,6 @@ pkg_v1.Lock(
                 dir: "packages/xlsx",
             ),
             edges: ["hirsel.ai/archive@1", "hirsel.ai/opc@1", "hirsel.ai/workbook@1", "hirsel.ai/xml@2", "std@1"],
-        )),
-        ("hirsel.ai/xml@1", LockRow(
-            kind: Published(
-                version: "1.0.2",
-                root: "sha256:4dda57bcc24a6276363a30db711dce2c96b3e05bd3facdced8e94a8e2b2bc54e",
-                source: Via("hirsel.ai/plist@1"),
-            ),
-            edges: [],
         )),
         ("hirsel.ai/xml@2", LockRow(
             kind: Published(

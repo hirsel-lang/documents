@@ -76,6 +76,11 @@ The caller can lower both byte limits. The hard ceilings are 1024 UTF-8 bytes fo
 | `format syntax` | Malformed or unsupported pattern |
 | `no matching section` | No condition matched and no default section was supplied |
 
+`revision()` names the display code. The compiler derives it from that code and
+everything it calls, so it changes with them by itself. A comment or layout edit
+leaves it equal. A new compiler or a faster version of the same code can change it
+too. Compare the whole text.
+
 ### Display workload
 
 Pipe a single `s` or `d` into `hirsel run packages/workbook/display-bench --locked`. Both modes print every display as a line, exiting unsuccessfully on any miss or approximation. Mode `s` compiles ten format codes once and cycles through them. Mode `d` gives each code a unique quoted prefix and calls `display`. Both use 100000 consecutive values starting at 1.25 in Excel1900.

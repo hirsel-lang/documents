@@ -24,6 +24,9 @@ let part = xls.read(mut book, 0, area, xls.limits())?
 
 `xls.limits()` returns the default limits, which a caller can lower or raise.
 
+Store `revision()` with a stored selection and read the file again when it differs.
+It joins this reader's own version and `workbook.revision()`.
+
 ## Layers
 
 - `ole2` reads the compound file: allocation tables, the directory, and large and small streams. A stream is read only when its chain has the stated length and no sector of it belongs to another chain. Damage to one stream doesn't prevent reading the others. Sector counts stated in the header are not used, and a surplus table entry that leads outside the file is ignored once the table describes the whole file. A directory entry marked unallocated names nothing, but the entries linked from it are still reached.

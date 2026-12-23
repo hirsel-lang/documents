@@ -79,8 +79,10 @@ pub type Container: send {
     usage: Usage,
 }
 
+/// Changes when a selection of the same file can hold something else. The second part follows
+/// `workbook` by itself. Raise the first when this reader changes a result.
 pub fn revision() -> String {
-    "numbers-tables/1.2.0"
+    "numbers-tables/1.2.0 \(workbook.revision())"
 }
 
 pub fn defaults() -> Limits {
@@ -219,6 +221,18 @@ fn protection(entries: List[archive.zip.Member]) -> Result[(), Error] {
     Ok(())
 }
 
+fn contains(input: Bytes, name: Bytes) -> bool {
+    let end = list.len(input)
+    let mut at = 0u64
+    while let Some(i) = list.find_byte(input, at, end, name[0]) {
+        if list.starts_with(list.slice(input, i, end), name) {
+            return true
+        }
+        at = i + 1
+    }
+    false
+}
+
 /// Validates the ZIP before reading the property list and Index/*.iwa.
 /// No records escape if a later member fails CRC, framing or wire validation.
 pub fn open(take source: Source, caps: Limits) -> Result[Container, Error] waits {
@@ -231,7 +245,7 @@ pub fn open(take source: Source, caps: Limits) -> Result[Container, Error] waits
     if list.len(input) > outer.input_bytes {
         return Error(Archive(InputLimit))
     }
-    if list.find_slice(input, b"Index.zip") != None {
+    if contains(input, b"Index.zip") {
         outer.steps -= outer.steps / 2
     }
     let mut dir = archive.zip.directory(take input, outer, 0) ?=> |e| Archive(e)

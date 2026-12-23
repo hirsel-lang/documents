@@ -651,3 +651,10 @@ pub fn display(
 ) -> Display {
     render(value, compile(style, caps), system)
 }
+
+/// Names the code that turns a value and its format into text. Any change to it, or to what it
+/// calls, gives a new name, so a stored display can be recognised as old.
+pub fn revision() -> String {
+    let shown = code.describe(display)
+    "workbook/\(std.hex.encode(option.unwrap(code.revision(shown))))"
+}

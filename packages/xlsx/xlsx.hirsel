@@ -68,8 +68,10 @@ pub fn defaults() -> Limits {
     )
 }
 
+/// Changes when a selection of the same file can hold something else. The second part follows
+/// `workbook` by itself. Raise the first when this reader changes a result.
 pub fn revision() -> String {
-    "xlsx/1.2.0"
+    "xlsx/1.2.0 \(workbook.revision())"
 }
 
 pub fn sheets(book: Book) -> List[workbook.Sheet] {
