@@ -4,6 +4,7 @@ Hirsel libraries for reading documents. Each directory under `packages/` contain
 
 | Package | Purpose |
 | --- | --- |
+| [hirsel.ai/docx](packages/docx/) | Word document blocks, runs, tables and tracked changes (types so far, no reader yet) |
 | [hirsel.ai/opc](packages/opc/) | Office package content types and relationships |
 | [hirsel.ai/workbook](packages/workbook/) | Spreadsheet cell facts, A1 addresses and bounded selections |
 | [hirsel.ai/xls](packages/xls/) | Older binary Excel workbooks (`.xls`) |

@@ -1,0 +1,206 @@
+/// The markup vocabulary the package uses. Both mean the same document.
+pub type Form: key + codec + send = Transitional | Strict
+
+/// Which text to read where changes were tracked. Final accepts every
+/// change and Original rejects every change.
+pub type Choice: key + codec + send = Final | Original
+
+/// A note or comment ID is the one its mark carries in the text.
+pub type Place: key + codec + send =
+    Body
+    | Header
+    | Footer
+    | Footnote(String)
+    | Endnote(String)
+    | Comment(String)
+
+pub type Target: key + codec + send =
+    Part(String, Option[String])
+    | External(String)
+    | Bookmark(String)
+    | Unresolved(String)
+
+pub type Link: codec + send {
+    at: u64,
+    target: Target
+}
+
+/// The instruction is reported and never evaluated. Runs that point here
+/// hold the result stored in the file, which may be stale.
+pub type Field: codec + send {
+    at: u64,
+    instruction: String
+}
+
+pub type ChangeKind: key + codec + send = Inserted | Deleted | MovedHere | MovedAway | Reformatted
+
+pub type Change: codec + send {
+    at: u64,
+    kind: ChangeKind,
+    author: Option[String],
+    date: Option[String],
+    text: String
+}
+
+/// Content inside a content control has `first <= at <= last`. While
+/// `placeholder` is set, that content is a prompt and not an answer.
+pub type Control: codec + send {
+    first: u64,
+    last: u64,
+    tag: Option[String],
+    title: Option[String],
+    placeholder: bool
+}
+
+pub type Reason: key + codec + send =
+    Picture
+    | Embedded
+    | Chart
+    | Equation
+    | ForeignContent
+    | Phonetic
+    | Alternative
+    | Unknown(String)
+
+/// Content that was present and not read.
+pub type Omission: codec + send {
+    at: u64,
+    reason: Reason,
+    target: Option[Target],
+    description: Option[String]
+}
+
+pub type BreakKind: key + codec + send = Line | Page | Column
+
+pub type Piece: codec + send =
+    Text(String)
+    | Tab
+    | Break(BreakKind)
+    | Symbol(String, u64)
+    | Mark(Place)
+    | TextBox(List[Block])
+    | LeftOut(u64)
+
+/// `link` and `field` index the lists of the story. `hidden` includes
+/// hiding that comes from a style.
+pub type Run: codec + send {
+    at: u64,
+    hidden: bool,
+    link: Option[u64],
+    field: Option[u64],
+    pieces: List[Piece]
+}
+
+/// Facts for the list label. The label itself is not counted out.
+pub type Numbering: codec + send {
+    list: String,
+    level: u64,
+    format: Option[String],
+    pattern: Option[String]
+}
+
+/// `heading` is 1 to 9 from the outline level, direct or through styles.
+pub type Paragraph: codec + send {
+    at: u64,
+    style: Option[String],
+    style_name: Option[String],
+    heading: Option[u64],
+    numbering: Option[Numbering],
+    runs: List[Run]
+}
+
+/// Anchor carries the rows and columns it covers. Follower carries the
+/// row and column of its anchor.
+pub type Merge: key + codec + send = Single | Anchor(u64, u64) | Follower(u64, u64)
+
+/// `column` counts grid columns from zero. `width` is in grid columns.
+pub type Cell: codec + send {
+    at: u64,
+    column: u64,
+    width: u64,
+    merge: Merge,
+    blocks: List[Block]
+}
+
+pub type Row: codec + send {
+    at: u64,
+    header: bool,
+    hidden: bool,
+    cells: List[Cell]
+}
+
+pub type Table: codec + send {
+    at: u64,
+    style: Option[String],
+    rows: List[Row]
+}
+
+pub type Block: codec + send = Words(Paragraph) | Grid(Table) | Skipped(u64)
+
+/// `at` is the zero-based ordinal of the element's start tag in `part`,
+/// in document order with the root at 0. A part with several notes gives
+/// one story per note, and their ordinals share that part's count.
+pub type Story: codec + send {
+    part: String,
+    place: Place,
+    choice: Choice,
+    blocks: List[Block],
+    links: List[Link],
+    fields: List[Field],
+    changes: List[Change],
+    controls: List[Control],
+    omissions: List[Omission]
+}
+
+/// Plain text of a paragraph: tabs as U+0009 and every break as U+000A.
+/// Hidden runs are included only on request. Text boxes, symbols, marks
+/// and omitted content add nothing.
+pub fn text(p: Paragraph, hidden: bool) -> String {
+    let mut out = ""
+    for run in p.runs {
+        if run.hidden && !hidden {
+            continue
+        }
+        for piece in run.pieces {
+            match piece {
+                Text(part) => string.push(mut out, part),
+                Tab => string.push(mut out, "\t"),
+                Break(_) => string.push(mut out, "\n"),
+                _ => {},
+            }
+        }
+    }
+    take out
+}
+
+/// The cell whose content fills a grid position, following a merge to its
+/// anchor. None outside the row's cells or for an inconsistent merge.
+pub fn cell_at(table: Table, row: u64, column: u64) -> Option[View[Cell]] in table noalloc {
+    if row >= list.len(table.rows) {
+        return None
+    }
+    for cell in table.rows[row].cells {
+        if column < cell.column || column - cell.column >= cell.width {
+            continue
+        }
+        let Follower(top, left) = cell.merge else {
+            return Some(cell)
+        }
+        if top > row || top >= list.len(table.rows) {
+            return None
+        }
+        for anchor in table.rows[top].cells {
+            if anchor.column != left {
+                continue
+            }
+            let Anchor(rows, columns) = anchor.merge else {
+                return None
+            }
+            if row - top < rows && column >= left && column - left < columns {
+                return Some(anchor)
+            }
+        }
+        return None
+    }
+    None
+}

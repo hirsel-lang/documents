@@ -1,0 +1,78 @@
+fn run(at: u64, hidden: bool, take pieces: List[docx.Piece]) -> docx.Run {
+    docx.Run(at: at, hidden: hidden, link: None, field: None, pieces: take pieces)
+}
+
+fn paragraph(at: u64, take runs: List[docx.Run]) -> docx.Paragraph {
+    docx.Paragraph(
+        at: at,
+        style: None,
+        style_name: None,
+        heading: None,
+        numbering: None,
+        runs: take runs,
+    )
+}
+
+fn cell(at: u64, column: u64, width: u64, merge: docx.Merge) -> docx.Cell {
+    docx.Cell(
+        at: at,
+        column: column,
+        width: width,
+        merge: merge,
+        blocks: [Words(paragraph(at + 1, []))],
+    )
+}
+
+fn row(at: u64, take cells: List[docx.Cell]) -> docx.Row {
+    docx.Row(at: at, header: false, hidden: false, cells: take cells)
+}
+
+@test
+fn fragments_join_and_hidden_text_is_opt_in() -> Result[(), ()] {
+    let p = paragraph(
+        1,
+        [
+            run(2, false, [Text("Bo"), LeftOut(0)]),
+            run(3, true, [Text("x"), Tab]),
+            run(4, false, [Text("lt"), Tab, Text("M6"), Break(Line), Text("steel")]),
+        ],
+    )
+    assert(docx.text(p, false) == "Bolt\tM6\nsteel")
+    assert(docx.text(p, true) == "Box\tlt\tM6\nsteel")
+    Ok(())
+}
+
+@test
+fn merged_positions_lead_to_their_anchor() -> Result[(), ()] {
+    let table = docx.Table(
+        at: 0,
+        style: None,
+        rows: [
+            row(1, [cell(2, 0, 1, Single), cell(4, 1, 2, Anchor(2, 2))]),
+            row(6, [cell(7, 0, 1, Single), cell(9, 1, 2, Follower(0, 1))]),
+            row(11, [cell(12, 1, 1, Follower(0, 1)), cell(14, 2, 1, Follower(7, 2))]),
+        ],
+    )
+    let expected: List[
+        (u64, u64, Option[u64]),
+    ] = [
+        (0, 0, Some(2)),
+        (0, 2, Some(4)),
+        (0, 3, None),
+        (1, 0, Some(7)),
+        (1, 1, Some(4)),
+        (1, 2, Some(4)),
+        (2, 0, None),
+        (2, 1, None),
+        (2, 2, None),
+        (3, 0, None),
+    ]
+    for (line, column, want) in expected {
+        let got = match docx.cell_at(table, line, column) {
+            Some(found) => Some(found.at),
+            None => None,
+        }
+        assert(got == want)
+    }
+    Ok(())
+}

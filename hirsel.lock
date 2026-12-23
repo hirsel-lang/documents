@@ -9,6 +9,13 @@ pkg_v1.Lock(
             ),
             edges: ["std@1"],
         )),
+        ("hirsel.ai/docx@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "packages/docx",
+            ),
+            edges: ["std@1"],
+        )),
         ("hirsel.ai/opc@1", LockRow(
             kind: Member(
                 version: "1.0.0",
