@@ -1,0 +1,39 @@
+pkg_v1.Package(
+    name: "hirsel.ai/pdf_host",
+    version: "1.0.0",
+    min_hirsel: "0.6.0",
+    description: Some("Session-based PDF page facts, text and rendering."),
+    charge: ChargeV1,
+    sources: [("pdf.hirsel", "pdf")],
+    dependencies: [
+        (
+            "image_core",
+            Published(
+                package: "hirsel.ai/image_core",
+                major: 1,
+                root: "sha256:de532e89d1b698d5eb9ac3e9baa0ab704550e4b32dd9442d0b6eefac4aab345b",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/codecs",
+                    rev: "f5f7bc3a0d451e6bb2dafb3d3f2ee68c84d612d4",
+                    dir: Some("image_core"),
+                ),
+                authority: [],
+            ),
+        ),
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+        ("wire", Path(package: "hirsel.ai/pdf", major: 1, path: "../pdf", authority: [])),
+    ],
+    tests: Some(Tests(
+        sources: [("laws.hirsel", "tests")],
+        root_limit: Some(134217728),
+        grants: [Tasks, Clock, Exec(policy: "target/pdf-peer.hdata", profiles: ["pdf"]), ReadOnlyDir("pdf/records")],
+        runs: [
+            ("hirsel.ai/pdf_host@1/tests/page_text_and_region", TestRun(
+                grant_change: Some(ReplaceNonDir([Tasks, Clock, Exec(policy: "target/pdf.hdata", profiles: ["pdf"])])),
+            )),
+            ("hirsel.ai/pdf_host@1/tests/document_budgets", TestRun(
+                grant_change: Some(ReplaceNonDir([Tasks, Clock, Exec(policy: "target/pdf.hdata", profiles: ["pdf"])])),
+            )),
+        ],
+    )),
+)

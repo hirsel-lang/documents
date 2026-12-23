@@ -1,0 +1,52 @@
+fn read(input: Stdin, n: u64) -> Bytes waits {
+    let mut data: Bytes = list.new()
+    while list.len(data) < n {
+        let mut part: Bytes = list.with_capacity(n - list.len(data))
+        let got = result.unwrap(stdin.read(input, mut part, Never))
+        assert(got > 0)
+        list.append(mut data, list.slice(part, 0, got))
+    }
+    take data
+}
+
+fn reply(out: Stdout, hex: String) waits {
+    result.unwrap(stdout.write_bytes(out, result.unwrap(std.hex.decode_string(hex))))
+}
+
+pub fn main(input: Stdin, out: Stdout, err: Stderr, clock: Clock) -> Result[(), Exit] waits {
+    let request = read(input, 28)
+    let mode = request[27]
+    if mode == b'f' {
+        let mut noise: Bytes = list.with_capacity(262144)
+        list.fill(mut noise, 262144, 120)
+        result.unwrap(stderr.write_bytes(err, noise))
+    }
+    reply(
+        out,
+        "000000410101010000000000000001000000000000000000000000014120000041200000000000000000000000412000004120000000000000000000004120000041200000",
+    )
+    if mode == b'e' {
+        return Error(Exit(status: 7))
+    }
+    if mode == b'd' || mode == b'i' {
+        std.clock.sleep_ns(clock, 60000000000)
+        return Ok(())
+    }
+    let _ = read(input, 35)
+    match mode {
+        b'h' => std.clock.sleep_ns(clock, 60000000000),
+        b'c' => fail("worker failure"),
+        b's' => reply(out, "0000001501"),
+        b'l' => reply(out, "ffffffff"),
+        b'w' => reply(out, "00000015010102000000000000000300000000000000000001"),
+        b'x' => reply(out, "0000001601010200000000000000020000000000000000000100"),
+        b'f' => reply(out, "00000015010102000000000000000200000000000000000001"),
+        _ => fail("unknown request"),
+    }
+    if mode == b's' {
+        return Ok(())
+    }
+    let mut eof: Bytes = list.with_capacity(1)
+    assert(result.unwrap(stdin.read(input, mut eof, Never)) == 0)
+    Ok(())
+}
