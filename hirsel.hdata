@@ -3,6 +3,8 @@ pkg_v1.Workspace(
         "packages/docx",
         "packages/opc",
         "packages/opc/bench",
+        "packages/pdf",
+        "packages/pdf/bench",
         "packages/workbook",
         "packages/workbook/bench",
         "packages/xls",

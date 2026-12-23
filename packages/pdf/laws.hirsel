@@ -1,0 +1,197 @@
+fn bytes_of(hex: String) -> Bytes {
+    result.unwrap(std.hex.decode_string(hex))
+}
+
+fn reject(req: frames.Request, data: Bytes) {
+    let Error(Protocol) = frames.decode(req.expected, data) else {
+        fail("accepted invalid reply")
+    }
+}
+
+// Fixed-size payloads must reject every shorter prefix and any suffix.
+fn boundaries(req: frames.Request, data: Bytes) {
+    for n in 0u64 .. list.len(data) {
+        reject(req, list.slice(data, 0, n))
+    }
+    let mut longer = clone(data)
+    list.push(mut longer, 0)
+    reject(req, longer)
+}
+
+@test
+fn request_fields_and_limits() -> Result[(), ()] {
+    let r = result.unwrap(frames.open_request([37], 40, 1024, 24))
+    assert(r.body == bytes_of("010101000000000000000100000000000004000000002825"))
+    let t = result
+        .unwrap(frames.text_request(0x102030405060708, 2, 4, 0x1234, 0x1122334455667788, 31))
+    assert(t.body == bytes_of("01010201020304050607081122334455667788000000020000000000001234"))
+    let Error(Over(Limit(RequestBytes, 23, 24))) = frames.open_request([37], 40, 1024, 23) else {
+        fail("did not charge header")
+    }
+    let Error(Over(Limit(RequestBytes, 30, 31))) = frames.text_request(2, 3, 4, 0, 0, 30) else {
+        fail("short request budget")
+    }
+    let Error(BadRequest) = frames.text_request(1, 1, 1, 0, 0, 31) else {
+        fail("reused open id")
+    }
+    let Error(BadRequest) = frames.text_request(2, 0, 1, 0, 0, 31) else {
+        fail("page zero")
+    }
+    Ok(())
+}
+
+@test
+fn rotated_geometry() -> Result[(), ()] {
+    let r = result.unwrap(frames.open_request([], 1, 6000, 23))
+    // Visible [-10,20,390,620] in [-20,-30,410,640], rotated clockwise.
+    let data = bytes_of(
+        "01010100000000000000010000000000000015b5000000014416000043c8000001c1a00000c1f0000043cd000044200000c120000041a0000043c30000441b0000",
+    )
+    let reply = result.unwrap(frames.decode(r.expected, data))
+    assert(reply.visited == 5557)
+    let Opened(pages) = reply.answer else {
+        fail("valid page refused")
+    }
+    let page = pages[0]
+    assert(float.eq(page.width_pt, 600.0) && float.eq(page.height_pt, 400.0))
+    assert(
+        page.rotation == 1
+            && float.eq(page.media.bottom, -30.0)
+            && float.eq(page.visible.left, -10.0),
+    )
+    boundaries(r, data)
+    // Header, excessive visits, page count, size, rotation, box order and containment.
+    let offsets: List[u64] = [0, 1, 2, 10, 11, 12, 23, 24, 32, 33, 49, 61]
+    for offset in offsets {
+        let mut bad = clone(data)
+        bad[offset] = 255
+        reject(r, bad)
+    }
+    let mut bad = clone(data)
+    bad[32] = 0
+    reject(r, bad)
+    list.set_word_be(mut bad, 33, 0xff800000u32)
+    bad[32] = 1
+    reject(r, bad)
+    list.set_word_be(mut bad, 33, 0x7fc00000u32)
+    reject(r, bad)
+    let zero = bytes_of("010101000000000000000100000000000000000000000000")
+    reject(r, zero)
+    Ok(())
+}
+
+@test
+fn text_and_mapping() -> Result[(), ()] {
+    let r = result.unwrap(frames.text_request(2, 1, 2, 3, 5, 31))
+    let mut body = bytes_of("0101020000000000000002000000000000000005")
+    for invalid in [
+        b"",
+        b"\x00",
+        b"\x00\xc0\x80",
+        b"\x00\xed\xa0\x80",
+        b"\x00\xe2\x82",
+        b"\x00abcd",
+        b"\x01a",
+        b"\x02a",
+        b"\x03",
+    ] {
+        let mut bad = clone(body)
+        list.append(mut bad, invalid)
+        reject(r, bad)
+    }
+    list.push(mut body, 1)
+    let Read(Empty) = result.unwrap(frames.decode(r.expected, body)).answer else {
+        fail("empty")
+    }
+    boundaries(r, body)
+    body[20] = 2
+    let Read(Unmappable) = result.unwrap(frames.decode(r.expected, body)).answer else {
+        fail("mapping")
+    }
+    body[20] = 0
+    list.append(mut body, b"\xe2\x82\xac")
+    let Read(Found(value)) = result.unwrap(frames.decode(r.expected, body)).answer else {
+        fail("unicode")
+    }
+    assert(value == "€")
+    body[10] = 3
+    reject(r, body)
+    body[10] = 2
+    body[19] = 6
+    reject(r, body)
+    Ok(())
+}
+
+fn final_answer(req: frames.Request, data: Bytes, want: frames.Refusal) {
+    let Final(why) = result.unwrap(frames.decode(req.expected, data)).answer else {
+        fail("expected final")
+    }
+    assert(why == want)
+    boundaries(req, data)
+}
+
+@test
+fn terminal_and_retryable_errors() -> Result[(), ()] {
+    let r = result.unwrap(frames.open_request([], 1, 100, 23))
+    let mut body = bytes_of("010101000000000000000101000000000000000001")
+    final_answer(r, body, Damaged)
+    body[20] = 2
+    final_answer(r, body, Protected)
+    body[20] = 3
+    final_answer(r, body, Unsupported)
+    let reasons: List[u8] = [0, 4, 5, 6, 7, 255]
+    for reason in reasons {
+        body[20] = reason
+        reject(r, body)
+    }
+    body[11] = 2
+    reject(r, body)
+    body[20] = 1
+    let Passing(Allocation) = result.unwrap(frames.decode(r.expected, body)).answer else {
+        fail("allocation")
+    }
+    body[20] = 2
+    let Passing(Internal) = result.unwrap(frames.decode(r.expected, body)).answer else {
+        fail("internal")
+    }
+    boundaries(r, body)
+    let valid = result.unwrap(frames.text_request(2, 1, 2, 7, 100, 31))
+    let missing = result.unwrap(frames.text_request(2, 3, 2, 7, 100, 31))
+    let no_page = bytes_of("0101020000000000000002010000000000000000050000000300000002")
+    final_answer(missing, no_page, NoPage(3, 2))
+    reject(valid, no_page)
+    reject(missing, bytes_of("0101020000000000000002010000000000000000050000000300000001"))
+    reject(missing, bytes_of("010102000000000000000200000000000000000001"))
+    final_answer(valid, bytes_of("010102000000000000000201000000000000000007"), Extraction)
+    Ok(())
+}
+
+@test
+fn limit_matches_request() -> Result[(), ()] {
+    let r = result.unwrap(frames.open_request([], 1, 100, 23))
+    let mut data = bytes_of(
+        "0101010000000000000001010000000000000000060200000000000000010000000000000002",
+    )
+    final_answer(r, data, Limit(Pages, 1, 2))
+    data[21] = 3
+    reject(r, data)
+    data[29] = 100
+    reject(r, data)
+    data[37] = 101
+    final_answer(r, data, Limit(VisitedBytes, 100, 101))
+    data[30] = 1
+    reject(r, data)
+    data[30] = 0
+    data[21] = 255
+    reject(r, data)
+    let t = result.unwrap(frames.text_request(2, 1, 2, 7, 100, 31))
+    let mut text = bytes_of(
+        "0101020000000000000002010000000000000000060400000000000000070000000000000008",
+    )
+    final_answer(t, text, Limit(TextBytes, 7, 8))
+    text[37] = 12
+    reject(t, text)
+    text[37] = 7
+    reject(t, text)
+    Ok(())
+}

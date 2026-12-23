@@ -1,0 +1,316 @@
+// Body codec. The session owns the outer u32 length and cumulative accounting.
+pub const MAX_INPUT: u64 = 26214400
+
+pub const MAX_PAGES: u32 = 65536
+
+pub const MAX_TEXT: u64 = 16777216
+
+pub type Box: send + codec {
+    left: f32,
+    bottom: f32,
+    right: f32,
+    top: f32
+}
+
+pub type Page: send + codec {
+    width_pt: f32,
+    height_pt: f32,
+    rotation: u8,
+    media: Box,
+    visible: Box
+}
+
+pub type Text: send + codec = Found(String) | Empty | Unmappable
+
+pub type Budget: key + send + codec = InputBytes | Pages | VisitedBytes | TextBytes | RequestBytes
+
+pub type Refusal: key + send + codec =
+    Damaged
+    | Protected
+    | Unsupported
+    | NoPage(u32, u32)
+    | Limit(Budget, u64, u64)
+    | Extraction
+
+pub type Failure: key + send = Protocol | Allocation | Internal
+
+pub type Answer: send = Opened(List[Page]) | Read(Text) | Final(Refusal) | Passing(Failure)
+
+pub type Reply: send {
+    visited: u64,
+    answer: Answer
+}
+
+type Operation = Open(u32) | TextPage(u32, u32, u64)
+
+pub opaque type Expected {
+    id: u64,
+    visits: u64,
+    op: Operation
+}
+
+pub type Request {
+    body: Bytes,
+    expected: Expected
+}
+
+pub type EncodeError: key = BadRequest | Over(Refusal)
+
+fn header(op: u8, id: u64, visits: u64, size: u64) -> Bytes {
+    let mut body: Bytes = list.with_capacity(size)
+    list.push(mut body, 1)
+    list.push(mut body, 1)
+    list.push(mut body, op)
+    list.put_word_be(mut body, id)
+    list.put_word_be(mut body, visits)
+    take body
+}
+
+pub fn open_request(
+    input: Bytes,
+    pages: u32,
+    visits: u64,
+    remaining: u64,
+) -> Result[Request, EncodeError] {
+    let n = list.len(input)
+    if n > MAX_INPUT {
+        return Error(Over(Limit(InputBytes, MAX_INPUT, n)))
+    }
+    if n + 23 > remaining {
+        return Error(Over(Limit(RequestBytes, remaining, n + 23)))
+    }
+    let cap = if pages > MAX_PAGES {
+        MAX_PAGES
+    } else {
+        pages
+    }
+    let mut body = header(1, 1, visits, n + 23)
+    list.put_word_be(mut body, cap)
+    list.append(mut body, input)
+    Ok(Request(body: take body, expected: Expected(id: 1, visits, op: Open(cap))))
+}
+
+pub fn text_request(
+    id: u64,
+    page: u32,
+    count: u32,
+    max_bytes: u64,
+    visits: u64,
+    remaining: u64,
+) -> Result[Request, EncodeError] {
+    if id < 2 || page == 0 || count == 0 || count > MAX_PAGES {
+        return Error(BadRequest)
+    }
+    if 31 > remaining {
+        return Error(Over(Limit(RequestBytes, remaining, 31)))
+    }
+    let cap = if max_bytes > MAX_TEXT {
+        MAX_TEXT
+    } else {
+        max_bytes
+    }
+    let mut body = header(2, id, visits, 31)
+    list.put_word_be(mut body, page)
+    list.put_word_be(mut body, cap)
+    Ok(Request(body: take body, expected: Expected(id, visits, op: TextPage(page, count, cap))))
+}
+
+fn number(mut c: std.cursor.Cursor) -> Result[f32, std.cursor.Error] {
+    let bits: u32 = std.cursor.take_be(mut c)?
+    let x = float.from_bits32(bits)
+    if !std.float.is_finite(x) {
+        return Error(Invalid)
+    }
+    Ok(x)
+}
+
+fn rect(mut c: std.cursor.Cursor) -> Result[Box, std.cursor.Error] {
+    let left = number(mut c)?
+    let bottom = number(mut c)?
+    let right = number(mut c)?
+    let top = number(mut c)?
+    if left >= right || bottom >= top {
+        return Error(Invalid)
+    }
+    Ok(Box(left, bottom, right, top))
+}
+
+fn fact(mut c: std.cursor.Cursor) -> Result[Page, std.cursor.Error] {
+    let width_pt = number(mut c)?
+    let height_pt = number(mut c)?
+    let rotation: u8 = std.cursor.take_be(mut c)?
+    let media = rect(mut c)?
+    let visible = rect(mut c)?
+    let w = visible.right - visible.left
+    let h = visible.top - visible.bottom
+    let swapped = rotation == 1 || rotation == 3
+    if rotation > 3
+        || visible.left < media.left
+        || visible.bottom < media.bottom
+        || visible.right > media.right
+        || visible.top > media.top
+        || !float.eq(
+            width_pt,
+            if swapped {
+                h
+            } else {
+                w
+            },
+        )
+        || !float.eq(
+            height_pt,
+            if swapped {
+                w
+            } else {
+                h
+            },
+        ) {
+        return Error(Invalid)
+    }
+    Ok(Page(width_pt, height_pt, rotation, media, visible))
+}
+
+fn success(mut c: std.cursor.Cursor, op: Operation) -> Result[Answer, std.cursor.Error] {
+    match op {
+        Open(cap) => {
+            let count: u32 = std.cursor.take_be(mut c)?
+            let n: u64 = int.widen(count)
+            if count == 0 || count > cap || std.cursor.remaining(c) != n * 41 {
+                return Error(Invalid)
+            }
+            let mut pages: List[Page] = list.with_capacity(n)
+            for _ in 0u64 .. n {
+                list.push(mut pages, fact(mut c)?)
+            }
+            Ok(Opened(take pages))
+        },
+        TextPage(page, count, cap) => {
+            if page > count {
+                return Error(Invalid)
+            }
+            let tag: u8 = std.cursor.take_be(mut c)?
+            let n = std.cursor.remaining(c)
+            match tag {
+                0 => {
+                    if n == 0 || n > cap {
+                        return Error(Invalid)
+                    }
+                    let data = std.cursor.take_bytes(mut c, n)?
+                    let text = string.from_utf8(clone(data)) ?=> |_| Invalid
+                    Ok(Read(Found(take text)))
+                },
+                1 => Ok(Read(Empty)),
+                2 => Ok(Read(Unmappable)),
+                _ => Error(Invalid),
+            }
+        },
+    }
+}
+
+fn exceeded(
+    mut c: std.cursor.Cursor,
+    expected: Expected,
+    visited: u64,
+) -> Result[Refusal, std.cursor.Error] {
+    let kind: u8 = std.cursor.take_be(mut c)?
+    let allowed: u64 = std.cursor.take_be(mut c)?
+    let asked: u64 = std.cursor.take_be(mut c)?
+    if asked <= allowed {
+        return Error(Invalid)
+    }
+    if kind == 3 && allowed == expected.visits && asked - visited <= MAX_INPUT {
+        // The helper reports the first refused read, at most one file long.
+        if let TextPage(page, count, _) = expected.op {
+            if page > count {
+                return Error(Invalid)
+            }
+        }
+        return Ok(Limit(VisitedBytes, allowed, asked))
+    }
+    match expected.op {
+        Open(cap) => {
+            if kind == 2 && allowed == int.widen(cap) && asked <= 2147483647 {
+                return Ok(Limit(Pages, allowed, asked))
+            }
+        },
+        TextPage(page, count, cap) => {
+            if kind == 4 && page <= count && allowed == cap && asked - allowed <= 4 {
+                return Ok(Limit(TextBytes, allowed, asked))
+            }
+        },
+    }
+    Error(Invalid)
+}
+
+fn refusal(
+    mut c: std.cursor.Cursor,
+    expected: Expected,
+    visited: u64,
+) -> Result[Refusal, std.cursor.Error] {
+    let reason: u8 = std.cursor.take_be(mut c)?
+    if reason == 6 {
+        return exceeded(mut c, expected, visited)
+    }
+    match expected.op {
+        Open(_) => match reason {
+            1 => Ok(Damaged),
+            2 => Ok(Protected),
+            3 => Ok(Unsupported),
+            _ => Error(Invalid),
+        },
+        TextPage(page, count, _) => {
+            if page > count {
+                let asked: u32 = std.cursor.take_be(mut c)?
+                let actual: u32 = std.cursor.take_be(mut c)?
+                if reason == 5 && visited == 0 && asked == page && actual == count {
+                    return Ok(NoPage(asked, actual))
+                }
+            } else if reason == 7 {
+                return Ok(Extraction)
+            }
+            Error(Invalid)
+        },
+    }
+}
+
+fn parse(expected: Expected, body: Bytes) -> Result[Reply, std.cursor.Error] {
+    let mut c = std.cursor.new(body)
+    let version: u8 = std.cursor.take_be(mut c)?
+    let codec_id: u8 = std.cursor.take_be(mut c)?
+    let op: u8 = std.cursor.take_be(mut c)?
+    let id: u64 = std.cursor.take_be(mut c)?
+    let status: u8 = std.cursor.take_be(mut c)?
+    let visited: u64 = std.cursor.take_be(mut c)?
+    let wanted: u8 = match expected.op {
+        Open(_) => 1,
+        TextPage(_, _, _) => 2
+    }
+    if version != 1
+        || codec_id != 1
+        || op != wanted
+        || id != expected.id
+        || visited > expected.visits {
+        return Error(Invalid)
+    }
+    let answer: Answer = match status {
+        0 => success(mut c, expected.op)?,
+        1 => Final(refusal(mut c, expected, visited)?),
+        2 => {
+            let reason: u8 = std.cursor.take_be(mut c)?
+            match reason {
+                1 => Passing(Allocation),
+                2 => Passing(Internal),
+                _ => return Error(Invalid),
+            }
+        },
+        _ => return Error(Invalid),
+    }
+    std.cursor.end(c)?
+    Ok(Reply(visited, answer: take answer))
+}
+
+/// A protocol error invalidates the session, including any apparent partial result.
+pub fn decode(expected: Expected, body: Bytes) -> Result[Reply, Failure] {
+    let reply = parse(expected, body) ?=> |_| Protocol
+    Ok(take reply)
+}

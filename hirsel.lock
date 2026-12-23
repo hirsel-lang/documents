@@ -23,6 +23,13 @@ pkg_v1.Lock(
             ),
             edges: ["hirsel.ai/archive@1", "hirsel.ai/xml@1", "std@1"],
         )),
+        ("hirsel.ai/pdf@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "packages/pdf",
+            ),
+            edges: ["std@1"],
+        )),
         ("hirsel.ai/workbook@1", LockRow(
             kind: Member(
                 version: "1.0.0",
@@ -51,6 +58,13 @@ pkg_v1.Lock(
                 dir: "packages/opc/bench",
             ),
             edges: ["hirsel.ai/archive@1", "hirsel.ai/opc@1", "hirsel.ai/xml@1", "std@1"],
+        )),
+        ("local/pdf_frames@0", LockRow(
+            kind: Member(
+                version: "0.0.0",
+                dir: "packages/pdf/bench",
+            ),
+            edges: ["hirsel.ai/pdf@1", "std@1"],
         )),
         ("local/workbook_coordinates@0", LockRow(
             kind: Member(

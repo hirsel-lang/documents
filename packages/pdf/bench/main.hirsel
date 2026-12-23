@@ -1,0 +1,124 @@
+// Feed the recorded request stream followed by the corresponding worker output.
+// Verify each byte of the request and all fields of the typed answer.
+fn frame(mut c: std.cursor.Cursor) -> View[Bytes] in source(c) {
+    result.unwrap(std.cursor.take_frame(mut c, U32Be, 2048))
+}
+
+fn check_box(b: pdf.frames.Box, l: f32, bottom: f32, r: f32, top: f32) {
+    assert(float.eq(b.left, l) && float.eq(b.bottom, bottom))
+    assert(float.eq(b.right, r) && float.eq(b.top, top))
+}
+
+fn check_pages(pages: List[pdf.frames.Page]) {
+    assert(list.len(pages) == 2)
+    let a = pages[0]
+    assert(a.rotation == 1 && float.eq(a.width_pt, 600.0) && float.eq(a.height_pt, 400.0))
+    check_box(a.media, -20.0, -30.0, 410.0, 640.0)
+    check_box(a.visible, -10.0, 20.0, 390.0, 620.0)
+    let b = pages[1]
+    assert(b.rotation == 0 && float.eq(b.width_pt, 400.0) && float.eq(b.height_pt, 600.0))
+    check_box(b.media, 0.0, 0.0, 400.0, 600.0)
+    check_box(b.visible, 0.0, 0.0, 400.0, 600.0)
+}
+
+fn replay(mut c: std.cursor.Cursor, mapping: bool) -> u64 {
+    let open = frame(mut c)
+    let file = list.slice(open, 23, list.len(open))
+    let req = result.unwrap(pdf.frames.open_request(file, 40, 10000000, 2048))
+    assert(req.body == open)
+    let mut requests: List[pdf.frames.Request] = list.new()
+    list.push(mut requests, take req)
+    let pages: List[u32] = [1, 2, 3, 1, 1]
+    let caps: List[u64] = [500, 500, 100, 7, 8]
+    let n = if mapping {
+        2u64
+    } else {
+        5u64
+    }
+    for i in 0u64 .. n {
+        let t = result
+            .unwrap(pdf.frames.text_request(i + 2, pages[i], 2, caps[i], 9000000 - i * 1000000, 31))
+        assert(t.body == frame(mut c))
+        list.push(mut requests, take t)
+    }
+    let mut visited = 0u64
+    for i in 0u64 .. n + 1 {
+        let reply = result.unwrap(pdf.frames.decode(requests[i].expected, frame(mut c)))
+        visited += reply.visited
+        match reply.answer {
+            Opened(facts) => {
+                assert(i == 0 && reply.visited >= list.len(file))
+                check_pages(facts)
+            },
+            Read(Unmappable) => assert(mapping && i == 1),
+            Read(Found(text)) => assert(!mapping && (i == 1 || i == 5) && text == "Bolt €"),
+            Read(Empty) => assert(i == 2),
+            Final(NoPage(3, 2)) => assert(i == 3),
+            Final(Limit(TextBytes, 7, 8)) => assert(i == 4),
+            _ => fail("unexpected reply"),
+        }
+    }
+    visited
+}
+
+fn subset(mut c: std.cursor.Cursor) -> u64 {
+    let open = frame(mut c)
+    let file = list.slice(open, 23, list.len(open))
+    let req = result.unwrap(pdf.frames.open_request(file, 40, 10000000, 2048))
+    assert(req.body == open)
+    let t = result.unwrap(pdf.frames.text_request(2, 1, 1, 4, 9000000, 31))
+    assert(t.body == frame(mut c))
+    let first = result.unwrap(pdf.frames.decode(req.expected, frame(mut c)))
+    let Opened(pages) = first.answer else {
+        fail("subset page")
+    }
+    assert(list.len(pages) == 1)
+    let p = pages[0]
+    assert(p.rotation == 0 && float.eq(p.width_pt, 430.0) && float.eq(p.height_pt, 670.0))
+    check_box(p.media, -20.0, -30.0, 410.0, 640.0)
+    check_box(p.visible, -20.0, -30.0, 410.0, 640.0)
+    let second = result.unwrap(pdf.frames.decode(t.expected, frame(mut c)))
+    let Read(Found(text)) = second.answer else {
+        fail("subset text")
+    }
+    assert(text == "\u{1f600}")
+    first.visited + second.visited
+}
+
+fn denied(mut c: std.cursor.Cursor, why: pdf.frames.Refusal) -> u64 {
+    let open = frame(mut c)
+    let file = list.slice(open, 23, list.len(open))
+    let req = result.unwrap(pdf.frames.open_request(file, 40, 10000000, 2048))
+    assert(req.body == open)
+    let reply = result.unwrap(pdf.frames.decode(req.expected, frame(mut c)))
+    let Final(reason) = reply.answer else {
+        fail("unexpected open result")
+    }
+    assert(reason == why)
+    reply.visited
+}
+
+pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
+    let mut data: Bytes = list.new()
+    loop {
+        let mut part: Bytes = list.with_capacity(4096)
+        let n = stdin.read(input, mut part, Never) ?=> |_| Exit(status: 74)
+        if n == 0 {
+            break
+        }
+        if n + list.len(data) > 8192 {
+            return Error(Exit(status: 65))
+        }
+        list.append(mut data, list.slice(part, 0, n))
+    }
+    let mut c = std.cursor.new(data)
+    let mut visited = replay(mut c, false)
+    visited += replay(mut c, true)
+    visited += subset(mut c)
+    visited += denied(mut c, Damaged)
+    visited += denied(mut c, Protected)
+    visited += denied(mut c, Unsupported)
+    result.unwrap(std.cursor.end(c))
+    stdout.write(out, "visited \(visited)\n") ?=> |_| Exit(status: 74)
+    Ok(())
+}
