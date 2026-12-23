@@ -32,6 +32,24 @@ pub fn main(input: Stdin, out: Stdout, err: Stderr, clock: Clock) -> Result[(), 
         std.clock.sleep_ns(clock, 60000000000)
         return Ok(())
     }
+    // Each numeric mode alters a single alpha byte, except the valid control.
+    if mode >= 128 {
+        let bad: u64 = int.widen(mode - 128)
+        let request = read(input, 59)
+        let width: u32 = list.word_be(request, 43)
+        let height: u32 = list.word_be(request, 47)
+        let count: u64 = int.widen(width * height)
+        assert(count == 100 || count == 25 || count == 4)
+        let mut frame: Bytes = list.new()
+        list.put_word_be(mut frame, 20u32 + width * height * 4)
+        list.append(mut frame, result.unwrap(std.hex.decode_string("0101030000000000000002000000000000000000")))
+        for i in 0u64 .. count {
+            list.append(mut frame, b"\x00\xfe\x80")
+            list.push(mut frame, if i == bad { 254u8 } else { 255u8 })
+        }
+        result.unwrap(stdout.write_bytes(out, frame))
+        return Ok(())
+    }
     let _ = read(input, 35)
     match mode {
         b'h' => std.clock.sleep_ns(clock, 60000000000),
