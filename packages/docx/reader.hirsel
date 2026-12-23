@@ -1,0 +1,369 @@
+/// `xml` applies to each part and `elements` to its element count. The
+/// others apply to each read. `facts` covers links, fields, changes,
+/// controls, omissions and note marks together. The archive's own
+/// budget adds up over the whole document.
+pub type Limits {
+    xml: xml.Limits,
+    elements: u64,
+    blocks: u64,
+    text_bytes: u64,
+    nesting: u64,
+    facts: u64
+}
+
+pub fn defaults() -> Limits {
+    Limits(
+        xml: xml.Limits(
+            max_bytes: 16777216,
+            max_depth: 256,
+            max_attributes: 128,
+            max_name_bytes: 1024,
+            max_steps: 134217728,
+        ),
+        elements: 1000000,
+        blocks: 200000,
+        text_bytes: 16777216,
+        nesting: 32,
+        facts: 100000,
+    )
+}
+
+pub type Limit: key = PartBytes | Elements | Blocks | TextBytes | Nesting | Facts
+
+/// Invalid carries the part and the ordinal of the element. NotWord
+/// carries the main part's content type. Unsupported carries a part and
+/// the namespace it says a reader must know.
+pub type Error =
+    Package(opc.Error)
+    | Archive(String, archive.limits.Error)
+    | Xml(String, xml.Error)
+    | NotWord(String)
+    | Invalid(String, u64)
+    | Unsupported(String, String)
+    | StyleLoop(String)
+    | Exceeded(Limit, u64)
+
+pub type Kind: key + codec + send = Main | Headers | Footers | Footnotes | Endnotes | Comments
+
+pub type Source: codec + send {
+    kind: Kind,
+    part: String
+}
+
+/// `visited` counts the expanded bytes of the parts this read went through.
+/// `form` is the vocabulary of the part itself.
+pub type Reading: codec + send {
+    form: Form,
+    stories: List[Story],
+    visited: u64
+}
+
+pub opaque type Document {
+    dir: archive.zip.Directory,
+    caps: Limits,
+    styles: Styles,
+    sources: List[Source],
+    unread: List[opc.Relationship],
+    notes: Map[String, bool],
+    visited: u64
+}
+
+const REL: String = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+
+const REL_STRICT: String = "http://purl.oclc.org/ooxml/officeDocument/relationships/"
+
+fn role(link: opc.Relationship) -> String {
+    for base in ([REL, REL_STRICT] : List[String]) {
+        if string.starts_with(link.kind, base) {
+            return string
+                .from(string.slice(link.kind, string.byte_len(base), string.byte_len(link.kind)))
+        }
+    }
+    ""
+}
+
+fn main_type(mime: String) -> bool {
+    match mime {
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+            | "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml"
+            | "application/vnd.ms-word.document.macroEnabled.main+xml"
+            | "application/vnd.ms-word.template.macroEnabledTemplate.main+xml" => true,
+        _ => false,
+    }
+}
+
+/// Find the main part by relationship and read styles and list
+/// definitions. No text, media or macro part is read.
+pub fn open(take dir: archive.zip.Directory, caps: Limits) -> Result[Document, Error] waits {
+    let mut dir = take dir
+    let types = opc.content_types(mut dir, caps.xml) ?=> |e| Package(e)
+    let root = opc.relationships(mut dir, None, caps.xml) ?=> |e| Package(e)
+    let mut visited = opc.visited(types) + root.visited
+    let mut main: Option[String] = None
+    let mut unread: List[opc.Relationship] = list.new()
+    for link in root.links {
+        if role(link) == "officeDocument" {
+            if let Internal(part, _) = link.target {
+                if option.is_some(main) {
+                    return Error(Package(Duplicate("_rels/.rels")))
+                }
+                main = Some(string.from(part))
+                continue
+            }
+        }
+        list.push(mut unread, clone(link))
+    }
+    let Some(take part) = main else {
+        return Error(NotWord(""))
+    }
+    let mime = option.unwrap_or(opc.content_type(types, part), "")
+    if !main_type(mime) {
+        return Error(NotWord(take mime))
+    }
+    let links = opc.relationships(mut dir, Some(string.from(part)), caps.xml) ?=> |e| Package(e)
+    visited += links.visited
+    let mut styles = no_styles()
+    let mut sources: List[Source] = [Source(kind: Main, part: take part)]
+    for link in links.links {
+        let what = role(link)
+        if let Internal(path, _) = link.target {
+            let kind = match what {
+                "header" => Some(Headers),
+                "footer" => Some(Footers),
+                "footnotes" => Some(Footnotes),
+                "endnotes" => Some(Endnotes),
+                "comments" => Some(Comments),
+                _ => None,
+            }
+            if let Some(k) = kind {
+                let source = Source(kind: k, part: string.from(path))
+                let mut known_part = false
+                for other in sources {
+                    known_part = known_part || other.part == path
+                }
+                if !known_part {
+                    list.push(mut sources, take source)
+                }
+                continue
+            }
+            if what == "styles" {
+                let (take t, size) = load(mut dir, path, "w:styles", caps)?
+                visited += size
+                read_styles(t, mut styles)?
+                continue
+            }
+            if what == "numbering" {
+                let (take t, size) = load(mut dir, path, "w:numbering", caps)?
+                visited += size
+                read_lists(t, mut styles)?
+                continue
+            }
+        }
+        if what != "hyperlink" {
+            list.push(mut unread, clone(link))
+        }
+    }
+    Ok(Document(
+        dir: take dir,
+        caps: caps,
+        styles: take styles,
+        sources: take sources,
+        unread: take unread,
+        notes: map.new(),
+        visited: visited,
+    ))
+}
+
+/// Expanded bytes that open went through.
+pub fn visited(doc: Document) -> u64 {
+    doc.visited
+}
+
+/// The body first, then the other text parts in relationship order.
+pub fn sources(doc: Document) -> List[Source] {
+    clone(doc.sources)
+}
+
+/// Parts and external targets of the package and the main document that
+/// no read goes through, such as media, macros, themes and settings.
+pub fn unread(doc: Document) -> List[opc.Relationship] {
+    clone(doc.unread)
+}
+
+fn root_name(kind: Kind) -> String {
+    match kind {
+        Main => "w:document",
+        Headers => "w:hdr",
+        Footers => "w:ftr",
+        Footnotes => "w:footnotes",
+        Endnotes => "w:endnotes",
+        Comments => "w:comments",
+    }
+}
+
+fn entry_name(kind: Kind) -> String {
+    match kind {
+        Footnotes => "w:footnote",
+        Endnotes => "w:endnote",
+        _ => "w:comment",
+    }
+}
+
+fn place_of(kind: Kind, id: String) -> Place {
+    match kind {
+        Main => Body,
+        Headers => Header,
+        Footers => Footer,
+        Footnotes => Footnote(string.from(id)),
+        Endnotes => Endnote(string.from(id)),
+        Comments => Comment(string.from(id)),
+    }
+}
+
+/// Read one part in the chosen version. Notes and comments give one story
+/// each. The result exists only after the whole part passed its checks.
+pub fn read(mut doc: Document, source: Source, choice: Choice) -> Result[Reading, Error] waits {
+    let caps = doc.caps
+    let (take t, size) = load(mut doc.dir, source.part, root_name(source.kind), caps)?
+    let rels = opc.relationships(mut doc.dir, Some(string.from(source.part)), caps.xml)
+        ?=> |e| Package(e)
+    let mut visited = size + rels.visited
+    let mut stories: List[Story] = list.new()
+    let mut w = Walk(
+        story: blank(source, choice, Body),
+        fields: list.new(),
+        seen: list.new(),
+        blocks: 0,
+        text: 0,
+        depth: 0,
+        table_vanish: None,
+    )
+    match source.kind {
+        Main => {
+            let mut i = 1u64
+            while i < t.nodes[0].end {
+                match name(t, i) {
+                    "w:body" => tell(t, doc, rels.links, i, mut w)?,
+                    "w:background" => {},
+                    _ => {
+                        let what = string.from(name(t, i))
+                        let _ = left_out(mut w, i, Unknown(take what), None, None)
+                    },
+                }
+                i = t.nodes[i].end
+            }
+            visited += resolve_notes(mut doc, mut w)?
+            list.push(mut stories, core.replace(mut w.story, blank(source, choice, Body)))
+        },
+        Headers | Footers => {
+            w.story.place = place_of(source.kind, "")
+            tell(t, doc, rels.links, 0, mut w)?
+            visited += resolve_notes(mut doc, mut w)?
+            list.push(mut stories, core.replace(mut w.story, blank(source, choice, Body)))
+        },
+        _ => {
+            let mut i = 1u64
+            while i < t.nodes[0].end {
+                let here = i
+                i = t.nodes[i].end
+                if name(t, here) != entry_name(source.kind) {
+                    return Error(Invalid(string.from(source.part), here))
+                }
+                let Some(id) = attr(t, here, "w:id") else {
+                    return Error(Invalid(string.from(source.part), here))
+                }
+                // Separator lines are stored as notes and rarely hold text.
+                if let Some(form) = attr(t, here, "w:type") {
+                    let mut text = ""
+                    plain(t, here, mut text)
+                    if form != "normal" && string.trim_ascii(text) == "" {
+                        continue
+                    }
+                }
+                w.story = blank(source, choice, place_of(source.kind, id))
+                list.clear(mut w.seen)
+                tell(t, doc, rels.links, here, mut w)?
+                visited += resolve_notes(mut doc, mut w)?
+                let done = core.replace(mut w.story, blank(source, choice, Body))
+                list.push(mut stories, take done)
+            }
+        },
+    }
+    Ok(Reading(form: t.form, stories: take stories, visited: visited))
+}
+
+fn blank(source: Source, choice: Choice, take place: Place) -> Story {
+    Story(
+        part: string.from(source.part),
+        place: take place,
+        choice: choice,
+        blocks: list.new(),
+        links: list.new(),
+        fields: list.new(),
+        changes: list.new(),
+        controls: list.new(),
+        omissions: list.new(),
+    )
+}
+
+fn tell(
+    t: Tree,
+    doc: Document,
+    rels: List[opc.Relationship],
+    at: u64,
+    mut w: Walk,
+) -> Result[(), Error] {
+    list.clear(mut w.fields)
+    let mut i = at + 1
+    while i < t.nodes[at].end {
+        survey(t, i, at, mut w, doc.caps)?
+        i = t.nodes[i].end
+    }
+    let s = Input(t: view t, styles: view doc.styles, rels: view rels, caps: view doc.caps)
+    let found = contents(s, mut w, at)?
+    closed(t, w, at)?
+    for take block in take found {
+        list.push(mut w.story.blocks, take block)
+    }
+    Ok(())
+}
+
+// Only IDs are needed. A notes part is read once, and only when marked.
+fn resolve_notes(mut doc: Document, mut w: Walk) -> Result[u64, Error] waits {
+    let mut size = 0u64
+    let seen = core.replace(mut w.seen, list.new())
+    for mark in seen {
+        let (kind, id) = match mark.place {
+            Footnote(id) => (Footnotes, string.from(id)),
+            Endnote(id) => (Endnotes, string.from(id)),
+            Comment(id) => (Comments, string.from(id)),
+            _ => continue,
+        }
+        let group = entry_name(kind)
+        if !map.contains(doc.notes, group) {
+            let mut path: Option[String] = None
+            for source in doc.sources {
+                if source.kind == kind {
+                    path = Some(string.from(source.part))
+                }
+            }
+            if let Some(part) = path {
+                let (take t, n) = load(mut doc.dir, part, root_name(kind), doc.caps)?
+                size += n
+                let mut i = 1u64
+                while i < t.nodes[0].end {
+                    if let Some(found) = attr(t, i, "w:id") {
+                        map.insert(mut doc.notes, "\(group) \(found)", true)
+                    }
+                    i = t.nodes[i].end
+                }
+            }
+            map.insert(mut doc.notes, string.from(group), true)
+        }
+        if !map.contains(doc.notes, "\(group) \(id)") {
+            let _ = left_out(mut w, mark.at, MissingNote(clone(mark.place)), None, None)
+            facts(w, doc.caps)?
+        }
+    }
+    Ok(size)
+}

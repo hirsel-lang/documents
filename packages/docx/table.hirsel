@@ -1,0 +1,302 @@
+type Above {
+    row: u64,
+    column: u64,
+    width: u64,
+    cell: u64,
+    last: u64
+}
+
+fn table(s: Input, mut w: Walk, at: u64) -> Result[Option[Table], Error] {
+    let t = s.t
+    let styles = s.styles
+    let mut out = Table(at: at, style: None, rows: list.new())
+    let outer = w.table_vanish
+    let mut style = styles.table
+    if let Some(p) = properties(t, at, "w:tblPr", w.story.choice) {
+        if let Some(take id) = value(t, p, "w:tblStyle") {
+            match map.get(styles.index, id) {
+                Some(n) if styles.all[n].kind == "table" => {
+                    style = Some(n)
+                },
+                _ => {
+                    let _ = left_out(mut w, at, MissingStyle(string.from(id)), None, None)
+                    facts(w, s.caps)?
+                },
+            }
+            out.style = Some(take id)
+        }
+    }
+    w.table_vanish = None
+    if let Some(n) = style {
+        w.table_vanish = styles.all[n].vanish
+        if let Some(missing) = styles.all[n].missing {
+            let _ = left_out(mut w, at, MissingStyle(string.from(missing)), None, None)
+            facts(w, s.caps)?
+        }
+    }
+    let mut above: List[Above] = list.new()
+    let removed = rows(s, mut w, at, mut out, mut above)?
+    w.table_vanish = outer
+    if removed && list.len(out.rows) == 0 {
+        return Ok(None)
+    }
+    Ok(Some(take out))
+}
+
+// Content between rows or cells that isn't one of them.
+fn stray(s: Input, mut w: Walk, at: u64) -> Result[(), Error] {
+    let label = name(s.t, at)
+    if !silent(label) {
+        let _ = left_out(mut w, at, Unknown(string.from(label)), None, None)
+    }
+    facts(w, s.caps)
+}
+
+fn rows(
+    s: Input,
+    mut w: Walk,
+    at: u64,
+    mut out: Table,
+    mut above: List[Above],
+) -> Result[bool, Error] {
+    let t = s.t
+    let mut removed = false
+    let mut i = at + 1
+    while i < t.nodes[at].end {
+        let here = i
+        i = t.nodes[i].end
+        let label = name(t, here)
+        match label {
+            "w:tr" => {
+                if let Some(p) = child(t, here, "w:trPr") {
+                    if gone(t, p, w.story.choice) {
+                        removed = true
+                        continue
+                    }
+                }
+                row(s, mut w, here, mut out, mut above)?
+            },
+            "w:sdt" => {
+                if let Some(c) = child(t, here, "w:sdtContent") {
+                    removed = rows(s, mut w, c, mut out, mut above)? || removed
+                }
+            },
+            "mc:AlternateContent" => {
+                if let Some(c) = branch(t, here) {
+                    removed = rows(s, mut w, c, mut out, mut above)? || removed
+                }
+            },
+            _ => {
+                if dropped(label, w.story.choice) {
+                    removed = true
+                } else if wrapper(label) {
+                    removed = rows(s, mut w, here, mut out, mut above)? || removed
+                } else {
+                    stray(s, mut w, here)?
+                }
+            },
+        }
+    }
+    Ok(removed)
+}
+
+fn row(
+    s: Input,
+    mut w: Walk,
+    at: u64,
+    mut out: Table,
+    mut above: List[Above],
+) -> Result[(), Error] {
+    let t = s.t
+    let mut line = Row(at: at, header: false, hidden: false, cells: list.new())
+    let mut column = 0u64
+    if let Some(p) = properties(t, at, "w:trPr", w.story.choice) {
+        line.header = toggle(t, p, "w:tblHeader")? == Some(true)
+        line.hidden = toggle(t, p, "w:hidden")? == Some(true)
+        column = option.unwrap_or(count(t, p, "w:gridBefore")?, 0)
+    }
+    cells(s, mut w, at, mut out, mut line, mut column, mut above)?
+    list.push(mut out.rows, take line)
+    Ok(())
+}
+
+fn cells(
+    s: Input,
+    mut w: Walk,
+    at: u64,
+    mut out: Table,
+    mut line: Row,
+    mut column: u64,
+    mut above: List[Above],
+) -> Result[(), Error] {
+    let t = s.t
+    let mut i = at + 1
+    while i < t.nodes[at].end {
+        let here = i
+        i = t.nodes[i].end
+        let label = name(t, here)
+        match label {
+            "w:tc" => {
+                if let Some(p) = child(t, here, "w:tcPr") {
+                    if gone(t, p, w.story.choice) {
+                        continue
+                    }
+                }
+                cell(s, mut w, here, mut out, mut line, mut column, mut above)?
+            },
+            "w:sdt" => {
+                if let Some(c) = child(t, here, "w:sdtContent") {
+                    cells(s, mut w, c, mut out, mut line, mut column, mut above)?
+                }
+            },
+            "mc:AlternateContent" => {
+                if let Some(c) = branch(t, here) {
+                    cells(s, mut w, c, mut out, mut line, mut column, mut above)?
+                }
+            },
+            _ => {
+                if dropped(label, w.story.choice) {
+                    continue
+                }
+                if wrapper(label) {
+                    cells(s, mut w, here, mut out, mut line, mut column, mut above)?
+                } else {
+                    stray(s, mut w, here)?
+                }
+            },
+        }
+    }
+    Ok(())
+}
+
+type Join: key = Apart | Restart | Continue
+
+fn joins(t: Tree, at: u64, key: String) -> Join {
+    let Some(i) = child(t, at, key) else {
+        return Apart
+    }
+    match attr(t, i, "w:val") {
+        Some("restart") => Restart,
+        _ => Continue,
+    }
+}
+
+// A tracked merge stores the state on both sides of the change.
+fn vertical(t: Tree, at: u64, choice: Choice) -> Join {
+    if let Some(p) = child(t, at, "w:tcPr") {
+        if let Some(m) = child(t, p, "w:cellMerge") {
+            let key = if choice == Final {
+                "w:vMerge"
+            } else {
+                "w:vMergeOrig"
+            }
+            return match attr(t, m, key) {
+                Some("rest") => Restart,
+                Some("cont") => Continue,
+                _ => Apart,
+            }
+        }
+    }
+    match properties(t, at, "w:tcPr", choice) {
+        Some(p) => joins(t, p, "w:vMerge"),
+        None => Apart,
+    }
+}
+
+fn cell(
+    s: Input,
+    mut w: Walk,
+    at: u64,
+    mut out: Table,
+    mut line: Row,
+    mut column: u64,
+    mut above: List[Above],
+) -> Result[(), Error] {
+    let t = s.t
+    spend(mut w.blocks, 1, Blocks, s.caps.blocks)?
+    let here = list.len(out.rows)
+    let left = column
+    let mut width = 1u64
+    let mut across = Apart
+    if let Some(p) = properties(t, at, "w:tcPr", w.story.choice) {
+        width = option.unwrap_or(count(t, p, "w:gridSpan")?, 1)
+        across = joins(t, p, "w:hMerge")
+    }
+    if width == 0 {
+        width = 1
+    }
+    column += width
+    let down = vertical(t, at, w.story.choice)
+    let mut merge = Single
+    let mut settled = false
+    if let Continue = across {
+        let n = list.len(line.cells)
+        if n != 0 && line.cells[n - 1].column + line.cells[n - 1].width == left {
+            let (top, first) = match line.cells[n - 1].merge {
+                Follower(r, c) => (r, c),
+                _ => (here, line.cells[n - 1].column),
+            }
+            if top == here {
+                let mut k = 0u64
+                while k < n {
+                    if line.cells[k].column == first {
+                        line.cells[k].merge = match line.cells[k].merge {
+                            Anchor(r, c) => Anchor(r, c + width),
+                            _ => Anchor(1, line.cells[k].width + width),
+                        }
+                    }
+                    k += 1
+                }
+            }
+            merge = Follower(top, first)
+            settled = true
+        }
+    }
+    if !settled {
+        let mut slot: Option[u64] = None
+        let mut k = 0u64
+        while k < list.len(above) {
+            if above[k].column == left {
+                slot = Some(k)
+            }
+            k += 1
+        }
+        let mut anchored = false
+        if let Continue = down {
+            if let Some(k) = slot {
+                if above[k].width == width && above[k].last + 1 == here {
+                    let a = above[k]
+                    above[k].last = here
+                    let found = out.rows[a.row].cells[a.cell].merge
+                    out.rows[a.row].cells[a.cell].merge = match found {
+                        Anchor(r, c) => Anchor(r + 1, c),
+                        _ => Anchor(2, width),
+                    }
+                    merge = Follower(a.row, left)
+                    anchored = true
+                }
+            }
+        }
+        // A continuation with nothing to continue starts a cell of its own.
+        if !anchored && down != Apart {
+            let start = Above(
+                row: here,
+                column: left,
+                width: width,
+                cell: list.len(line.cells),
+                last: here,
+            )
+            if let Some(k) = slot {
+                above[k] = start
+            } else {
+                list.push(mut above, start)
+            }
+        }
+    }
+    let inside = contents(s, mut w, at)?
+    list.push(
+        mut line.cells,
+        Cell(at: at, column: left, width: width, merge: merge, blocks: take inside),
+    )
+    Ok(())
+}

@@ -1,0 +1,986 @@
+type OpenField {
+    field: u64,
+    result: bool
+}
+
+type Seen {
+    place: Place,
+    at: u64
+}
+
+type Walk {
+    story: Story,
+    fields: List[OpenField],
+    seen: List[Seen],
+    blocks: u64,
+    text: u64,
+    depth: u64,
+    table_vanish: Option[bool]
+}
+
+// What a run inherits from the paragraph and the link around it.
+type Around {
+    vanish: Option[bool],
+    link: Option[u64]
+}
+
+type Flow {
+    out: List[Block],
+    held: Option[Paragraph]
+}
+
+scoped type Input {
+    t: View[Tree],
+    styles: View[Styles],
+    rels: View[List[opc.Relationship]],
+    caps: View[Limits]
+}
+
+fn spend(mut used: u64, more: u64, limit: Limit, cap: u64) -> Result[(), Error] {
+    if more > cap || used > cap - more {
+        return Error(Exceeded(limit, cap))
+    }
+    used += more
+    Ok(())
+}
+
+fn facts(w: Walk, caps: Limits) -> Result[(), Error] {
+    let s = view w.story
+    let n = list.len(s.links)
+        + list.len(s.fields)
+        + list.len(s.changes)
+        + list.len(s.controls)
+        + list.len(s.omissions)
+        + list.len(w.seen)
+    if n > caps.facts {
+        return Error(Exceeded(Facts, caps.facts))
+    }
+    Ok(())
+}
+
+fn left_out(
+    mut w: Walk,
+    at: u64,
+    take reason: Reason,
+    take target: Option[Target],
+    take description: Option[String],
+) -> u64 {
+    let n = list.len(w.story.omissions)
+    list.push(
+        mut w.story.omissions,
+        Omission(at: at, reason: take reason, target: take target, description: take description),
+    )
+    n
+}
+
+fn linked(t: Tree, rels: List[opc.Relationship], at: u64, key: String) -> Option[Target] {
+    let Some(id) = attr(t, at, key) else {
+        return None
+    }
+    for rel in rels {
+        if rel.id == id {
+            return Some(
+                match rel.target {
+                    Internal(part, anchor) => Part(string.from(part), clone(anchor)),
+                    External(uri) => External(string.from(uri)),
+                },
+            )
+        }
+    }
+    Some(Unresolved(string.from(id)))
+}
+
+// The branch to read: the first choice this reader knows, or the fallback.
+fn branch(t: Tree, at: u64) -> Option[u64] {
+    let mut fallback: Option[u64] = None
+    let mut i = at + 1
+    while i < t.nodes[at].end {
+        match name(t, i) {
+            "mc:Choice" => {
+                if option.is_some(attr(t, i, "understood")) {
+                    return Some(i)
+                }
+            },
+            "mc:Fallback" => {
+                fallback = Some(i)
+            },
+            _ => {},
+        }
+        i = t.nodes[i].end
+    }
+    fallback
+}
+
+fn plain(t: Tree, at: u64, mut out: String) {
+    match name(t, at) {
+        "w:t" | "w:delText" | "m:t" => string.push(mut out, words(t, at)),
+        "w:tab" | "w:ptab" => string.push(mut out, "\t"),
+        "w:br" | "w:cr" => string.push(mut out, "\n"),
+        "w:noBreakHyphen" => string.push(mut out, "\u{2011}"),
+        "w:softHyphen" => string.push(mut out, "\u{00ad}"),
+        "w:pPr" | "w:rPr" | "w:rt" => {},
+        "mc:AlternateContent" => {
+            if let Some(i) = branch(t, at) {
+                plain(t, i, mut out)
+            }
+        },
+        _ => {
+            let mut i = at + 1
+            while i < t.nodes[at].end {
+                plain(t, i, mut out)
+                if name(t, i) == "w:p" && t.nodes[i].end < t.nodes[at].end {
+                    string.push(mut out, "\n")
+                }
+                i = t.nodes[i].end
+            }
+        },
+    }
+}
+
+// Changes, controls and unused branches are listed for the whole story
+// before the walk, so that the chosen version can't lose any of them.
+fn survey(t: Tree, at: u64, parent: u64, mut w: Walk, caps: Limits) -> Result[(), Error] {
+    let label = name(t, at)
+    if label == "mc:AlternateContent" {
+        let used = branch(t, at)
+        let mut i = at + 1
+        while i < t.nodes[at].end {
+            if used == Some(i) {
+                survey(t, i, at, mut w, caps)?
+            } else {
+                let what = match attr(t, i, "Requires") {
+                    Some(needs) => "\(name(t, i)) \(needs)",
+                    None => string.from(name(t, i)),
+                }
+                let _ = left_out(mut w, i, Alternative, None, Some(take what))
+            }
+            i = t.nodes[i].end
+        }
+        return facts(w, caps)
+    }
+    let kind = match label {
+        "w:ins" | "w:cellIns" => Some(Inserted),
+        "w:del" | "w:cellDel" => Some(Deleted),
+        "w:moveTo" => Some(MovedHere),
+        "w:moveFrom" => Some(MovedAway),
+        "w:rPrChange"
+            | "w:pPrChange"
+            | "w:tblPrChange"
+            | "w:trPrChange"
+            | "w:tcPrChange"
+            | "w:tblPrExChange"
+            | "w:cellMerge"
+            | "w:numberingChange" => Some((Reformatted : ChangeKind)),
+        _ => None,
+    }
+    if let Some(found) = kind {
+        let mut text = ""
+        let mut what = found
+        match name(t, parent) {
+            "w:rPr" => string.push(mut text, "\n"),
+            "w:trPr" => {
+                if found != Reformatted {
+                    plain(t, enclosing(t, parent, "w:tr"), mut text)
+                }
+            },
+            "w:tcPr" => {
+                if found != Reformatted {
+                    plain(t, enclosing(t, parent, "w:tc"), mut text)
+                }
+            },
+            "w:numPr" => {
+                what = Reformatted
+            },
+            _ => {
+                if found != Reformatted {
+                    plain(t, at, mut text)
+                }
+            },
+        }
+        spend(mut w.text, string.byte_len(text), TextBytes, caps.text_bytes)?
+        list.push(
+            mut w.story.changes,
+            Change(
+                at: at,
+                kind: what,
+                author: owned(t, at, "w:author"),
+                date: owned(t, at, "w:date"),
+                text: take text,
+            ),
+        )
+        if found == Reformatted {
+            return facts(w, caps)
+        }
+    }
+    if label == "w:sdt" {
+        let mut control = Control(
+            first: at,
+            last: t.nodes[at].end - 1,
+            tag: None,
+            title: None,
+            placeholder: false,
+        )
+        if let Some(p) = child(t, at, "w:sdtPr") {
+            control.tag = value(t, p, "w:tag")
+            control.title = value(t, p, "w:alias")
+            control.placeholder = toggle(t, p, "w:showingPlcHdr")? == Some(true)
+        }
+        list.push(mut w.story.controls, take control)
+    }
+    facts(w, caps)?
+    let mut i = at + 1
+    while i < t.nodes[at].end {
+        survey(t, i, at, mut w, caps)?
+        i = t.nodes[i].end
+    }
+    Ok(())
+}
+
+// Property lists are always direct children, right after the start tag.
+fn enclosing(t: Tree, at: u64, key: String) -> u64 {
+    let mut i = at
+    while i > 0 && (name(t, i) != key || t.nodes[i].end < t.nodes[at].end) {
+        i -= 1
+    }
+    i
+}
+
+// The properties of the chosen version: a tracked change keeps the old ones.
+fn properties(t: Tree, at: u64, key: String, choice: Choice) -> Option[u64] {
+    let Some(p) = child(t, at, key) else {
+        return None
+    }
+    if choice == Original {
+        if let Some(c) = child(t, p, "\(key)Change") {
+            return child(t, c, key)
+        }
+    }
+    Some(p)
+}
+
+fn gone(t: Tree, at: u64, choice: Choice) -> bool {
+    let mut i = at + 1
+    while i < t.nodes[at].end {
+        match name(t, i) {
+            "w:ins" | "w:moveTo" | "w:cellIns" => {
+                if choice == Original {
+                    return true
+                }
+            },
+            "w:del" | "w:moveFrom" | "w:cellDel" => {
+                if choice == Final {
+                    return true
+                }
+            },
+            _ => {},
+        }
+        i = t.nodes[i].end
+    }
+    false
+}
+
+fn dropped(label: String, choice: Choice) -> bool {
+    match label {
+        "w:ins" | "w:moveTo" => choice == Original,
+        "w:del" | "w:moveFrom" => choice == Final,
+        _ => false,
+    }
+}
+
+// Wrappers that add nothing of their own to the reading order.
+fn wrapper(label: String) -> bool {
+    match label {
+        "w:sdtContent"
+            | "w:customXml"
+            | "w:smartTag"
+            | "w:ins"
+            | "w:del"
+            | "w:moveFrom"
+            | "w:moveTo"
+            | "w:bdo"
+            | "w:dir"
+            | "mc:Choice"
+            | "mc:Fallback" => true,
+        _ => false,
+    }
+}
+
+// Markup with no content: properties, range marks and layout results.
+fn silent(label: String) -> bool {
+    match label {
+        "w:pPr"
+            | "w:rPr"
+            | "w:tblPr"
+            | "w:tblGrid"
+            | "w:tblPrEx"
+            | "w:trPr"
+            | "w:tcPr"
+            | "w:sdtPr"
+            | "w:sdtEndPr"
+            | "w:customXmlPr"
+            | "w:smartTagPr"
+            | "w:sectPr"
+            | "w:bookmarkStart"
+            | "w:bookmarkEnd"
+            | "w:proofErr"
+            | "w:permStart"
+            | "w:permEnd"
+            | "w:commentRangeStart"
+            | "w:commentRangeEnd"
+            | "w:moveFromRangeStart"
+            | "w:moveFromRangeEnd"
+            | "w:moveToRangeStart"
+            | "w:moveToRangeEnd"
+            | "w:customXmlInsRangeStart"
+            | "w:customXmlInsRangeEnd"
+            | "w:customXmlDelRangeStart"
+            | "w:customXmlDelRangeEnd"
+            | "w:customXmlMoveFromRangeStart"
+            | "w:customXmlMoveFromRangeEnd"
+            | "w:customXmlMoveToRangeStart"
+            | "w:customXmlMoveToRangeEnd"
+            | "w:lastRenderedPageBreak"
+            | "w:footnoteRef"
+            | "w:endnoteRef"
+            | "w:annotationRef"
+            | "w:separator"
+            | "w:continuationSeparator" => true,
+        _ => false,
+    }
+}
+
+fn deeper(mut w: Walk, caps: Limits) -> Result[(), Error] {
+    spend(mut w.depth, 1, Nesting, caps.nesting)
+}
+
+fn blocks(s: Input, mut w: Walk, at: u64, mut flow: Flow) -> Result[(), Error] {
+    let t = s.t
+    let mut i = at + 1
+    while i < t.nodes[at].end {
+        let here = i
+        i = t.nodes[i].end
+        let label = name(t, here)
+        match label {
+            "w:p" => paragraph(s, mut w, here, mut flow)?,
+            "w:tbl" => {
+                release(mut flow)
+                deeper(mut w, s.caps)?
+                if let Some(take grid) = table(s, mut w, here)? {
+                    spend(mut w.blocks, 1, Blocks, s.caps.blocks)?
+                    list.push(mut flow.out, Grid(take grid))
+                }
+                w.depth -= 1
+            },
+            "w:sdt" => {
+                if let Some(c) = child(t, here, "w:sdtContent") {
+                    blocks(s, mut w, c, mut flow)?
+                }
+            },
+            "mc:AlternateContent" => {
+                if let Some(c) = branch(t, here) {
+                    blocks(s, mut w, c, mut flow)?
+                }
+            },
+            _ => {
+                if silent(label) || dropped(label, w.story.choice) {
+                    continue
+                }
+                if wrapper(label) {
+                    blocks(s, mut w, here, mut flow)?
+                    continue
+                }
+                let reason = match label {
+                    "w:altChunk" => ForeignContent,
+                    "m:oMathPara" | "m:oMath" => Equation,
+                    _ => Unknown(string.from(label)),
+                }
+                let target = linked(t, s.rels, here, "r:id")
+                let n = left_out(mut w, here, take reason, take target, None)
+                facts(w, s.caps)?
+                release(mut flow)
+                list.push(mut flow.out, Skipped(n))
+            },
+        }
+    }
+    Ok(())
+}
+
+// A joined paragraph that finds no partner keeps its text on its own.
+fn release(mut flow: Flow) {
+    let held = core.replace(mut flow.held, None)
+    if let Some(take p) = held {
+        if list.len(p.runs) != 0 {
+            list.push(mut flow.out, Words(take p))
+        }
+    }
+}
+
+fn contents(s: Input, mut w: Walk, at: u64) -> Result[List[Block], Error] {
+    let mut flow = Flow(out: list.new(), held: None)
+    blocks(s, mut w, at, mut flow)?
+    release(mut flow)
+    let Flow(out: take out, held: _) = take flow
+    Ok(take out)
+}
+
+fn paragraph(s: Input, mut w: Walk, at: u64, mut flow: Flow) -> Result[(), Error] {
+    let t = s.t
+    let styles = s.styles
+    spend(mut w.blocks, 1, Blocks, s.caps.blocks)?
+    let mut p = Paragraph(
+        at: at,
+        style: None,
+        style_name: None,
+        heading: None,
+        numbering: None,
+        runs: list.new(),
+    )
+    let mut style = styles.paragraph
+    let mut outline: Option[u64] = None
+    let mut items: Option[String] = None
+    let mut level: Option[u64] = None
+    let props = properties(t, at, "w:pPr", w.story.choice)
+    if let Some(pp) = props {
+        if let Some(take id) = value(t, pp, "w:pStyle") {
+            match map.get(styles.index, id) {
+                Some(n) if styles.all[n].kind == "paragraph" => {
+                    style = Some(n)
+                    p.style_name = clone(styles.all[n].name)
+                },
+                _ => {
+                    let _ = left_out(mut w, at, MissingStyle(string.from(id)), None, None)
+                },
+            }
+            p.style = Some(take id)
+        }
+        outline = count(t, pp, "w:outlineLvl")?
+        if let Some(n) = child(t, pp, "w:numPr") {
+            if w.story.choice == Final || option.is_none(child(t, n, "w:ins")) {
+                items = value(t, n, "w:numId")
+                level = count(t, n, "w:ilvl")?
+            }
+        }
+    }
+    let mut vanish: Option[bool] = None
+    let mut list_style: Option[String] = None
+    if let Some(n) = style {
+        let found = view styles.all[n]
+        vanish = found.vanish
+        if let None = outline {
+            outline = found.outline
+        }
+        if let None = items {
+            items = clone(found.list)
+            list_style = clone(found.list_style)
+            if let None = level {
+                level = found.level
+            }
+        }
+        if let Some(missing) = found.missing {
+            let _ = left_out(mut w, at, MissingStyle(string.from(missing)), None, None)
+        }
+    }
+    if let Some(n) = outline {
+        if n < 9 {
+            p.heading = Some(n + 1)
+        }
+    }
+    if let Some(id) = items {
+        if id != "0" {
+            if option.is_none(abstract_of(styles, id)) {
+                let _ = left_out(mut w, at, MissingList(string.from(id)), None, None)
+            }
+            // A style's list finds its level through the style's own name.
+            let named = if option.is_some(list_style) && linked_level(styles, id, list_style) {
+                None
+            } else {
+                level
+            }
+            p.numbering = Some(numbering(styles, id, named, list_style))
+        }
+    }
+    facts(w, s.caps)?
+    let mut joined = false
+    if let Some(pp) = child(t, at, "w:pPr") {
+        if let Some(mark) = child(t, pp, "w:rPr") {
+            joined = gone(t, mark, w.story.choice)
+        }
+    }
+    let held = core.replace(mut flow.held, None)
+    if let Some(take before) = held {
+        if list.len(before.runs) != 0 {
+            p.at = before.at
+            let Paragraph(runs: take runs, ..) = take before
+            p.runs = take runs
+        }
+    }
+    let around = Around(vanish: vanish, link: None)
+    inline(s, mut w, at, around, mut p.runs)?
+    if joined {
+        flow.held = Some(take p)
+    } else {
+        list.push(mut flow.out, Words(take p))
+    }
+    Ok(())
+}
+
+fn linked_level(styles: Styles, id: String, style: Option[String]) -> bool {
+    let Some(found) = abstract_of(styles, id) else {
+        return false
+    }
+    for l in found.levels {
+        if option.is_some(l.style) && l.style == style {
+            return true
+        }
+    }
+    false
+}
+
+fn single(at: u64, around: Around, take piece: Piece) -> Run {
+    Run(at: at, hidden: false, link: around.link, field: None, pieces: [take piece])
+}
+
+fn inline(s: Input, mut w: Walk, at: u64, around: Around, mut out: List[Run]) -> Result[(), Error] {
+    let t = s.t
+    let mut i = at + 1
+    while i < t.nodes[at].end {
+        let here = i
+        i = t.nodes[i].end
+        let label = name(t, here)
+        match label {
+            "w:r" => run(s, mut w, here, around, mut out)?,
+            "w:hyperlink" => {
+                let target = match linked(t, s.rels, here, "r:id") {
+                    Some(Part(part, None)) => Part(take part, owned(t, here, "w:anchor")),
+                    Some(External(uri)) => External(
+                        match attr(t, here, "w:anchor") {
+                            Some(anchor) => "\(uri)#\(anchor)",
+                            None => take uri,
+                        },
+                    ),
+                    Some(take found) => take found,
+                    None => Bookmark(option.unwrap_or(owned(t, here, "w:anchor"), "")),
+                }
+                let n = list.len(w.story.links)
+                list.push(mut w.story.links, Link(at: here, target: take target))
+                facts(w, s.caps)?
+                inline(s, mut w, here, Around(vanish: around.vanish, link: Some(n)), mut out)?
+            },
+            "w:fldSimple" => {
+                let n = list.len(w.story.fields)
+                list.push(
+                    mut w.story.fields,
+                    Field(at: here, instruction: option.unwrap_or(owned(t, here, "w:instr"), "")),
+                )
+                facts(w, s.caps)?
+                list.push(mut w.fields, OpenField(field: n, result: true))
+                let depth = list.len(w.fields)
+                inline(s, mut w, here, around, mut out)?
+                if list.len(w.fields) != depth {
+                    return Error(Invalid(string.from(t.part), here))
+                }
+                let _ = list.pop(mut w.fields)
+            },
+            "w:sdt" => {
+                if let Some(c) = child(t, here, "w:sdtContent") {
+                    inline(s, mut w, c, around, mut out)?
+                }
+            },
+            "mc:AlternateContent" => {
+                if let Some(c) = branch(t, here) {
+                    inline(s, mut w, c, around, mut out)?
+                }
+            },
+            _ => {
+                if silent(label) || dropped(label, w.story.choice) {
+                    continue
+                }
+                if wrapper(label) {
+                    inline(s, mut w, here, around, mut out)?
+                    continue
+                }
+                let reason = match label {
+                    "w:subDoc" => ForeignContent,
+                    "m:oMathPara" | "m:oMath" => Equation,
+                    _ => Unknown(string.from(label)),
+                }
+                let target = linked(t, s.rels, here, "r:id")
+                let n = left_out(mut w, here, take reason, take target, None)
+                facts(w, s.caps)?
+                list.push(mut out, single(here, around, LeftOut(n)))
+            },
+        }
+    }
+    Ok(())
+}
+
+// 17.7.3: styles combine by exclusive or, direct formatting decides alone.
+fn hides(s: Input, mut w: Walk, at: u64, around: Around) -> Result[bool, Error] {
+    let styles = s.styles
+    let mut character = styles.character
+    if let Some(p) = properties(s.t, at, "w:rPr", w.story.choice) {
+        if let Some(take id) = value(s.t, p, "w:rStyle") {
+            match map.get(styles.index, id) {
+                Some(n) if styles.all[n].kind == "character" => {
+                    character = Some(n)
+                },
+                _ => {
+                    let _ = left_out(mut w, at, MissingStyle(take id), None, None)
+                    facts(w, s.caps)?
+                },
+            }
+        }
+        if let Some(direct) = toggle(s.t, p, "w:vanish")? {
+            return Ok(direct)
+        }
+    }
+    let mut own: Option[bool] = None
+    if let Some(n) = character {
+        own = styles.all[n].vanish
+        if let Some(missing) = styles.all[n].missing {
+            let _ = left_out(mut w, at, MissingStyle(string.from(missing)), None, None)
+            facts(w, s.caps)?
+        }
+    }
+    if styles.vanish {
+        return Ok(true)
+    }
+    let mut hidden = own == Some(true)
+    if around.vanish == Some(true) {
+        hidden = !hidden
+    }
+    if w.table_vanish == Some(true) {
+        hidden = !hidden
+    }
+    Ok(hidden)
+}
+
+fn run(s: Input, mut w: Walk, at: u64, around: Around, mut out: List[Run]) -> Result[(), Error] {
+    let mut r = Run(
+        at: at,
+        hidden: hides(s, mut w, at, around)?,
+        link: around.link,
+        field: None,
+        pieces: list.new(),
+    )
+    pieces(s, mut w, at, mut r, mut out)?
+    close(w, mut r, mut out)
+    Ok(())
+}
+
+// A field boundary inside a run splits it, as its text changes meaning.
+fn close(w: Walk, mut r: Run, mut out: List[Run]) {
+    if list.len(r.pieces) != 0 {
+        let found = core.replace(mut r.pieces, list.new())
+        let n = list.len(w.fields)
+        let field = if n == 0 {
+            None
+        } else {
+            Some(w.fields[n - 1].field)
+        }
+        list.push(
+            mut out,
+            Run(at: r.at, hidden: r.hidden, link: r.link, field: field, pieces: take found),
+        )
+    }
+}
+
+// The innermost field whose instruction is still being read.
+fn code(w: Walk) -> Option[u64] {
+    let mut i = list.len(w.fields)
+    while i > 0 {
+        i -= 1
+        if !w.fields[i].result {
+            return Some(w.fields[i].field)
+        }
+    }
+    None
+}
+
+fn say(mut w: Walk, mut r: Run, take piece: Piece) {
+    if let Some(n) = code(w) {
+        match piece {
+            Text(part) => string.push(mut w.story.fields[n].instruction, part),
+            Tab => string.push(mut w.story.fields[n].instruction, "\t"),
+            _ => {},
+        }
+        return
+    }
+    list.push(mut r.pieces, take piece)
+}
+
+fn note(
+    s: Input,
+    mut w: Walk,
+    at: u64,
+    mut r: Run,
+    place: fn(String) -> Place,
+) -> Result[(), Error] {
+    let Some(take id) = owned(s.t, at, "w:id") else {
+        return Error(Invalid(string.from(s.t.part), at))
+    }
+    list.push(mut w.seen, Seen(place: place(string.from(id)), at: at))
+    facts(w, s.caps)?
+    say(mut w, mut r, Mark(place(take id)))
+    Ok(())
+}
+
+fn pieces(s: Input, mut w: Walk, at: u64, mut r: Run, mut out: List[Run]) -> Result[(), Error] {
+    let t = s.t
+    let mut i = at + 1
+    while i < t.nodes[at].end {
+        let here = i
+        i = t.nodes[i].end
+        let label = name(t, here)
+        match label {
+            "w:t" | "w:delText" => {
+                let part = words(t, here)
+                if part != "" {
+                    spend(mut w.text, string.byte_len(part), TextBytes, s.caps.text_bytes)?
+                    say(mut w, mut r, Text(string.from(part)))
+                }
+            },
+            "w:instrText" | "w:delInstrText" => {
+                let part = words(t, here)
+                spend(mut w.text, string.byte_len(part), TextBytes, s.caps.text_bytes)?
+                if let Some(n) = code(w) {
+                    string.push(mut w.story.fields[n].instruction, part)
+                } else {
+                    let _ = left_out(
+                        mut w,
+                        here,
+                        Unknown(string.from(label)),
+                        None,
+                        Some(string.from(part)),
+                    )
+                    facts(w, s.caps)?
+                }
+            },
+            "w:tab" | "w:ptab" => say(mut w, mut r, Tab),
+            "w:cr" => say(mut w, mut r, Break(Line)),
+            "w:br" => say(
+                mut w,
+                mut r,
+                Break(
+                    match attr(t, here, "w:type") {
+                        Some("page") => Page,
+                        Some("column") => Column,
+                        _ => Line,
+                    },
+                ),
+            ),
+            "w:noBreakHyphen" => say(mut w, mut r, Text("\u{2011}")),
+            "w:softHyphen" => say(mut w, mut r, Text("\u{00ad}")),
+            "w:sym" => {
+                let Some(n) = hex(option.unwrap_or(owned(t, here, "w:char"), "")) else {
+                    return Error(Invalid(string.from(t.part), here))
+                }
+                say(mut w, mut r, Symbol(option.unwrap_or(owned(t, here, "w:font"), ""), n))
+            },
+            "w:footnoteReference" => note(
+                s,
+                mut w,
+                here,
+                mut r,
+                fn(id: String) -> Place {
+                    Footnote(string.from(id))
+                },
+            )?,
+            "w:endnoteReference" => note(
+                s,
+                mut w,
+                here,
+                mut r,
+                fn(id: String) -> Place {
+                    Endnote(string.from(id))
+                },
+            )?,
+            "w:commentReference" => note(
+                s,
+                mut w,
+                here,
+                mut r,
+                fn(id: String) -> Place {
+                    Comment(string.from(id))
+                },
+            )?,
+            "w:fldChar" => {
+                close(w, mut r, mut out)
+                field_mark(s, mut w, here)?
+            },
+            "w:ruby" => {
+                if let Some(rt) = child(t, here, "w:rt") {
+                    let mut sound = ""
+                    let mut c = rt + 1
+                    while c < t.nodes[rt].end {
+                        plain(t, c, mut sound)
+                        c = t.nodes[c].end
+                    }
+                    let _ = left_out(mut w, rt, Phonetic, None, Some(take sound))
+                    facts(w, s.caps)?
+                }
+                if let Some(base) = child(t, here, "w:rubyBase") {
+                    let mut c = base + 1
+                    while c < t.nodes[base].end {
+                        if name(t, c) == "w:r" {
+                            pieces(s, mut w, c, mut r, mut out)?
+                        }
+                        c = t.nodes[c].end
+                    }
+                }
+            },
+            "w:drawing" | "w:pict" | "w:object" => {
+                let mut found = Found(any: false, description: None)
+                media(s, mut w, here, mut r, mut found)?
+                if !found.any {
+                    let n = left_out(
+                        mut w,
+                        here,
+                        ForeignContent,
+                        None,
+                        core.replace(mut found.description, None),
+                    )
+                    facts(w, s.caps)?
+                    say(mut w, mut r, LeftOut(n))
+                }
+            },
+            "mc:AlternateContent" => {
+                if let Some(c) = branch(t, here) {
+                    pieces(s, mut w, c, mut r, mut out)?
+                }
+            },
+            _ => {
+                if silent(label) {
+                    continue
+                }
+                let n = left_out(mut w, here, Unknown(string.from(label)), None, None)
+                facts(w, s.caps)?
+                say(mut w, mut r, LeftOut(n))
+            },
+        }
+    }
+    Ok(())
+}
+
+fn hex(raw: String) -> Option[u64] {
+    let data = string.as_bytes(raw)
+    if list.len(data) == 0 || list.len(data) > 8 {
+        return None
+    }
+    let mut n = 0u64
+    for b in data {
+        let digit = if b >= b'0' && b <= b'9' {
+            b - b'0'
+        } else if b >= b'a' && b <= b'f' {
+            b - b'a' + 10
+        } else if b >= b'A' && b <= b'F' {
+            b - b'A' + 10
+        } else {
+            return None
+        }
+        n = n * 16 + int.widen(digit)
+    }
+    Some(n)
+}
+
+fn field_mark(s: Input, mut w: Walk, at: u64) -> Result[(), Error] {
+    let t = s.t
+    let top = list.len(w.fields)
+    match attr(t, at, "w:fldCharType") {
+        Some("begin") => {
+            let n = list.len(w.story.fields)
+            list.push(mut w.story.fields, Field(at: at, instruction: ""))
+            list.push(mut w.fields, OpenField(field: n, result: false))
+            if let Some(data) = child(t, at, "w:ffData") {
+                let _ = left_out(mut w, data, Unknown("w:ffData"), None, None)
+            }
+            facts(w, s.caps)
+        },
+        Some("separate") if top != 0 => {
+            w.fields[top - 1].result = true
+            Ok(())
+        },
+        Some("end") if top != 0 => {
+            let _ = list.pop(mut w.fields)
+            Ok(())
+        },
+        _ => Error(Invalid(string.from(t.part), at)),
+    }
+}
+
+type Found {
+    any: bool,
+    description: Option[String]
+}
+
+// Shapes nest in groups, so everything below the anchor is searched.
+fn media(s: Input, mut w: Walk, at: u64, mut r: Run, mut found: Found) -> Result[(), Error] {
+    let t = s.t
+    let mut i = at + 1
+    while i < t.nodes[at].end {
+        let here = i
+        i = t.nodes[i].end
+        let label = name(t, here)
+        let item = match label {
+            "wp:docPr" => {
+                found.description = owned(t, here, "descr")
+                continue
+            },
+            "w:txbxContent" => {
+                found.any = true
+                deeper(mut w, s.caps)?
+                let fields = core.replace(mut w.fields, list.new())
+                let inside = contents(s, mut w, here)?
+                closed(t, w, here)?
+                w.fields = take fields
+                w.depth -= 1
+                say(mut w, mut r, TextBox(take inside))
+                continue
+            },
+            "mc:AlternateContent" => {
+                if let Some(c) = branch(t, here) {
+                    media(s, mut w, c, mut r, mut found)?
+                }
+                continue
+            },
+            "pic:pic" => {
+                let mut target: Option[Target] = None
+                let mut j = here
+                while j < t.nodes[here].end {
+                    if name(t, j) == "a:blip" {
+                        target = linked(t, s.rels, j, "r:embed")
+                        if let None = target {
+                            target = linked(t, s.rels, j, "r:link")
+                        }
+                    }
+                    j += 1
+                }
+                (Picture, take target)
+            },
+            "v:imagedata" => (Picture, linked(t, s.rels, here, "r:id")),
+            "o:OLEObject"
+                | "w:objectEmbed"
+                | "w:objectLink"
+                | "w:control" => (Embedded, linked(t, s.rels, here, "r:id")),
+            "c:chart" => (Chart, linked(t, s.rels, here, "r:id")),
+            _ => {
+                media(s, mut w, here, mut r, mut found)?
+                continue
+            },
+        }
+        let (take reason, take target) = item
+        found.any = true
+        let n = left_out(mut w, here, take reason, take target, clone(found.description))
+        facts(w, s.caps)?
+        say(mut w, mut r, LeftOut(n))
+    }
+    Ok(())
+}
+
+// Text after an instruction that never ends would vanish into it.
+fn closed(t: Tree, w: Walk, at: u64) -> Result[(), Error] {
+    if option.is_some(code(w)) {
+        return Error(Invalid(string.from(t.part), at))
+    }
+    Ok(())
+}

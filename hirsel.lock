@@ -22,7 +22,7 @@ pkg_v1.Lock(
                 version: "1.0.0",
                 dir: "packages/docx",
             ),
-            edges: ["std@1"],
+            edges: ["hirsel.ai/archive@1", "hirsel.ai/opc@1", "hirsel.ai/xml@1", "std@1"],
         )),
         ("hirsel.ai/numbers@1", LockRow(
             kind: Member(
@@ -97,6 +97,13 @@ pkg_v1.Lock(
                 source: Git(url: "https://github.com/hirsel-lang/formats", rev: "ec548ea0aaa2f52af0f7c07788de7d48fe270f97", dir: Some("packages/xml")),
             ),
             edges: [],
+        )),
+        ("local/docx_blocks@0", LockRow(
+            kind: Member(
+                version: "0.0.0",
+                dir: "packages/docx/bench",
+            ),
+            edges: ["hirsel.ai/archive@1", "hirsel.ai/docx@1", "std@1"],
         )),
         ("local/numbers_records@0", LockRow(
             kind: Member(

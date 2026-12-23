@@ -1,0 +1,349 @@
+type Node {
+    name: u64,
+    end: u64,
+    attr: u64,
+    attr_end: u64,
+    text: u64,
+    text_end: u64
+}
+
+type Attr {
+    name: u64,
+    from: u64,
+    to: u64
+}
+
+type Scope {
+    prefix: String,
+    uri: String,
+    depth: u64
+}
+
+// Elements in document order. The children of i start at i + 1 and each
+// sibling starts at the end of the one before it.
+type Tree {
+    part: String,
+    form: Form,
+    names: List[String],
+    index: Map[String, Map[String, u64]],
+    nodes: List[Node],
+    attrs: List[Attr],
+    arena: String,
+    open: List[u64],
+    scopes: List[Scope]
+}
+
+const W: String = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+const W_STRICT: String = "http://purl.oclc.org/ooxml/wordprocessingml/main"
+
+// One prefix for both vocabularies, whatever prefix the file declares.
+fn known(uri: String) -> Option[String] {
+    let name = match uri {
+        "http://schemas.openxmlformats.org/wordprocessingml/2006/main" => "w",
+        "http://purl.oclc.org/ooxml/wordprocessingml/main" => "w",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships" => "r",
+        "http://purl.oclc.org/ooxml/officeDocument/relationships" => "r",
+        "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" => "wp",
+        "http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing" => "wp",
+        "http://schemas.openxmlformats.org/drawingml/2006/main" => "a",
+        "http://purl.oclc.org/ooxml/drawingml/main" => "a",
+        "http://schemas.openxmlformats.org/drawingml/2006/picture" => "pic",
+        "http://purl.oclc.org/ooxml/drawingml/picture" => "pic",
+        "http://schemas.openxmlformats.org/drawingml/2006/chart" => "c",
+        "http://purl.oclc.org/ooxml/drawingml/chart" => "c",
+        "http://schemas.openxmlformats.org/officeDocument/2006/math" => "m",
+        "http://purl.oclc.org/ooxml/officeDocument/math" => "m",
+        "http://schemas.openxmlformats.org/markup-compatibility/2006" => "mc",
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingShape" => "wps",
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup" => "wpg",
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas" => "wpc",
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing" => "wp14",
+        "http://schemas.microsoft.com/office/word/2010/wordml" => "w14",
+        "http://schemas.microsoft.com/office/word/2012/wordml" => "w15",
+        "urn:schemas-microsoft-com:vml" => "v",
+        "urn:schemas-microsoft-com:office:office" => "o",
+        "urn:schemas-microsoft-com:office:word" => "w10",
+        "" => "",
+        _ => return None,
+    }
+    Some(name)
+}
+
+fn intern(mut t: Tree, name: xml.Name) -> u64 {
+    if let Some(locals) = map.get(t.index, name.namespace_uri) {
+        if let Some(id) = map.get(locals, name.local) {
+            return id
+        }
+    } else {
+        map.insert(mut t.index, string.from(name.namespace_uri), map.new())
+    }
+    let id = list.len(t.names)
+    list.push(
+        mut t.names,
+        match known(name.namespace_uri) {
+            Some("") => string.from(name.local),
+            Some(prefix) => "\(prefix):\(name.local)",
+            None => "{\(name.namespace_uri)}\(name.local)",
+        },
+    )
+    let _ = map.update(
+        mut t.index,
+        name.namespace_uri,
+        scoped fn(mut locals: Map[String, u64]) -> () {
+            map.insert(mut locals, string.from(name.local), id)
+        },
+    )
+    id
+}
+
+fn put(mut t: Tree, name: xml.Name, value: String) {
+    let id = intern(mut t, name)
+    let from = string.byte_len(t.arena)
+    string.push(mut t.arena, value)
+    list.push(mut t.attrs, Attr(name: id, from: from, to: string.byte_len(t.arena)))
+}
+
+// The first prefix in the list whose namespace this reader doesn't know.
+fn foreign(t: Tree, prefixes: String) -> Option[String] {
+    let mut at = 0u64
+    while let Some((word, next)) = string.next_split(prefixes, at, " ") {
+        at = next
+        if word == "" {
+            continue
+        }
+        let mut uri: Option[String] = None
+        for scope in t.scopes {
+            if scope.prefix == word {
+                uri = Some(string.from(scope.uri))
+            }
+        }
+        let Some(take found) = uri else {
+            return Some(string.from(word))
+        }
+        if let None = known(found) {
+            return Some(take found)
+        }
+    }
+    None
+}
+
+fn start(mut t: Tree, node: xml.Element, caps: Limits) -> Result[(), Error] {
+    let at = list.len(t.nodes)
+    if at >= caps.elements {
+        return Error(Exceeded(Elements, caps.elements))
+    }
+    let depth = list.len(t.open)
+    let first = list.len(t.attrs)
+    for a in node.attributes {
+        if a.name.namespace_uri == "http://www.w3.org/2000/xmlns/" {
+            list.push(
+                mut t.scopes,
+                Scope(prefix: string.from(a.name.local), uri: string.from(a.value), depth: depth),
+            )
+        }
+    }
+    let id = intern(mut t, node.name)
+    let choice = t.names[id] == "mc:Choice"
+    for a in node.attributes {
+        if a.name.namespace_uri == "http://www.w3.org/2000/xmlns/" {
+            continue
+        }
+        put(mut t, a.name, a.value)
+        if a.name.local == "MustUnderstand" && known(a.name.namespace_uri) == Some("mc") {
+            if let Some(take uri) = foreign(t, a.value) {
+                return Error(Unsupported(string.from(t.part), take uri))
+            }
+        }
+        // Prefixes mean something only here, so the answer is kept.
+        if choice && a.name.local == "Requires" && string.trim_ascii(a.value) != "" {
+            if let None = foreign(t, a.value) {
+                put(
+                    mut t,
+                    xml.Name(qualified: "", prefix: "", local: "understood", namespace_uri: ""),
+                    "1",
+                )
+            }
+        }
+    }
+    let here = string.byte_len(t.arena)
+    list.push(
+        mut t.nodes,
+        Node(
+            name: id,
+            end: at + 1,
+            attr: first,
+            attr_end: list.len(t.attrs),
+            text: here,
+            text_end: here,
+        ),
+    )
+    list.push(mut t.open, at)
+    Ok(())
+}
+
+fn grow(mut t: Tree, events: List[xml.Event], caps: Limits) -> Result[(), Error] {
+    for event in events {
+        match event {
+            Start(node) => start(mut t, node, caps)?,
+            End(_) => {
+                let at = option.unwrap(list.pop(mut t.open))
+                t.nodes[at].end = list.len(t.nodes)
+                let depth = list.len(t.open)
+                while list.len(t.scopes) != 0 && t.scopes[list.len(t.scopes) - 1].depth >= depth {
+                    let _ = list.pop(mut t.scopes)
+                }
+            },
+            Text(value) => {
+                if list.len(t.open) == 0 {
+                    continue
+                }
+                let at = t.open[list.len(t.open) - 1]
+                match t.names[t.nodes[at].name] {
+                    "w:t" | "w:delText" | "w:instrText" | "w:delInstrText" | "m:t" => {
+                        if t.nodes[at].text == t.nodes[at].text_end {
+                            t.nodes[at].text = string.byte_len(t.arena)
+                        }
+                        string.push(mut t.arena, value)
+                        t.nodes[at].text_end = string.byte_len(t.arena)
+                    },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+    }
+    Ok(())
+}
+
+// The result is built only from a member that passed both the XML
+// end-of-input check and the archive's size and CRC check.
+fn load(
+    mut dir: archive.zip.Directory,
+    part: String,
+    root: String,
+    caps: Limits,
+) -> Result[(Tree, u64), Error] waits {
+    let path = string.as_bytes(part)
+    let Some(member) = archive.zip.lookup(dir, path) else {
+        return Error(Archive(string.from(part), Missing))
+    }
+    let size = member.size
+    if size > caps.xml.max_bytes {
+        return Error(Exceeded(PartBytes, caps.xml.max_bytes))
+    }
+    let mut t = Tree(
+        part: string.from(part),
+        form: Transitional,
+        names: list.new(),
+        index: map.new(),
+        nodes: list.new(),
+        attrs: list.new(),
+        arena: "",
+        open: list.new(),
+        scopes: list.new(),
+    )
+    let mut parser = xml.stream(caps.xml)
+    let mut failure: Option[Error] = None
+    let status = archive.zip.stream_part(
+        mut dir,
+        path,
+        scoped fn(chunk: Bytes) -> Result[(), archive.limits.Error] {
+            match xml.feed(mut parser, chunk) {
+                Error(take e) => {
+                    failure = Some(Xml(string.from(part), take e))
+                },
+                Ok(events) => {
+                    if let Error(take e) = grow(mut t, events, caps) {
+                        failure = Some(take e)
+                    }
+                },
+            }
+            if let Some(_) = failure {
+                return Error(Invalid)
+            }
+            Ok(())
+        },
+    )
+    if let Some(take e) = failure {
+        return Error(take e)
+    }
+    status ?=> |e| Archive(string.from(part), e)
+    let tail = xml.finish(mut parser) ?=> |e| Xml(string.from(part), e)
+    grow(mut t, tail, caps)?
+    if name(t, 0) != root {
+        return Error(Invalid(string.from(part), 0))
+    }
+    if let Some(_) = map.get(t.index, W_STRICT) {
+        t.form = Strict
+    }
+    Ok((take t, size))
+}
+
+fn name(t: Tree, at: u64) -> View[String] in t {
+    t.names[t.nodes[at].name]
+}
+
+fn words(t: Tree, at: u64) -> View[String] in t {
+    string.slice(t.arena, t.nodes[at].text, t.nodes[at].text_end)
+}
+
+fn attr(t: Tree, at: u64, key: String) -> Option[View[String]] in t {
+    let mut i = t.nodes[at].attr
+    while i < t.nodes[at].attr_end {
+        if t.names[t.attrs[i].name] == key {
+            return Some(string.slice(t.arena, t.attrs[i].from, t.attrs[i].to))
+        }
+        i += 1
+    }
+    None
+}
+
+fn owned(t: Tree, at: u64, key: String) -> Option[String] {
+    match attr(t, at, key) {
+        Some(value) => Some(string.from(value)),
+        None => None,
+    }
+}
+
+fn child(t: Tree, at: u64, key: String) -> Option[u64] {
+    let mut i = at + 1
+    while i < t.nodes[at].end {
+        if name(t, i) == key {
+            return Some(i)
+        }
+        i = t.nodes[i].end
+    }
+    None
+}
+
+fn value(t: Tree, at: u64, key: String) -> Option[String] {
+    let Some(i) = child(t, at, key) else {
+        return None
+    }
+    owned(t, i, "w:val")
+}
+
+fn count(t: Tree, at: u64, key: String) -> Result[Option[u64], Error] {
+    let Some(i) = child(t, at, key) else {
+        return Ok(None)
+    }
+    let Some(raw) = attr(t, i, "w:val") else {
+        return Error(Invalid(string.from(t.part), i))
+    }
+    let n = int.parse_decimal_span(string.as_bytes(raw), 0, string.byte_len(raw), 4294967295)
+        ?=> |_| Invalid(string.from(t.part), i)
+    Ok(Some(n))
+}
+
+fn toggle(t: Tree, at: u64, key: String) -> Result[Option[bool], Error] {
+    let Some(i) = child(t, at, key) else {
+        return Ok(None)
+    }
+    match attr(t, i, "w:val") {
+        None => Ok(Some(true)),
+        Some("1") | Some("true") | Some("on") => Ok(Some(true)),
+        Some("0") | Some("false") | Some("off") => Ok(Some(false)),
+        _ => Error(Invalid(string.from(t.part), i)),
+    }
+}

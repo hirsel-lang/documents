@@ -5,10 +5,47 @@ pkg_v1.Package(
     description: Some("Word document blocks in reading order, with styles, tables and tracked changes."),
     topics: Some(["documents", "docx"]),
     charge: ChargeV1,
-    sources: [("blocks.hirsel", "docx")],
-    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+    sources: [
+        ("blocks.hirsel", "docx"),
+        ("tree.hirsel", "docx"),
+        ("styles.hirsel", "docx"),
+        ("walk.hirsel", "docx"),
+        ("table.hirsel", "docx"),
+        ("reader.hirsel", "docx"),
+    ],
+    dependencies: [
+        ("opc", Path(package: "hirsel.ai/opc", major: 1, path: "../opc", authority: [])),
+        (
+            "archive",
+            Published(
+                package: "hirsel.ai/archive",
+                major: 1,
+                root: "sha256:c1546f0c0c5ae86f637ea7f80efcf4871d93712fed0a1e8156130adf5201f89e",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/archive",
+                    rev: "ffdc06d6e2950bfc2b22bf0542524b32abc4b778",
+                ),
+                authority: [],
+            ),
+        ),
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+        (
+            "xml",
+            Published(
+                package: "hirsel.ai/xml",
+                major: 1,
+                root: "sha256:4dda57bcc24a6276363a30db711dce2c96b3e05bd3facdced8e94a8e2b2bc54e",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/formats",
+                    rev: "ec548ea0aaa2f52af0f7c07788de7d48fe270f97",
+                    dir: Some("packages/xml"),
+                ),
+                authority: [],
+            ),
+        ),
+    ],
     tests: Some(Tests(
-        sources: [("laws.hirsel", "tests")],
+        sources: [("laws.hirsel", "tests"), ("reader_laws.hirsel", "tests")],
         root_limit: Some(33554432),
         grants: [],
         runs: [],

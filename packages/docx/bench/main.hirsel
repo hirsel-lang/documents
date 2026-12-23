@@ -1,0 +1,86 @@
+// Emit every block of the body of a document on stdin, in the final
+// version, with hidden text. Tables nest, so each line has its depth.
+fn escaped(mut out: String, raw: String) {
+    let data = string.as_bytes(raw)
+    let mut from = 0u64
+    for i in 0 .. list.len(data) {
+        let mark = match data[i] {
+            b'\n' => "\\n",
+            b'\t' => "\\t",
+            b'\\' => "\\\\",
+            _ => continue,
+        }
+        string.push(mut out, string.slice(raw, from, i))
+        string.push(mut out, mark)
+        from = i + 1
+    }
+    string.push(mut out, string.slice(raw, from, list.len(data)))
+}
+
+fn emit(mut out: String, blocks: List[docx.Block], depth: u64) {
+    for block in blocks {
+        match block {
+            Words(p) => {
+                let level = option.unwrap_or(p.heading, 0)
+                string.push(mut out, "P\t\(depth)\t\(level)\t")
+                escaped(mut out, docx.text(p, true))
+                string.push(mut out, "\n")
+                for r in p.runs {
+                    for piece in r.pieces {
+                        if let TextBox(inner) = piece {
+                            string.push(mut out, "B\t\(depth)\n")
+                            emit(mut out, inner, depth + 1)
+                        }
+                    }
+                }
+            },
+            Grid(t) => {
+                string.push(mut out, "T\t\(depth)\n")
+                for row in t.rows {
+                    string.push(mut out, "R\t\(depth)\n")
+                    for cell in row.cells {
+                        let merge = match cell.merge {
+                            Single => "-",
+                            Anchor(r, c) => "a\(r)x\(c)",
+                            Follower(r, c) => "f\(r),\(c)",
+                        }
+                        string.push(
+                            mut out, "C\t\(depth)\t\(cell.column)\t\(cell.width)\t\(merge)\n",
+                        )
+                        emit(mut out, cell.blocks, depth + 1)
+                    }
+                }
+            },
+            Skipped(n) => string.push(mut out, "S\t\(depth)\t\(n)\n"),
+        }
+    }
+}
+
+pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
+    let mut buffer: Bytes = list.with_capacity(65536)
+    while result.unwrap(stdin.read(input, mut buffer, Never)) != 0 {
+        if list.len(buffer) > 67108864 {
+            return Error(Exit(status: 1u8))
+        }
+        if list.len(buffer) == list.capacity(buffer) {
+            list.reserve(mut buffer, list.len(buffer))
+        }
+    }
+    let Ok(take dir) = archive.zip.directory(take buffer, archive.limits.defaults(), 0) else {
+        return Error(Exit(status: 3u8))
+    }
+    let Ok(take opened) = docx.open(take dir, docx.defaults()) else {
+        return Error(Exit(status: 4u8))
+    }
+    let mut doc = take opened
+    let body = docx.sources(doc)
+    let Ok(found) = docx.read(mut doc, body[0], Final) else {
+        return Error(Exit(status: 5u8))
+    }
+    let mut text = ""
+    emit(mut text, found.stories[0].blocks, 0)
+    let read = docx.visited(doc) + found.visited
+    string.push(mut text, "V\t\(read)\n")
+    stdout.write(out, text) ?=> |_| Exit(status: 2u8)
+    Ok(())
+}

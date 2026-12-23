@@ -1,6 +1,7 @@
 pkg_v1.Workspace(
     members: [
         "packages/docx",
+        "packages/docx/bench",
         "packages/numbers",
         "packages/numbers/bench",
         "packages/opc",

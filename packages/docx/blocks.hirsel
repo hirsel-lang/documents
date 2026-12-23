@@ -60,9 +60,12 @@ pub type Reason: key + codec + send =
     | ForeignContent
     | Phonetic
     | Alternative
+    | MissingStyle(String)
+    | MissingList(String)
+    | MissingNote(Place)
     | Unknown(String)
 
-/// Content that was present and not read.
+/// Content that was present and not read, or a reference to nothing.
 pub type Omission: codec + send {
     at: u64,
     reason: Reason,
@@ -100,6 +103,9 @@ pub type Numbering: codec + send {
 }
 
 /// `heading` is 1 to 9 from the outline level, direct or through styles.
+/// `style` is the ID as written, absent when the default style applies.
+/// Where a tracked paragraph mark joins paragraphs, `at` is the first
+/// one with content and the properties are those of the last.
 pub type Paragraph: codec + send {
     at: u64,
     style: Option[String],
@@ -110,7 +116,7 @@ pub type Paragraph: codec + send {
 }
 
 /// Anchor carries the rows and columns it covers. Follower carries the
-/// row and column of its anchor.
+/// row and column of its anchor. A wide cell without followers is Single.
 pub type Merge: key + codec + send = Single | Anchor(u64, u64) | Follower(u64, u64)
 
 /// `column` counts grid columns from zero. `width` is in grid columns.
