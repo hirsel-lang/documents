@@ -1,0 +1,393 @@
+pub type TableInfo: send {
+    grid: workbook.Grid,
+    rows: u64,
+    columns: u64,
+}
+
+type Meter: send {
+    entries: u64,
+    cells: u64,
+    bytes: u64,
+    work: u64,
+    used: Usage,
+}
+
+type Index: send {
+    cells: Map[workbook.Address, Stored],
+    rows: List[u64],
+    columns: List[u64],
+    merges: List[workbook.Region],
+}
+
+pub type Book: send {
+    sheets: List[workbook.Sheet],
+    tables: List[TableInfo],
+    visited: u64,
+    indexes: List[Index],
+    offsets: List[u64],
+    caps: Limits,
+    meter: Meter,
+}
+
+type Location: key {
+    member: u64,
+    record: u64
+}
+
+type Objects {
+    file: Container,
+    ids: Map[u64, Location],
+    caps: Limits,
+}
+
+fn entry(mut m: Meter, caps: Limits) -> Result[(), Error] {
+    charge(mut m.entries, 1, caps.index_entries, IndexEntries)
+}
+
+fn spend(mut m: Meter, caps: Limits, n: u64) -> Result[(), Error] {
+    charge(mut m.work, n, caps.work, Work)
+}
+
+fn bytes_cost(mut m: Meter, caps: Limits, n: u64) -> Result[(), Error] {
+    charge(mut m.bytes, n, caps.value_bytes, ValueBytes)
+}
+
+fn locate(o: Objects, id: u64, kind: u32, mut m: Meter) -> Result[Location, Error] {
+    let Some(loc) = map.get(o.ids, id) else {
+        return Error(MissingReference(id))
+    }
+    let rec = o.file.members[loc.member].records[loc.record]
+    if rec.merge || list.len(rec.messages) != 1 {
+        return Error(InvalidTable)
+    }
+    let msg = rec.messages[0]
+    if kind != 0 && msg.kind != kind {
+        return Error(InvalidTable)
+    }
+    spend(mut m, o.caps, list.len(msg.fields))?
+    Ok(loc)
+}
+
+fn message(o: Objects, loc: Location) -> View[Message] in o {
+    o.file.members[loc.member].records[loc.record].messages[0]
+}
+
+fn field(fs: List[Field], number: u32) -> Result[Option[Value], Error] {
+    let mut found: Option[Value] = None
+    for f in fs {
+        if f.number == number {
+            if found != None {
+                return Error(InvalidTable)
+            }
+            found = Some(f.value)
+        }
+    }
+    Ok(found)
+}
+
+fn required(fs: List[Field], number: u32) -> Result[Value, Error] {
+    let Some(v) = field(fs, number)? else {
+        return Error(InvalidTable)
+    }
+    Ok(v)
+}
+
+fn uint(fs: List[Field], number: u32, fallback: u64) -> Result[u64, Error] {
+    match field(fs, number)? {
+        None => Ok(fallback),
+        Some(Unsigned(n)) => if n <= 0xffffffff {
+            Ok(n)
+        } else {
+            Error(InvalidTable)
+        },
+        _ => Error(InvalidTable),
+    }
+}
+
+fn nested(raw: Bytes, value: Value, caps: Limits, mut m: Meter) -> Result[List[Field], Error] {
+    let Span(first, end) = value else {
+        return Error(InvalidTable)
+    }
+    let mut at = first
+    let mut fs: List[Field] = list.new()
+    while at < end {
+        let f = read_field(raw, mut at, end, caps, mut m.used)?
+        list.push(mut fs, f)
+    }
+    Ok(take fs)
+}
+
+fn reference(raw: Bytes, value: Value, caps: Limits, mut m: Meter) -> Result[u64, Error] {
+    let fs = nested(raw, value, caps, mut m)?
+    let Unsigned(id) = required(fs, 1)? else {
+        return Error(InvalidTable)
+    }
+    Ok(id)
+}
+
+fn text(raw: Bytes, value: Value, caps: Limits, mut m: Meter) -> Result[String, Error] {
+    let Span(first, end) = value else {
+        return Error(InvalidTable)
+    }
+    bytes_cost(mut m, caps, end - first)?
+    Ok(string.from_utf8(clone(list.slice(raw, first, end))) ?=> |_| InvalidTable)
+}
+
+fn table_model(
+    o: Objects,
+    id: u64,
+    sheet: workbook.Sheet,
+    number: u64,
+    mut m: Meter,
+) -> Result[(TableInfo, Index), Error] {
+    let loc = locate(o, id, 6001, mut m)?
+    let fs = message(o, loc).fields
+    let raw = o.file.members[loc.member].raw
+    let rows = uint(fs, 6, 0)?
+    let columns = uint(fs, 7, 0)?
+    if rows == 0 || columns == 0 {
+        return Error(InvalidTable)
+    }
+    entry(mut m, o.caps)?
+    bytes_cost(mut m, o.caps, list.len(string.as_bytes(sheet.name)))?
+    let name = match field(fs, 8)? {
+        None => None,
+        Some(v) => Some(text(raw, v, o.caps, mut m)?),
+    }
+    let table = workbook.Table(index: number, name: take name)
+    let grid = workbook.Grid(sheet: clone(sheet), table: Some(take table))
+    let info = TableInfo(grid: take grid, rows: rows, columns: columns)
+    let store = nested(raw, required(fs, 4)?, o.caps, mut m)?
+    let index = storage(o, raw, store, info, mut m)?
+    if uint(fs, 14, list.len(index.rows))? != list.len(index.rows)
+        || uint(fs, 15, list.len(index.columns))? != list.len(index.columns) {
+        return Error(InvalidTable)
+    }
+    Ok((take info, take index))
+}
+
+fn sheet_index(o: Objects, id: u64, mut book: Book) -> Result[(), Error] {
+    let loc = locate(o, id, 2, mut book.meter)?
+    let fs = message(o, loc).fields
+    let raw = o.file.members[loc.member].raw
+    entry(mut book.meter, o.caps)?
+    let name = text(raw, required(fs, 1)?, o.caps, mut book.meter)?
+    let sheet = workbook.Sheet(
+        index: list.len(book.sheets),
+        name: take name,
+        visibility: if uint(fs, 25, 0)? == 0 {
+            Visible
+        } else {
+            Hidden
+        },
+    )
+    let start = list.len(book.tables)
+    list.push(mut book.offsets, start)
+    for f in fs {
+        if f.number != 2 {
+            continue
+        }
+        let drawable = reference(raw, f.value, o.caps, mut book.meter)?
+        let pos = locate(o, drawable, 0, mut book.meter)?
+        let msg = message(o, pos)
+        if msg.kind != 6000 {
+            continue
+        }
+        let model = reference(
+            o.file.members[pos.member].raw,
+            required(msg.fields, 2)?,
+            o.caps,
+            mut book.meter,
+        )?
+        let (
+            take info,
+            take index,
+        ) = table_model(o, model, sheet, list.len(book.tables) - start, mut book.meter)?
+        list.push(mut book.tables, take info)
+        list.push(mut book.indexes, take index)
+    }
+    list.push(mut book.sheets, take sheet)
+    Ok(())
+}
+
+/// Opens a bounded sparse index. All limits accumulate over the life of this book.
+pub fn tables(take source: Source, caps: Limits) -> Result[Book, Error] waits {
+    let file = open(take source, caps)?
+    let mut meter = Meter(entries: 0, cells: 0, bytes: 0, work: 0, used: file.usage)
+    let mut ids: Map[u64, Location] = map.new()
+    let mut root: Option[Location] = None
+    for i in 0u64 .. list.len(file.members) {
+        let member = file.members[i]
+        for j in 0u64 .. list.len(member.records) {
+            let r = member.records[j]
+            entry(mut meter, caps)?
+            let loc = Location(member: i, record: j)
+            map.insert(mut ids, r.identifier, loc)
+            if r.messages[0].kind == 1 {
+                if root != None || r.merge || list.len(r.messages) != 1 {
+                    return Error(InvalidTable)
+                }
+                root = Some(loc)
+            }
+        }
+    }
+    let Some(doc) = root else {
+        return Error(MissingDocument)
+    }
+    let mut book = Book(
+        sheets: list.new(),
+        tables: list.new(),
+        visited: file.usage.visited,
+        indexes: list.new(),
+        offsets: list.new(),
+        caps: clone(caps),
+        meter: take meter,
+    )
+    let o = Objects(file: take file, ids: take ids, caps: clone(caps))
+    for f in message(o, doc).fields {
+        if f.number == 1 {
+            let id = reference(o.file.members[doc.member].raw, f.value, caps, mut book.meter)?
+            sheet_index(o, id, mut book)?
+        }
+    }
+    list.push(mut book.offsets, list.len(book.tables))
+    Ok(take book)
+}
+
+fn intersects(a: workbook.Region, b: workbook.Region) -> bool {
+    a.last.row >= b.first.row
+        && a.first.row <= b.last.row
+        && a.last.column >= b.first.column
+        && a.first.column <= b.last.column
+}
+
+fn selected(hidden: List[u64], low: u64, high: u64) -> List[u64] {
+    let mut out: List[u64] = list.new()
+    for i in hidden {
+        if i >= low && i <= high {
+            list.push(mut out, i)
+        }
+    }
+    take out
+}
+
+fn clipped(span: workbook.Region, area: workbook.Region) -> workbook.Region {
+    let a = workbook.Address(
+        row: std.order.max(span.first.row, area.first.row),
+        column: std.order.max(span.first.column, area.first.column),
+    )
+    let b = workbook.Address(
+        row: std.order.min(span.last.row, area.last.row),
+        column: std.order.min(span.last.column, area.last.column),
+    )
+    workbook.Region(first: a, last: b)
+}
+
+fn overlay(
+    mut cells: List[workbook.Cell],
+    index: Index,
+    area: workbook.Region,
+) -> List[workbook.Region] {
+    let mut merges: List[workbook.Region] = list.new()
+    let width = area.last.column - area.first.column + 1
+    for span in index.merges {
+        if !intersects(span, area) {
+            continue
+        }
+        list.push(mut merges, span)
+        let part = clipped(span, area)
+        for row in part.first.row .. part.last.row + 1 {
+            for column in part.first.column .. part.last.column + 1 {
+                if row != span.first.row || column != span.first.column {
+                    let i = (row - area.first.row) * width + (column - area.first.column)
+                    cells[i].content = Follower
+                }
+            }
+        }
+    }
+    take merges
+}
+
+/// One-based, inclusive table coordinates. Refusals leave all counters unchanged.
+/// Dates are civil times without a time zone. No formula is executed.
+pub fn read(
+    mut book: Book,
+    sheet: u64,
+    table: u64,
+    area: workbook.Region,
+) -> Result[workbook.Selection, Error] {
+    if sheet >= list.len(book.sheets) || table >= book.offsets[sheet + 1] - book.offsets[sheet] {
+        return Error(NoTable(sheet, table))
+    }
+    let i = book.offsets[sheet] + table
+    let info = book.tables[i]
+    let index = book.indexes[i]
+    let a = area.first
+    let b = area.last
+    if a.row == 0 || a.column == 0 || a.row > b.row || a.column > b.column {
+        return Error(InvalidRegion)
+    }
+    if b.row > info.rows || b.column > info.columns {
+        return Error(OutOfRange(b, workbook.Address(row: info.rows, column: info.columns)))
+    }
+    let mut m = clone(book.meter)
+    let count = workbook.cell_count(area, 0xffffffffffffffff) ?=> |_| InvalidRegion
+    charge(mut m.cells, count, book.caps.selected_cells, SelectedCells)?
+    spend(mut m, book.caps, count)?
+    spend(
+        mut m,
+        book.caps,
+        list.len(index.rows) + list.len(index.columns) + list.len(index.merges),
+    )?
+    bytes_cost(mut m, book.caps, list.len(string.as_bytes(info.grid.sheet.name)))?
+    if let Some(t) = info.grid.table {
+        if let Some(name) = t.name {
+            bytes_cost(mut m, book.caps, list.len(string.as_bytes(name)))?
+        }
+    }
+    for span in index.merges {
+        if intersects(span, area) {
+            let n = workbook.cell_count(clipped(span, area), count) ?=> |_| InvalidRegion
+            spend(mut m, book.caps, n)?
+        }
+    }
+    for row in a.row .. b.row + 1 {
+        for column in a.column .. b.column + 1 {
+            let at = workbook.Address(row: row, column: column)
+            if let Some(stored) = map.get(index.cells, at) {
+                match stored {
+                    Unknown(
+                        version,
+                        kind,
+                        flags,
+                    ) => return Error(UnknownCell(at, version, kind, flags)),
+                    Known(_, cost) => bytes_cost(mut m, book.caps, cost)?,
+                }
+            }
+        }
+    }
+    let mut cells: List[workbook.Cell] = list.with_capacity(count)
+    for row in a.row .. b.row + 1 {
+        for column in a.column .. b.column + 1 {
+            let at = workbook.Address(row: row, column: column)
+            if let Some(Known(cell, _)) = map.get(index.cells, at) {
+                list.push(mut cells, clone(cell))
+            } else {
+                list.push(mut cells, empty_cell(at, Absent))
+            }
+        }
+    }
+    let merges = overlay(mut cells, index, area)
+    let result = workbook.Selection(
+        grid: clone(info.grid),
+        date_system: None,
+        visited: 0,
+        region: area,
+        hidden_rows: selected(index.rows, a.row, b.row),
+        hidden_columns: selected(index.columns, a.column, b.column),
+        merges: take merges,
+        cells: take cells,
+    )
+    book.meter = take m
+    Ok(take result)
+}

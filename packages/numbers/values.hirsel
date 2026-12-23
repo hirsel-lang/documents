@@ -1,0 +1,228 @@
+type Stored: send = Known(workbook.Cell, u64) | Unknown(u8, u8, u32)
+
+/// Exact, non-exponential text of a finite Numbers decimal, including its scale.
+/// Other encodings and invalid decimal payloads return None.
+pub fn decimal(number: workbook.Number) -> Option[String] {
+    let Encoded(tag, data) = number else {
+        return None
+    }
+    if tag != "numbers.decimal128" || list.len(data) != 16 {
+        return None
+    }
+    let top: u16 = list.word_le(data, 14)
+    let biased: u64 = int.widen((top >> 1) & 16383)
+    if biased >= 12288 {
+        return None
+    }
+    let mut digits: Bytes = [data[14] & 1]
+    for i in 0u64 .. 14 {
+        let mut carry: u16 = int.widen(data[13 - i])
+        for j in 0u64 .. list.len(digits) {
+            let d: u16 = int.widen(digits[j])
+            let value = d * 256 + carry
+            digits[j] = int.narrow(value % 10)
+            carry = value / 10
+        }
+        while carry > 0 {
+            list.push(mut digits, int.narrow(carry % 10))
+            carry = carry / 10
+        }
+    }
+    let n = list.len(digits)
+    if n > 34 {
+        return None
+    }
+    let mut out = string.with_capacity(36)
+    if top >= 32768 {
+        string.push_char(mut out, '-')
+    }
+    let scale = if biased < 6176 {
+        6176 - biased
+    } else {
+        0
+    }
+    if scale >= n {
+        string.push(mut out, "0.")
+        string.push_repeat(mut out, "0", scale - n)
+    }
+    for i in 0u64 .. n {
+        if i > 0 && n - i == scale {
+            string.push_char(mut out, '.')
+        }
+        string.push_char(mut out, option.unwrap(char.from_u32(48 + int.widen(digits[n - 1 - i]))))
+    }
+    if biased > 6176 && (n != 1 || digits[0] != 0) {
+        string.push_repeat(mut out, "0", biased - 6176)
+    }
+    Some(take out)
+}
+
+fn civil_time(data: Bytes) -> Result[String, Error] {
+    let seconds = float.from_bits64(list.word_le(data, 12))
+    if !float.is_finite(seconds) || seconds < -64000000000.0 || seconds > 253000000000.0 {
+        return Error(InvalidTable)
+    }
+    let whole: i64 = float.to_int(seconds) ?=> |_| InvalidTable
+    let frac = seconds - float.trunc(seconds)
+    let adjust: f64 = if frac < 0.0 {
+        -0.5
+    } else {
+        0.5
+    }
+    let nanos: i64 = float.to_int(frac * 1000000000.0 + adjust) ?=> |_| InvalidTable
+    let carry = if nanos < 0 {
+        -1i64
+    } else {
+        nanos / 1000000000
+    }
+    let ns: u32 = int.narrow(nanos - carry * 1000000000)
+    let Some(t) = std.time.from_unix(978307200 + whole + carry, ns) else {
+        return Error(InvalidTable)
+    }
+    let mut out = string.with_capacity(30)
+    std.time.push_rfc3339(
+        mut out,
+        t,
+        0,
+        if ns == 0 {
+            0
+        } else {
+            9
+        },
+    )
+        ?=> |_| InvalidTable
+    let mut n = list.len(string.as_bytes(out)) - 1
+    while n > 19 && string.as_bytes(out)[n - 1] == b'0' {
+        n -= 1
+    }
+    string.truncate_fit(mut out, n)
+    Ok(take out)
+}
+
+fn empty_cell(at: workbook.Address, take content: workbook.Content) -> workbook.Cell {
+    workbook.Cell(
+        address: at,
+        original_a1: None,
+        content: take content,
+        style: workbook.Style(index: None, format_id: None, format_code: None),
+        display: Unformatted,
+    )
+}
+
+fn attribute(data: Bytes, base: u64, flags: u32, bit: u32) -> Option[u64] {
+    if flags & bit == 0 {
+        return None
+    }
+    let before: u64 = int.widen(int.count_ones(flags & (bit - 1) & 0x1ffff8))
+    let id: u32 = list.word_le(data, base + 4 * before)
+    Some(int.widen(id))
+}
+
+fn decode_cell(
+    data: Bytes,
+    at: workbook.Address,
+    pool: Map[u64, String],
+    caps: Limits,
+    mut m: Meter,
+) -> Result[Stored, Error] {
+    if list.len(data) < 2 {
+        return Error(InvalidTable)
+    }
+    let version = data[0]
+    let kind = data[1]
+    if list.len(data) < 12 {
+        if version != 5 {
+            return Ok(Unknown(version, kind, 0))
+        }
+        return Error(InvalidTable)
+    }
+    let flags: u32 = list.word_le(data, 8)
+    let unknown = Unknown(version, kind, flags)
+    if version != 5 || flags >> 21 != 0 || flags & 16 != 0 {
+        return Ok(take unknown)
+    }
+    let payload = flags & 15
+    let width: u64 = match payload {
+        0 | 8 => 0,
+        1 => 16,
+        2 | 4 => 8,
+        _ => return Ok(take unknown),
+    }
+    let base = 12 + width
+    let slots: u64 = int.widen(int.count_ones(flags >> 3))
+    if list.len(data) < base + slots * 4 {
+        return Error(InvalidTable)
+    }
+    if list.len(data) != base + slots * 4 {
+        return Ok(take unknown)
+    }
+    let formula = attribute(data, base, flags, 512)
+    let formats = flags & 0x7e000
+    if int.count_ones(formats) > 1 {
+        return Ok(take unknown)
+    }
+    let before = m.bytes
+    let cache: workbook.Cache = if payload == 0 && kind == 0 {
+        CachedBlank
+    } else if payload == 0 && kind == 8 {
+        let id = attribute(data, base, flags, 2048)
+        bytes_cost(mut m, caps, 24)?
+        let mut label = string.from("formula-error")
+        if let Some(key) = id {
+            string.push_char(mut label, '#')
+            string.push_uint(mut label, key, 10, 0, '0')
+        }
+        Cached(ErrorValue(take label))
+    } else if payload == 0
+        && formula != None
+        && (
+            kind == 4 || kind == 2 || kind == 3 || kind == 5 || kind == 6 || kind == 7 || kind == 10
+        ) {
+        Missing
+    } else if payload == 1 && (kind == 2 || kind == 10) {
+        bytes_cost(mut m, caps, 16)?
+        Cached(Numeric(Encoded("numbers.decimal128", clone(list.slice(data, 12, 28)))))
+    } else if payload == 8 && kind == 3 {
+        let id = option.unwrap(attribute(data, base, flags, 8))
+        let Some(s) = map.get(pool, id) else {
+            return Error(MissingReference(id))
+        }
+        bytes_cost(mut m, caps, list.len(string.as_bytes(s)))?
+        Cached(Text(string.from(s)))
+    } else if payload == 4 && kind == 5 {
+        bytes_cost(mut m, caps, 30)?
+        Cached(DateTime(civil_time(data)?))
+    } else if payload == 2 && kind == 6 {
+        let bits: u64 = list.word_le(data, 12)
+        if bits != 0 && bits != 0x3ff0000000000000 {
+            return Ok(take unknown)
+        }
+        Cached(Boolean(bits != 0))
+    } else if payload == 2 && kind == 7 {
+        bytes_cost(mut m, caps, 8)?
+        Cached(Duration(Encoded("numbers.seconds.f64le", clone(list.slice(data, 12, 20)))))
+    } else {
+        return Ok(take unknown)
+    }
+    let content: workbook.Content = if let Some(id) = formula {
+        Calculated(workbook.Formula(
+            text: None,
+            tokens: None,
+            shared_index: Some(id),
+            cache: take cache,
+        ))
+    } else {
+        match take cache {
+            Cached(take v) => Literal(take v),
+            CachedBlank => Blank,
+            Missing => return Error(InvalidTable),
+        }
+    }
+    let mut cell = empty_cell(at, take content)
+    cell.style.index = attribute(data, base, flags, 32)
+    if formats != 0 {
+        cell.style.format_id = attribute(data, base, flags, formats)
+        cell.display = Unsupported("Numbers format")
+    }
+    Ok(Known(take cell, m.bytes - before))
+}

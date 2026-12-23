@@ -1,0 +1,36 @@
+pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
+    let mut data: Bytes = list.new()
+    let mut buf: Bytes = list.with_capacity(65536)
+    let caps = numbers.defaults()
+    loop {
+        list.clear(mut buf)
+        let n = stdin.read(input, mut buf, Never) ?=> |_| Exit(status: 1)
+        if n == 0 {
+            break
+        }
+        if n > caps.zip.input_bytes - list.len(data) {
+            return Error(Exit(status: 2))
+        }
+        list.append(mut data, buf)
+    }
+    let mut book = numbers.tables(Single(take data), caps) ?=> |_| Exit(status: 3)
+    let codec: std.codec.Codec[workbook.Selection] = std.codec.of()
+    for i in 0u64 .. list.len(book.tables) {
+        let sheet = book.tables[i].grid.sheet.index
+        let Some(t) = book.tables[i].grid.table else {
+            return Error(Exit(status: 4))
+        }
+        let table = t.index
+        let area = workbook.Region(
+            first: workbook.Address(row: 1, column: 1),
+            last: workbook.Address(row: book.tables[i].rows, column: book.tables[i].columns),
+        )
+        for _ in 0u64 .. 2 {
+            let block = numbers.read(mut book, sheet, table, area) ?=> |_| Exit(status: 4)
+            let mut wire: Bytes = list.new()
+            std.codec.encode(codec, mut wire, block) ?=> |_| Exit(status: 5)
+            stdout.write_bytes(out, wire) ?=> |_| Exit(status: 6)
+        }
+    }
+    Ok(())
+}

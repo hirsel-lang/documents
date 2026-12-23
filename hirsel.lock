@@ -53,7 +53,7 @@ pkg_v1.Lock(
                 version: "1.0.0",
                 dir: "packages/numbers",
             ),
-            edges: ["hirsel.ai/archive@1", "hirsel.ai/plist@1", "hirsel.ai/proto@1", "hirsel.ai/snappy@1", "std@1"],
+            edges: ["hirsel.ai/archive@1", "hirsel.ai/plist@1", "hirsel.ai/proto@1", "hirsel.ai/snappy@1", "hirsel.ai/workbook@1", "std@1"],
         )),
         ("hirsel.ai/opc@1", LockRow(
             kind: Member(
@@ -135,6 +135,13 @@ pkg_v1.Lock(
                 dir: "packages/numbers/bench",
             ),
             edges: ["hirsel.ai/numbers@1", "std@1"],
+        )),
+        ("local/numbers_tables@0", LockRow(
+            kind: Member(
+                version: "0.0.0",
+                dir: "packages/numbers/tables_bench",
+            ),
+            edges: ["hirsel.ai/numbers@1", "hirsel.ai/workbook@1", "std@1"],
         )),
         ("local/opc_metadata@0", LockRow(
             kind: Member(

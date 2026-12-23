@@ -1,0 +1,17 @@
+pkg_v1.Package(
+    name: "local/numbers_tables",
+    version: "0.0.0",
+    min_hirsel: "0.5.1",
+    charge: ChargeV1,
+    program: Some(Program(module: Some("main"), grants: Some([Stdin, Stdout]))),
+    build: Some(Build(root_limit: Some(268435456))),
+    sources: [("main.hirsel", "main")],
+    dependencies: [
+        ("numbers", Path(package: "hirsel.ai/numbers", major: 1, path: "..", authority: [])),
+        (
+            "workbook",
+            Path(package: "hirsel.ai/workbook", major: 1, path: "../../workbook", authority: []),
+        ),
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+    ],
+)

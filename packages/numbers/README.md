@@ -1,4 +1,4 @@
-# Numbers containers
+# Numbers tables and containers
 
 `numbers.open(Single(take input), numbers.defaults())` reads a single ZIP file
 from bytes. It needs no grants. It returns an owned container only after all
@@ -32,6 +32,53 @@ across the entire file before allocating their results. Field counts include
 archive and message headers. A packed version counts as one wire field.
 The four IWA limits return `Limit(kind, allowed, asked)`.
 
+## Reading tables
+
+`numbers.tables(Single(take input), numbers.defaults())` opens a sparse
+index. Enumerate `book.sheets` and `book.tables`. Each table has a grid,
+row count and column count. Use the zero-based sheet index and the table
+index within that sheet, in file order. Names can repeat. The sheet has
+no shared cell grid. For example, read the first table with
+`numbers.read(mut book, 0, 0, workbook.area("A1:C3")?)`, handling the
+address error separately.
+
+The returned workbook selection includes every address in row-major
+order. A missing slot is absent, a stored empty cell is blank and a merged
+follower carries no copy of its anchor. Merges intersecting the selection
+retain their full bounds. Hidden row and column numbers are one-based
+and clipped to the selected area. The table index reads version 5 cells
+from narrow and wide rows. Missing objects, broken offsets and invalid
+tables fail at open. An unsupported cell (including rich text) refuses
+only a selection containing it, with its address, storage version, kind
+and flags. Malformed coordinates, a missing table and a rectangle past
+the table edge are distinct errors.
+
+Numeric and currency cells preserve their original 16 bytes as
+`Encoded("numbers.decimal128", data)`. Use `numbers.decimal(number)`
+for exact decimal text. Durations use `numbers.seconds.f64le`, an
+eight-byte binary count of seconds. Dates count seconds from 2001-01-01
+and yield ISO civil text rounded to nanoseconds, without a zone.
+Formula IDs are table-local shared indices. The cached result can be
+missing, blank or a value, including an error with its stored ID when
+available. No evaluation or formula reconstruction occurs. Style and
+format IDs are local to the table. An explicit format reports unsupported
+display while preserving the original value.
+
+`book.visited` charges expanded ZIP input once. Indexed reads report zero
+additional visited bytes. Nested wire fields share the container field
+limit. Four further limits apply cumulatively:
+
+* `index_entries` counts indexed records, sheets, tables, strings, tile
+  rows, stored cells, hidden indices and merges.
+* `value_bytes` covers names, strings and binary payloads in the index
+  and returned copies. Reserve 30 bytes per date and 24 per error label.
+* `selected_cells` counts every selected address, including empty ones.
+* `work` covers referenced fields, row slots, merge comparisons and
+  selection visits to cells, metadata and intersecting merged positions.
+
+A read checks the whole request before reserving output. A refused read
+leaves the book unchanged.
+
 ## Checking the reader
 
 Run `hirsel test packages/numbers --all` in the workspace.
@@ -43,5 +90,10 @@ are 64 bits, message type, version components and field numbers are 32 bits,
 and merge flags and wire types are single bytes. Field values use their
 fixed width, a 64-bit unsigned value for varints or a pair of span offsets.
 
-IWA framing and package metadata facts are credited to Jon Connell's
-MIT-licensed format research.
+From the workspace root, `hirsel run packages/numbers/tables_bench <
+input.numbers > selections.bin` opens the book once and reads each table
+twice. The output is the sequence of complete `std.codec` encodings of
+`workbook.Selection` in table order.
+
+Credit for IWA framing, package metadata, table objects and cell layout
+facts goes to Jon Connell's MIT-licensed format research.

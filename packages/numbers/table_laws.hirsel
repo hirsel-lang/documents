@@ -1,0 +1,409 @@
+fn blob(mut out: Bytes, tag: u32, data: Bytes) {
+    proto.wire.put_tag(mut out, tag, Len)
+    proto.wire.put_varint(mut out, list.len(data))
+    list.append(mut out, data)
+}
+
+fn object(mut out: Bytes, id: u8, kind: u64, body: Bytes) {
+    let mut msg: Bytes = [8]
+    proto.wire.put_varint(mut msg, kind)
+    list.append(mut msg, [18, 3, 1, 0, 0, 24])
+    proto.wire.put_varint(mut msg, list.len(body))
+    let mut header: Bytes = [8, id]
+    blob(mut header, 2, msg)
+    proto.wire.put_varint(mut out, list.len(header))
+    list.append(mut out, header)
+    list.append(mut out, body)
+}
+
+fn tile(mut out: Bytes, id: u8, offsets: Bytes, data: Bytes, count: u8, wide: u8) {
+    let mut row: Bytes = [8, 0, 16, count, 40, 5, 64, wide]
+    blob(mut row, 6, data)
+    blob(mut row, 7, offsets)
+    let mut body: Bytes = [32, 1]
+    blob(mut body, 5, row)
+    object(mut out, id, 6002, body)
+}
+
+fn fixture(second: u8, unknown: u8, cut: bool) -> numbers.Source waits {
+    let mut out: Bytes = list.new()
+    object(mut out, 1, 1, [10, 2, 8, 2])
+    object(mut out, 2, 2, [10, 1, 83, 18, 2, 8, 3, 18, 2, 8, 4, 200, 1, 1])
+    object(mut out, 3, 6000, [18, 2, 8, 5])
+    object(mut out, 4, 6000, [18, 2, 8, second])
+    let mut store: Bytes = [10, 4, 18, 2, 8, 7, 18, 2, 8, 8, 34, 2, 8, 9, 106, 2, 8, 10]
+    blob(mut store, 3, [16, 1, 10, 6, 8, 1, 18, 2, 8, 12, 10, 6, 8, 0, 18, 2, 8, 11])
+    let mut model: Bytes = [48, 2, 56, 4, 66, 1, 84]
+    blob(mut model, 4, store)
+    object(mut out, 5, 6001, model)
+    object(
+        mut out,
+        6,
+        6001,
+        [48, 1, 56, 5, 66, 1, 84, 34, 12, 26, 10, 16, 1, 10, 6, 8, 0, 18, 2, 8, 13],
+    )
+    object(mut out, 7, 6006, [18, 4, 8, 1, 24, 1])
+    object(mut out, 8, 6006, [18, 4, 8, 2, 24, 1])
+    object(mut out, 9, 6005, [26, 7, 8, 3, 26, 3, 80, 105, 110])
+    object(mut out, 10, 6144, [10, 14, 10, 5, 13, 0, 0, 0, 0, 18, 5, 13, 1, 0, 2, 0])
+    let first: Bytes = [
+        5,
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        8,
+        0,
+        0,
+        0,
+        3,
+        0,
+        0,
+        0,
+        5,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+    tile(mut out, 11, [0, 0, 255, 255, 4, 0, 255, 255], first, 2, 1)
+    let mut next: Bytes = [
+        5,
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        33,
+        34,
+        0,
+        0,
+        226,
+        43,
+        0,
+        0,
+        0,
+        0,
+        0,
+        226,
+        4,
+        0,
+        0,
+        0,
+        0,
+        0,
+        60,
+        48,
+        7,
+        0,
+        0,
+        0,
+        42,
+        0,
+        0,
+        0,
+        3,
+        0,
+        0,
+        0,
+    ]
+    list.append(mut next, [5, 5, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 224, 191])
+    list.append(mut next, [5, 7, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 128, 86, 64])
+    if unknown == 255 {
+        list.append(mut next, [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128])
+    } else {
+        list.append(mut next, [5, unknown, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    }
+    if cut {
+        list.truncate(mut next, 91)
+    }
+    tile(mut out, 12, [0, 0, 40, 0, 60, 0, 80, 0], next, 4, 0)
+    let mut caches: Bytes = [5, 6, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 240, 63]
+    list.append(mut caches, [5, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 1, 0, 0, 0])
+    list.append(mut caches, [5, 4, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 2, 0, 0, 0])
+    list.append(mut caches, [5, 8, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 3, 0, 0, 0, 8, 0, 0, 0])
+    list.append(
+        mut caches,
+        [
+            5,
+            2,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            2,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            64,
+            48,
+            4,
+            0,
+            0,
+            0,
+        ],
+    )
+    tile(mut out, 13, [0, 0, 5, 0, 9, 0, 13, 0, 18, 0], caches, 5, 1)
+    let mut chunks: Bytes = list.new()
+    let mut p = 0u64
+    while p < list.len(out) {
+        let q = if list.len(out) - p > 37 {
+            p + 37
+        } else {
+            list.len(out)
+        }
+        list.append(mut chunks, literal(list.slice(out, p, q)))
+        p = q
+    }
+    document(take chunks)
+}
+
+fn area(label: String) -> workbook.Region {
+    result.unwrap(workbook.area(label))
+}
+
+fn select(mut book: numbers.Book, table: u64, label: String) -> workbook.Selection {
+    result.unwrap(numbers.read(mut book, 0, table, area(label)))
+}
+
+fn denied(mut book: numbers.Book, table: u64, span: workbook.Region) -> numbers.Error {
+    let Error(take e) = numbers.read(mut book, 0, table, span) else {
+        fail("unexpected selection")
+    }
+    take e
+}
+
+@test
+fn local_coordinates_and_clipped_merge() -> Result[(), ()] waits {
+    let mut book = result.unwrap(numbers.tables(fixture(6, 77, false), numbers.defaults()))
+    assert(book.visited > 0 && book.sheets[0].visibility == Hidden)
+    let first = select(mut book, 0, "A1:D1")
+    let second = select(mut book, 1, "A1")
+    let Some(left) = first.grid.table else {
+        fail("table")
+    }
+    let Some(right) = second.grid.table else {
+        fail("table")
+    }
+    assert(left.name == Some("T") && right.name == left.name && left.index == 0 && right.index == 1)
+    let Literal(Text(s)) = first.cells[0].content else {
+        fail("text")
+    }
+    assert(s == "Pin")
+    let Literal(Boolean(true)) = second.cells[0].content else {
+        fail("boolean")
+    }
+    let Follower = first.cells[1].content else {
+        fail("follower")
+    }
+    let Blank = first.cells[2].content else {
+        fail("blank")
+    }
+    let Absent = first.cells[3].content else {
+        fail("absent")
+    }
+    assert(first.hidden_rows == [] && first.hidden_columns == [3])
+    let part = select(mut book, 0, "B1:B2")
+    assert(part.merges == [area("A1:B1")] && part.hidden_rows == [2] && part.hidden_columns == [])
+    assert(part.visited == 0 && part.cells[0].address == area("B1").first)
+    let Follower = part.cells[0].content else {
+        fail("clipped")
+    }
+    Ok(())
+}
+
+@test
+fn cache_types_and_binary_values() -> Result[(), ()] waits {
+    let mut book = result.unwrap(numbers.tables(fixture(6, 77, false), numbers.defaults()))
+    let row = select(mut book, 0, "A2:C2")
+    let cell = row.cells[0]
+    assert(cell.style.index == Some(7) && cell.style.format_id == Some(3))
+    let Unsupported(_) = cell.display else {
+        fail("format")
+    }
+    let Calculated(formula) = cell.content else {
+        fail("formula")
+    }
+    assert(formula.shared_index == Some(42))
+    let Cached(Numeric(n)) = formula.cache else {
+        fail("numeric cache")
+    }
+    assert(numbers.decimal(n) == Some("900719925474099312.34"))
+    let Literal(DateTime(stamp)) = row.cells[1].content else {
+        fail("date")
+    }
+    assert(stamp == "2000-12-31T23:59:59.5")
+    let Literal(Duration(seconds)) = row.cells[2].content else {
+        fail("duration")
+    }
+    let Encoded(tag, raw) = seconds else {
+        fail("raw")
+    }
+    assert(
+        tag == "numbers.seconds.f64le"
+            && raw == [0, 0, 0, 0, 0, 128, 86, 64]
+            && numbers.decimal(seconds) == None,
+    )
+    let caches = select(mut book, 1, "B1:E1")
+    let Calculated(a) = caches.cells[0].content else {
+        fail("blank")
+    }
+    let CachedBlank = a.cache else {
+        fail("blank cache")
+    }
+    let Calculated(b) = caches.cells[1].content else {
+        fail("missing")
+    }
+    let Missing = b.cache else {
+        fail("missing cache")
+    }
+    let Calculated(c) = caches.cells[2].content else {
+        fail("error")
+    }
+    let Cached(ErrorValue(label)) = c.cache else {
+        fail("error cache")
+    }
+    assert(label == "formula-error#8")
+    let Calculated(d) = caches.cells[3].content else {
+        fail("zero")
+    }
+    let Cached(Numeric(zero)) = d.cache else {
+        fail("zero cache")
+    }
+    assert(numbers.decimal(zero) == Some("0"))
+    Ok(())
+}
+
+@test
+fn refusal_is_local_and_transactional() -> Result[(), ()] waits {
+    let mut other = result.unwrap(numbers.tables(fixture(6, 255, false), numbers.defaults()))
+    assert(denied(mut other, 0, area("D2")) == UnknownCell(area("D2").first, 5, 0, 0x80000000))
+    let mut caps = numbers.defaults()
+    caps.selected_cells = 3
+    let mut book = result.unwrap(numbers.tables(fixture(6, 77, false), caps))
+    assert(denied(mut book, 0, area("A1:D1")) == Limit(SelectedCells, 3, 4))
+    assert(denied(mut book, 0, area("C2:D2")) == UnknownCell(area("D2").first, 5, 77, 0))
+    assert(denied(mut book, 0, area("C1:E1")) == OutOfRange(area("E1").first, area("D2").first))
+    assert(
+        denied(mut book, 0, workbook.Region(first: area("C1").first, last: area("B1").first))
+            == InvalidRegion,
+    )
+    assert(denied(mut book, 2, area("A1")) == NoTable(0, 2))
+    let a = select(mut book, 0, "A1:B1")
+    assert(a.merges == [area("A1:B1")])
+    assert(denied(mut book, 1, area("A1:B1")) == Limit(SelectedCells, 3, 4))
+    let b = select(mut book, 1, "A1")
+    let Literal(Boolean(true)) = b.cells[0].content else {
+        fail("last slot")
+    }
+    assert(denied(mut book, 0, area("A1")) == Limit(SelectedCells, 3, 4))
+    Ok(())
+}
+
+fn open_error(take input: numbers.Source, caps: numbers.Limits) -> numbers.Error waits {
+    let Error(take e) = numbers.tables(take input, caps) else {
+        fail("unexpected book")
+    }
+    take e
+}
+
+@test
+fn index_limits_and_damage() -> Result[(), ()] waits {
+    let mut caps = numbers.defaults()
+    assert(open_error(fixture(97, 0, false), caps) == MissingReference(97))
+    assert(open_error(fixture(6, 0, true), caps) == InvalidTable)
+    caps.index_entries = 13
+    assert(open_error(fixture(6, 0, false), caps) == Limit(IndexEntries, 13, 14))
+    caps = numbers.defaults()
+    caps.value_bytes = 5
+    assert(open_error(fixture(6, 0, false), caps) == Limit(ValueBytes, 5, 6))
+    caps = numbers.defaults()
+    caps.work = 1
+    let Limit(Work, 1, asked) = open_error(fixture(6, 0, false), caps) else {
+        fail("work")
+    }
+    assert(asked > 1)
+    Ok(())
+}
+
+@test
+fn decimal_precision_and_scale() -> Result[(), ()] {
+    assert(
+        numbers
+            .decimal(Encoded(
+            "numbers.decimal128",
+            [255, 255, 255, 255, 99, 142, 141, 55, 192, 135, 173, 190, 9, 237, 45, 48],
+        ))
+            == Some("999999999999999999999999.9999999999"),
+    )
+    assert(
+        numbers
+            .decimal(Encoded(
+            "numbers.decimal128",
+            [57, 48, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 68, 176],
+        ))
+            == Some("-1234500"),
+    )
+    assert(
+        numbers
+            .decimal(Encoded(
+            "numbers.decimal128",
+            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 60, 48],
+        ))
+            == Some("0.00"),
+    )
+    assert(numbers.decimal(Encoded("numbers.decimal128", [0])) == None)
+    assert(
+        numbers
+            .decimal(Encoded(
+            "numbers.decimal128",
+            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 120],
+        ))
+            == None,
+    )
+    Ok(())
+}
+
+@test
+fn value_budget_counts_index_and_repeated_reads() -> Result[(), ()] waits {
+    let mut caps = numbers.defaults()
+    caps.value_bytes = 109
+    let mut book = result.unwrap(numbers.tables(fixture(6, 77, false), caps))
+    assert(denied(mut book, 0, area("A1")) == Limit(ValueBytes, 109, 110))
+    for _ in 0u64 .. 2 {
+        let block = select(mut book, 0, "C1")
+        let Blank = block.cells[0].content else {
+            fail("blank")
+        }
+    }
+    assert(denied(mut book, 1, area("A1")) == Limit(ValueBytes, 109, 110))
+    Ok(())
+}

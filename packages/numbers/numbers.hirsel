@@ -9,9 +9,21 @@ pub type Limits {
     raw_bytes: u64,
     messages: u64,
     fields: u64,
+    index_entries: u64,
+    selected_cells: u64,
+    value_bytes: u64,
+    work: u64,
 }
 
-pub type Budget: key = Chunks | RawBytes | Messages | Fields
+pub type Budget: key =
+    Chunks
+    | RawBytes
+    | Messages
+    | Fields
+    | IndexEntries
+    | SelectedCells
+    | ValueBytes
+    | Work
 
 pub type Error: key =
     Protected
@@ -27,6 +39,12 @@ pub type Error: key =
     | InvalidHeader
     | InvalidBodyLength
     | DuplicateIdentifier(u64)
+    | MissingReference(u64)
+    | InvalidTable
+    | NoTable(u64, u64)
+    | InvalidRegion
+    | OutOfRange(workbook.Address, workbook.Address)
+    | UnknownCell(workbook.Address, u8, u8, u32)
     | Limit(Budget, u64, u64)
 
 pub type Chunk: key + send {
@@ -58,7 +76,7 @@ pub type Container: send {
 }
 
 pub fn revision() -> String {
-    "numbers-iwa/1.0.0"
+    "numbers-tables/1.0.0"
 }
 
 pub fn defaults() -> Limits {
@@ -69,12 +87,21 @@ pub fn defaults() -> Limits {
         raw_bytes: 67108864,
         messages: 131072,
         fields: 1048576,
+        index_entries: 1048576,
+        selected_cells: 262144,
+        value_bytes: 67108864,
+        work: 16777216,
     )
 }
 
 fn charge(mut used: u64, delta: u64, cap: u64, kind: Budget) -> Result[(), Error] {
     if delta > cap - used {
-        return Error(Limit(kind, cap, used + delta))
+        let asked = if delta > 0xffffffffffffffff - used {
+            0xffffffffffffffff
+        } else {
+            used + delta
+        }
+        return Error(Limit(kind, cap, asked))
     }
     used += delta
     Ok(())

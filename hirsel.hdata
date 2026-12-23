@@ -4,6 +4,7 @@ pkg_v1.Workspace(
         "packages/docx/bench",
         "packages/numbers",
         "packages/numbers/bench",
+        "packages/numbers/tables_bench",
         "packages/opc",
         "packages/opc/bench",
         "packages/pdf",

@@ -1,0 +1,226 @@
+fn strings(
+    o: Objects,
+    raw: Bytes,
+    store: List[Field],
+    mut m: Meter,
+) -> Result[Map[u64, String], Error] {
+    let mut out: Map[u64, String] = map.new()
+    if let Some(v) = field(store, 4)? {
+        let id = reference(raw, v, o.caps, mut m)?
+        let loc = locate(o, id, 6005, mut m)?
+        let data = o.file.members[loc.member].raw
+        for f in message(o, loc).fields {
+            if f.number == 4 {
+                return Error(InvalidTable)
+            }
+            if f.number == 3 {
+                let fs = nested(data, f.value, o.caps, mut m)?
+                let key = uint(fs, 1, 0)?
+                if map.contains(out, key) {
+                    return Error(InvalidTable)
+                }
+                entry(mut m, o.caps)?
+                let s = text(data, required(fs, 3)?, o.caps, mut m)?
+                map.insert(mut out, key, take s)
+            }
+        }
+    }
+    Ok(take out)
+}
+
+fn headers(
+    o: Objects,
+    id: u64,
+    limit: u64,
+    mut hidden: List[u64],
+    mut m: Meter,
+) -> Result[(), Error] {
+    let loc = locate(o, id, 6006, mut m)?
+    for f in message(o, loc).fields {
+        if f.number == 2 {
+            let fs = nested(o.file.members[loc.member].raw, f.value, o.caps, mut m)?
+            if uint(fs, 3, 0)? != 0 {
+                let i = uint(fs, 1, 0)? + 1
+                if i > limit {
+                    return Error(InvalidTable)
+                }
+                entry(mut m, o.caps)?
+                list.push(mut hidden, i)
+            }
+        }
+    }
+    Ok(())
+}
+
+fn packed(raw: Bytes, v: Value, caps: Limits, mut m: Meter) -> Result[(u64, u64), Error] {
+    let fs = nested(raw, v, caps, mut m)?
+    let Fixed32(n) = required(fs, 1)? else {
+        return Error(InvalidTable)
+    }
+    Ok((int.widen(n & 65535), int.widen(n >> 16)))
+}
+
+fn regions(
+    o: Objects,
+    id: u64,
+    info: TableInfo,
+    mut m: Meter,
+) -> Result[List[workbook.Region], Error] {
+    let loc = locate(o, id, 6144, mut m)?
+    let data = o.file.members[loc.member].raw
+    let mut out: List[workbook.Region] = list.new()
+    for f in message(o, loc).fields {
+        if f.number != 1 {
+            continue
+        }
+        let fs = nested(data, f.value, o.caps, mut m)?
+        let (r, c) = packed(data, required(fs, 1)?, o.caps, mut m)?
+        let (height, width) = packed(data, required(fs, 2)?, o.caps, mut m)?
+        if height == 0 || width == 0 || height + r > info.rows || width + c > info.columns {
+            return Error(InvalidTable)
+        }
+        let span = workbook.Region(
+            first: workbook.Address(row: r + 1, column: c + 1),
+            last: workbook.Address(row: r + height, column: c + width),
+        )
+        spend(mut m, o.caps, list.len(out))?
+        for other in out {
+            if intersects(span, other) {
+                return Error(InvalidTable)
+            }
+        }
+        entry(mut m, o.caps)?
+        list.push(mut out, span)
+    }
+    Ok(take out)
+}
+
+fn tile_row(
+    raw: Bytes,
+    fs: List[Field],
+    row: u64,
+    columns: u64,
+    pool: Map[u64, String],
+    caps: Limits,
+    mut index: Index,
+    mut m: Meter,
+) -> Result[(), Error] {
+    let Span(first, end) = required(fs, 6)? else {
+        return Error(InvalidTable)
+    }
+    let Span(start, stop) = required(fs, 7)? else {
+        return Error(InvalidTable)
+    }
+    let n = (stop - start) / 2
+    if n > columns || (stop - start) % 2 != 0 {
+        return Error(InvalidTable)
+    }
+    let scale = if uint(fs, 8, 0)? == 0 {
+        1u64
+    } else {
+        4u64
+    }
+    spend(mut m, caps, n)?
+    let mut next = end
+    let mut count = 0u64
+    for i in 0u64 .. n {
+        let col = n - i
+        let offset: u16 = list.word_le(raw, start + (col - 1) * 2)
+        if offset == 65535 {
+            continue
+        }
+        let pos = first + int.widen(offset) * scale
+        if pos >= next {
+            return Error(InvalidTable)
+        }
+        let address = workbook.Address(row: row, column: col)
+        if map.contains(index.cells, address) {
+            return Error(InvalidTable)
+        }
+        entry(mut m, caps)?
+        let stored = decode_cell(list.slice(raw, pos, next), address, pool, caps, mut m)?
+        map.insert(mut index.cells, address, take stored)
+        count += 1
+        next = pos
+    }
+    if next != first || count != uint(fs, 2, count)? {
+        return Error(InvalidTable)
+    }
+    Ok(())
+}
+
+fn tiles(
+    o: Objects,
+    raw: Bytes,
+    v: Value,
+    info: TableInfo,
+    pool: Map[u64, String],
+    mut index: Index,
+    mut m: Meter,
+) -> Result[(), Error] {
+    let directory = nested(raw, v, o.caps, mut m)?
+    let size = uint(directory, 2, 256)?
+    if size == 0 {
+        return Error(InvalidTable)
+    }
+    let mut seen: Map[u64, bool] = map.new()
+    for f in directory {
+        if f.number != 1 {
+            continue
+        }
+        let fs = nested(raw, f.value, o.caps, mut m)?
+        let base = uint(fs, 1, 0)? * size
+        let id = reference(raw, required(fs, 2)?, o.caps, mut m)?
+        let loc = locate(o, id, 6002, mut m)?
+        let data = o.file.members[loc.member].raw
+        for part in message(o, loc).fields {
+            if part.number != 5 {
+                continue
+            }
+            let row = nested(data, part.value, o.caps, mut m)?
+            let local = uint(row, 1, 0)?
+            if local >= size || base + local >= info.rows || map.contains(seen, base + local) {
+                return Error(InvalidTable)
+            }
+            entry(mut m, o.caps)?
+            map.insert(mut seen, base + local, true)
+            tile_row(data, row, base + local + 1, info.columns, pool, o.caps, mut index, mut m)?
+        }
+    }
+    Ok(())
+}
+
+fn storage(
+    o: Objects,
+    raw: Bytes,
+    store: List[Field],
+    info: TableInfo,
+    mut m: Meter,
+) -> Result[Index, Error] {
+    let mut index = Index(
+        cells: map.new(),
+        rows: list.new(),
+        columns: list.new(),
+        merges: list.new(),
+    )
+    if let Some(v) = field(store, 1)? {
+        let buckets = nested(raw, v, o.caps, mut m)?
+        for f in buckets {
+            if f.number == 2 {
+                let id = reference(raw, f.value, o.caps, mut m)?
+                headers(o, id, info.rows, mut index.rows, mut m)?
+            }
+        }
+    }
+    if let Some(v) = field(store, 2)? {
+        let id = reference(raw, v, o.caps, mut m)?
+        headers(o, id, info.columns, mut index.columns, mut m)?
+    }
+    if let Some(v) = field(store, 13)? {
+        let id = reference(raw, v, o.caps, mut m)?
+        index.merges = regions(o, id, info, mut m)?
+    }
+    let pool = strings(o, raw, store, mut m)?
+    tiles(o, raw, required(store, 3)?, info, pool, mut index, mut m)?
+    Ok(take index)
+}
