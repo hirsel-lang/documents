@@ -56,6 +56,12 @@ format plus code, 8 per style, 32 per merge and 24 per column span.
 Column spans must be ordered and disjoint. ZIP, package and XML failures
 retain their source error. XML limits apply per part.
 
+A conflicting ZIP name can appear in the directory. Reading that worksheet
+returns `Archive(NameConflict(name))` before any of its bytes reach the
+parser. The name is the requested central directory key. An unrelated
+worksheet remains readable. If required metadata has conflicting names,
+`xlsx.open` returns an error.
+
 ## Workload
 
 Run `hirsel run packages/xlsx/bench --locked` from the workspace. Supply

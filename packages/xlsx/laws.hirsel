@@ -269,6 +269,28 @@ fn non_monotone_rows() -> Result[(), ()] waits {
 }
 
 @test
+fn conflicting_worksheet_name() -> Result[(), ()] waits {
+    let mut data = fixture(sheet("<sheetData><row><c><v>7</v></c></row></sheetData>"))
+    let local_name = 30u64
+    assert(list.slice(data, local_name, local_name + 6) == b"Grid/X")
+    data[local_name + 5] = b'Y'
+    let mut b = result.unwrap(xlsx.open(take data, xlsx.defaults()))
+    for _ in 0u64 .. 2 {
+        let before = xlsx.visited(b)
+        let Error(Archive(NameConflict(name))) = xlsx.read(mut b, 0, area("A1"), 1) else {
+            fail("conflicting worksheet name")
+        }
+        assert(name == b"Grid/X" && xlsx.visited(b) == before)
+        let safe = result.unwrap(xlsx.read(mut b, 1, area("A1"), 1))
+        assert(safe.grid.sheet.name == "Spare")
+        let Absent = safe.cells[0].content else {
+            fail("unrelated worksheet")
+        }
+    }
+    Ok(())
+}
+
+@test
 fn damaged_tail_never_publishes() -> Result[(), ()] waits {
     let body = sheet("<sheetData><row><c><v>3</v></c></row></sheetData>")
     let mut data = fixture(clone(body))
