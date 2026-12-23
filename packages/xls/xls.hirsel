@@ -1,16 +1,23 @@
 //! Excel 97-2003 workbooks (MS-XLS), read from a byte string. No formula, macro or link is run.
 
+/// `sheets` bounds the sheet list and `cells` the area of one `read`. `text_bytes` bounds the
+/// strings, format codes and formulas that one `read` copies into its result, because many cells
+/// can refer to one long string.
 pub type Limits {
     container: ole2.Limits,
-    sheets: u64
+    sheets: u64,
+    cells: u64,
+    text_bytes: u64
 }
 
 pub fn limits() -> Limits {
-    Limits(container: ole2.limits(), sheets: 4096)
+    Limits(container: ole2.limits(), sheets: 4096, cells: 262144, text_bytes: 67108864)
 }
 
 /// `OldVariant` names a layout older than BIFF8. `Encrypted` covers password-protected workbooks,
-/// including newer ones that are wrapped in a container.
+/// including newer ones that are wrapped in a container. `NoCells` is a chart or module sheet.
+/// `OutsideGrid` is a region beyond row 65536 or column IV. `NoString` is a cell whose shared
+/// string is missing or damaged. The offset in `BadCell` and `BadMerge` is that of the record.
 pub type Error: key =
     Container(ole2.Error)
     | Records(biff.Error)
@@ -19,27 +26,52 @@ pub type Error: key =
     | NoWorkbook
     | BadName(at: u64)
     | SheetLimit(allowed: u64)
-
-pub type Visibility: key = Visible | Hidden | VeryHidden
+    | NoSheet(index: u64)
+    | NoCells(index: u64)
+    | Region(workbook.RangeError)
+    | OutsideGrid
+    | TextLimit(allowed: u64)
+    | NoString(index: u64)
+    | BadCell(at: u64)
+    | BadMerge(at: u64)
 
 pub type SheetKind: key = Worksheet | MacroSheet | ChartSheet | VisualBasic | OtherKind(u8)
 
-/// `at` is the offset of the sheet's records in `Workbook.stream`, as the file states it.
+/// `at` is the offset of the sheet's records in the workbook stream, as the file states it.
 pub type SheetRef {
-    name: String,
-    visibility: Visibility,
+    sheet: workbook.Sheet,
     kind: SheetKind,
     at: u64
 }
 
-pub type Workbook {
+/// An opened workbook. The first use of a sheet scans its records once and keeps a small index.
+pub opaque type Workbook {
     stream: Bytes,
-    sheets: List[SheetRef]
+    sheets: List[SheetRef],
+    dates: workbook.DateSystem,
+    formats: Map[u16, u64],
+    styles: List[u16],
+    strings_at: u64,
+    strings: List[strings.Place],
+    layouts: List[Option[layout.Layout]],
+    visited: u64
 }
 
-const BOUND_SHEET: u16 = 0x0085
+/// All sheets in file order, including charts and modules.
+pub fn sheets(book: Workbook) -> View[List[SheetRef]] in book {
+    list.slice(book.sheets, 0, list.len(book.sheets))
+}
 
-const FILE_PASS: u16 = 0x002f
+pub fn date_system(book: Workbook) -> workbook.DateSystem {
+    book.dates
+}
+
+/// The input bytes that `open` visited.
+pub fn opened_bytes(book: Workbook) -> u64 {
+    book.visited
+}
+
+const MAX_STREAM: u64 = 4294967295
 
 /// Opens a BIFF8 workbook and lists its sheets in file order.
 pub fn open(input: Bytes, budget: Limits) -> Result[Workbook, Error] {
@@ -62,25 +94,82 @@ pub fn open(input: Bytes, budget: Limits) -> Result[Workbook, Error] {
         },
     }
     let stream = ole2.read(container, input, found, budget.container) ?=> Container
-    let sheets = read_globals(stream, budget.sheets)?
-    Ok(Workbook(stream: take stream, sheets: take sheets))
+    if list.len(stream) > MAX_STREAM {
+        return Error(Container(Limit(what: Stream, allowed: MAX_STREAM)))
+    }
+    read_globals(take stream, container.visited, budget.sheets)
 }
 
-fn read_globals(stream: Bytes, allowed: u64) -> Result[List[SheetRef], Error] {
+type Kind = FilePass | BoundSheet | Date1904 | Format | Xf | SharedStrings | Other
+
+fn kind_of(r: biff.Record) -> Kind {
+    match r.kind {
+        0x002f => FilePass,
+        0x0085 => BoundSheet,
+        0x0022 => Date1904,
+        0x041e => Format,
+        0x00e0 => Xf,
+        0x00fc => SharedStrings,
+        _ => Other,
+    }
+}
+
+fn read_globals(take stream: Bytes, container: u64, allowed: u64) -> Result[Workbook, Error] {
     let mut sheets: List[SheetRef] = list.new()
+    let mut layouts: List[Option[layout.Layout]] = list.new()
+    let mut dates: workbook.DateSystem = Excel1900
+    let mut formats: Map[u16, u64] = map.new()
+    let mut styles: List[u16] = list.new()
+    let mut strings_at = 0u64
+    let mut places: List[strings.Place] = list.new()
     let mut cursor = biff.substream(stream, 0) ?=> refused
     while let Some(record) = biff.next(stream, mut cursor) ?=> refused {
-        if record.kind == FILE_PASS {
-            return Error(Encrypted)
-        }
-        if record.kind == BOUND_SHEET {
-            if list.len(sheets) == allowed {
-                return Error(SheetLimit(allowed))
-            }
-            list.push(mut sheets, sheet_ref(stream, record)?)
+        let mut b = biff.body(record)
+        match kind_of(record) {
+            FilePass => return Error(Encrypted),
+            BoundSheet => {
+                if list.len(sheets) == allowed {
+                    return Error(SheetLimit(allowed))
+                }
+                let found = sheet_ref(stream, record, list.len(sheets))?
+                list.push(mut sheets, take found)
+                list.push(mut layouts, None)
+            },
+            Date1904 => {
+                let flag: u16 = biff.take_word(stream, mut b) ?=> Records
+                dates = if flag == 0 {
+                    Excel1900
+                } else {
+                    Excel1904
+                }
+            },
+            Format => {
+                let id: u16 = biff.take_word(stream, mut b) ?=> Records
+                map.insert(mut formats, id, b.start)
+            },
+            Xf => {
+                biff.skip(stream, mut b, 2) ?=> Records
+                list.push(mut styles, biff.take_word(stream, mut b) ?=> Records)
+            },
+            SharedStrings => {
+                strings_at = b.start
+                places = strings.index(stream, record) ?=> Records
+            },
+            Other => {},
         }
     }
-    Ok(take sheets)
+    let visited = container + list.len(stream) + cursor.at
+    Ok(Workbook(
+        stream: take stream,
+        sheets: take sheets,
+        dates,
+        formats: take formats,
+        styles: take styles,
+        strings_at,
+        strings: take places,
+        layouts: take layouts,
+        visited,
+    ))
 }
 
 fn refused(take e: biff.Error) -> Error {
@@ -90,7 +179,7 @@ fn refused(take e: biff.Error) -> Error {
     }
 }
 
-fn sheet_ref(stream: Bytes, record: biff.Record) -> Result[SheetRef, Error] {
+fn sheet_ref(stream: Bytes, record: biff.Record, index: u64) -> Result[SheetRef, Error] {
     let mut b = biff.body(record)
     let at: u32 = biff.take_word(stream, mut b) ?=> Records
     let state = biff.take_byte(stream, mut b) ?=> Records
@@ -115,12 +204,15 @@ fn sheet_ref(stream: Bytes, record: biff.Record) -> Result[SheetRef, Error] {
         utf16.latin1(stream, b.at, units)
     }
     Ok(SheetRef(
-        name: take name,
-        visibility: match state & 3 {
-            0 => Visible,
-            1 => Hidden,
-            _ => VeryHidden,
-        },
+        sheet: workbook.Sheet(
+            index,
+            name: take name,
+            visibility: match state & 3 {
+                0 => Visible,
+                1 => Hidden,
+                _ => VeryHidden,
+            },
+        ),
         kind: match kind {
             0 => Worksheet,
             1 => MacroSheet,

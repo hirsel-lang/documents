@@ -55,12 +55,14 @@ type Mini {
 }
 
 /// An opened container. The bytes stay with the caller and are passed again to `read`.
+/// `visited` counts the bytes of the header, the tables and the directory.
 pub type Container {
     entries: List[Entry],
     shift: u64,
     table: List[u32],
     uses: Bytes,
-    mini: Result[Mini, Error]
+    mini: Result[Mini, Error],
+    visited: u64
 }
 
 const LAST_SECTOR: u32 = 0xfffffffa
@@ -131,7 +133,19 @@ pub fn open(input: Bytes, budget: Limits) -> Result[Container, Error] {
         }
     }
     let mini = read_mini(input, shift, table, uses, entries)
-    Ok(Container(entries: take entries, shift, table: take table, uses: take uses, mini: take mini))
+    let small = match mini {
+        Ok(m) => list.len(m.table) * 4,
+        Error(_) => 0,
+    }
+    let visited = HEADER_BYTES + list.len(table) * 4 + (list.len(directory) << shift) + small
+    Ok(Container(
+        entries: take entries,
+        shift,
+        table: take table,
+        uses: take uses,
+        mini: take mini,
+        visited,
+    ))
 }
 
 /// The entry called `name` directly inside `parent`. ASCII letters match in either case.

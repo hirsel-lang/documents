@@ -1,0 +1,127 @@
+//! Strings inside records: XLUnicodeString (MS-XLS 2.5.294) and the entries of the shared string
+//! table (2.5.293), whose characters, formatting runs and phonetic data may continue in the next
+//! record. Continued characters start with a new width flag, runs and phonetic data don't.
+
+/// Where one shared string starts within the table's record.
+pub type Place {
+    at: u32,
+    left: u16,
+    total: u32
+}
+
+/// The places of all complete strings. The counts in the record are not used, because some
+/// writers state them wrongly. The list ends before the first string that is damaged.
+pub fn index(stream: Bytes, table: biff.Record) -> Result[List[Place], biff.Error] {
+    let mut b = biff.body(table)
+    biff.skip(stream, mut b, 8)?
+    let mut places: List[Place] = list.new()
+    loop {
+        let _ = biff.settle(stream, mut b)
+        if b.total == 0 {
+            break
+        }
+        let place = Place(
+            at: int.narrow(b.at),
+            left: int.narrow(b.left),
+            total: int.narrow(b.total),
+        )
+        if result.is_err(pass(stream, mut b)) {
+            break
+        }
+        list.push(mut places, place)
+    }
+    Ok(take places)
+}
+
+/// The text of one shared string and the bytes that were read for it.
+pub fn shared(stream: Bytes, table: u64, place: Place) -> Result[(String, u64), biff.Error] {
+    let mut b = biff.Body(
+        start: table,
+        at: int.widen(place.at),
+        left: int.widen(place.left),
+        total: int.widen(place.total),
+    )
+    let head = header(stream, mut b, true)?
+    let mut j = utf16.joiner()
+    characters(stream, mut b, head, true, mut j)?
+    Ok((utf16.finish(take j), b.at - int.widen(place.at)))
+}
+
+/// Reads an XLUnicodeString.
+pub fn plain(stream: Bytes, mut b: biff.Body) -> Result[String, biff.Error] {
+    let head = header(stream, mut b, false)?
+    let mut j = utf16.joiner()
+    characters(stream, mut b, head, true, mut j)?
+    Ok(utf16.finish(take j))
+}
+
+type Header {
+    units: u64,
+    wide: bool,
+    after: u64
+}
+
+fn pass(stream: Bytes, mut b: biff.Body) -> Result[(), biff.Error] {
+    let head = header(stream, mut b, true)?
+    let mut j = utf16.joiner()
+    characters(stream, mut b, head, false, mut j)?
+    biff.skip(stream, mut b, head.after)
+}
+
+/// `after` counts the bytes of formatting runs and phonetic data behind the characters.
+fn header(stream: Bytes, mut b: biff.Body, rich: bool) -> Result[Header, biff.Error] {
+    let units: u16 = biff.take_word(stream, mut b)?
+    let flags = biff.take_byte(stream, mut b)?
+    let mut after = 0u64
+    if rich && flags & 8 != 0 {
+        let runs: u16 = biff.take_word(stream, mut b)?
+        after += int.widen(runs) * 4
+    }
+    if rich && flags & 4 != 0 {
+        let phonetic: u32 = biff.take_word(stream, mut b)?
+        after += int.widen(phonetic)
+    }
+    Ok(Header(units: int.widen(units), wide: flags & 1 != 0, after))
+}
+
+fn characters(
+    stream: Bytes,
+    mut b: biff.Body,
+    head: Header,
+    keep: bool,
+    mut out: utf16.Joiner,
+) -> Result[(), biff.Error] {
+    let mut rest = head.units
+    let mut wide = head.wide
+    while rest != 0 {
+        if biff.settle(stream, mut b) {
+            wide = biff.take_byte(stream, mut b)? & 1 != 0
+            continue
+        }
+        let fit = if wide {
+            b.left / 2
+        } else {
+            b.left
+        }
+        if fit == 0 {
+            return Error(Short(at: b.start))
+        }
+        let units = std.order.min(rest, fit)
+        if keep && wide {
+            utf16.push_wide(mut out, stream, b.at, units)
+        } else if keep {
+            utf16.push_narrow(mut out, stream, b.at, units)
+        }
+        biff.skip(
+            stream,
+            mut b,
+            if wide {
+                units * 2
+            } else {
+                units
+            },
+        )?
+        rest -= units
+    }
+    Ok(())
+}

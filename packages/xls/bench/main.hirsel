@@ -1,0 +1,81 @@
+//! Reads a workbook from standard input and writes one line per value: sheet, row and column
+//! from 1, then `n` with the bits of the double, `t` with a JSON string, `b` or `e`. A formula
+//! gives its cached result. Sheets are read 256 rows at a time.
+
+const ROWS: u64 = 256
+
+fn show(mut out: String, v: workbook.Value) {
+    match v {
+        Text(t) => string.push(mut out, "t\t\(std.json.quote(t))"),
+        Numeric(n) => {
+            let value = option.unwrap(xls.number(n))
+            string.push(mut out, "n\t\(float.to_bits64(value):016x)")
+        },
+        Boolean(b) => string.push(
+            mut out,
+            if b {
+                "b\t1"
+            } else {
+                "b\t0"
+            },
+        ),
+        ErrorValue(e) => string.push(mut out, "e\t\(e)"),
+        _ => fail("this package has no such value"),
+    }
+}
+
+fn emit(mut out: String, sheet: u64, cell: workbook.Cell) {
+    let value = match cell.content {
+        Literal(v) => v,
+        Calculated(f) => match f.cache {
+            Cached(v) => v,
+            _ => return,
+        },
+        _ => return,
+    }
+    string.push(mut out, "\(sheet)\t\(cell.address.row)\t\(cell.address.column)\t")
+    show(mut out, value)
+    string.push_char(mut out, '\n')
+}
+
+pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
+    let caps = xls.limits()
+    let mut data: Bytes = list.new()
+    let mut buf: Bytes = list.with_capacity(65536)
+    loop {
+        list.clear(mut buf)
+        let n = stdin.read(input, mut buf, Never) ?=> |_| Exit(status: 1)
+        if n == 0 {
+            break
+        }
+        list.append(mut data, buf)
+    }
+    let mut book = xls.open(data, caps) ?=> |_| Exit(status: 3)
+    let mut text = string.new()
+    for sheet in 0u64 .. list.len(xls.sheets(book)) {
+        let extent = match xls.extent(mut book, sheet) {
+            Error(NoCells(..)) => continue,
+            Error(_) => return Error(Exit(status: 3)),
+            Ok(e) => e,
+        }
+        let Some(used) = extent.region else {
+            continue
+        }
+        let mut top = used.first.row
+        while top <= used.last.row {
+            let bottom = std.order.min(top + ROWS - 1, used.last.row)
+            let part = workbook.Region(
+                first: workbook.Address(row: top, column: used.first.column),
+                last: workbook.Address(row: bottom, column: used.last.column),
+            )
+            let found = xls.read(mut book, sheet, part, caps) ?=> |_| Exit(status: 3)
+            for cell in found.cells {
+                emit(mut text, sheet, cell)
+            }
+            stdout.write(out, text) ?=> |_| Exit(status: 4)
+            string.clear(mut text)
+            top = bottom + 1
+        }
+    }
+    Ok(())
+}

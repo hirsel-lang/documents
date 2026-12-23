@@ -121,7 +121,9 @@ fn named_sheet(mut out: Bytes, at: u32, state: u8, kind: u8, units: u8, wide: u8
 
 fn workbook_file(name: String, globals: Bytes) -> Bytes {
     let mut stream = clone(globals)
-    list.fill(mut stream, 5000 - list.len(globals), 0)
+    if list.len(stream) < 5000 {
+        list.fill(mut stream, 5000 - list.len(globals), 0)
+    }
     let mut streams: List[(String, Bytes)] = list.new()
     list.push(mut streams, (clone(name), take stream))
     let laid = container(3, streams)
@@ -138,14 +140,16 @@ fn a_workbook_lists_its_sheets() -> Result[(), xls.Error] {
     named_sheet(mut globals, 950, 0xfe, 2, 1, 0, b"C")
     end_of(mut globals)
     let book = xls.open(workbook_file("Workbook", globals), xls.limits())?
-    assert(list.len(book.sheets) == 3)
-    let first = view book.sheets[0]
-    assert(first.name == "St\u{fc}cke" && first.visibility == Visible && first.kind == Worksheet)
-    assert(first.at == 700)
-    let second = view book.sheets[1]
-    assert(second.name == "\u{41b}\u{438}\u{441}\u{442}\u{1f527}" && second.visibility == Hidden)
-    let third = view book.sheets[2]
-    assert(third.visibility == VeryHidden && third.kind == ChartSheet)
+    let sheets = xls.sheets(book)
+    assert(list.len(sheets) == 3)
+    let first = view sheets[0]
+    assert(first.sheet.name == "St\u{fc}cke" && first.sheet.visibility == Visible)
+    assert(first.kind == Worksheet && first.at == 700)
+    let second = view sheets[1]
+    assert(second.sheet.name == "\u{41b}\u{438}\u{441}\u{442}\u{1f527}")
+    assert(second.sheet.visibility == Hidden && second.sheet.index == 1)
+    let third = view sheets[2]
+    assert(third.sheet.visibility == VeryHidden && third.kind == ChartSheet)
     Ok(())
 }
 

@@ -1,0 +1,466 @@
+fn words(values: List[u16]) -> Bytes {
+    let mut out: Bytes = list.new()
+    for v in values {
+        list.put_word_le(mut out, v)
+    }
+    out
+}
+
+/// A cell record: zero-based row and column, style, then `rest`.
+fn cell(mut out: Bytes, kind: u16, row: u16, column: u16, style: u16, rest: Bytes) {
+    let mut data = words([row, column, style])
+    list.append(mut data, rest)
+    record(mut out, kind, data)
+}
+
+fn shared_cell(mut out: Bytes, row: u16, column: u16, index: u16) {
+    cell(mut out, 0x00fd, row, column, 0, words([index, 0]))
+}
+
+fn formula_cell(mut out: Bytes, row: u16, column: u16, result: Bytes, tokens: Bytes) {
+    let mut rest = clone(result)
+    list.append(mut rest, words([0, 0, 0]))
+    list.append(mut rest, tokens)
+    cell(mut out, 0x0006, row, column, 0, rest)
+}
+
+/// A workbook with one sheet, whose cell records are `cells`.
+fn one_sheet(globals: Bytes, cells: Bytes) -> Bytes {
+    let mut stream: Bytes = list.new()
+    start_of(mut stream, 5)
+    list.append(mut stream, globals)
+    let at = list.len(stream) + 17
+    named_sheet(mut stream, int.narrow(at), 0, 0, 1, 0, b"S")
+    end_of(mut stream)
+    assert(list.len(stream) == at)
+    start_of(mut stream, 0x10)
+    list.append(mut stream, cells)
+    end_of(mut stream)
+    workbook_file("Workbook", stream)
+}
+
+fn area_of(text: String) -> workbook.Region {
+    result.unwrap(workbook.area(text))
+}
+
+fn select(input: Bytes, at: String) -> Result[workbook.Selection, xls.Error] {
+    let mut book = xls.open(input, xls.limits())?
+    xls.read(mut book, 0, area_of(at), xls.limits())
+}
+
+fn content(s: workbook.Selection, at: String) -> workbook.Content {
+    let Some(found) = workbook.cell_at(s, result.unwrap(workbook.parse_a1(at))) else {
+        fail("the cell is not in the selection")
+    }
+    clone(found.content)
+}
+
+fn text_at(s: workbook.Selection, at: String) -> String {
+    let Literal(Text(text)) = content(s, at) else {
+        fail("the cell has no text")
+    }
+    text
+}
+
+fn number_at(s: workbook.Selection, at: String) -> f64 {
+    let Literal(Numeric(n)) = content(s, at) else {
+        fail("the cell has no number")
+    }
+    let Some(value) = xls.number(n) else {
+        fail("the number has no value")
+    }
+    value
+}
+
+fn same(a: workbook.Content, b: workbook.Content) -> bool {
+    let codec: std.codec.Codec[workbook.Content] = std.codec.of()
+    let mut left: Bytes = list.new()
+    let mut right: Bytes = list.new()
+    result.unwrap(std.codec.encode(codec, mut left, a))
+    result.unwrap(std.codec.encode(codec, mut right, b))
+    left == right
+}
+
+fn same_cache(a: workbook.Cache, b: workbook.Cache) -> bool {
+    let left = workbook.Formula(text: None, tokens: None, shared_index: None, cache: clone(a))
+    let right = workbook.Formula(text: None, tokens: None, shared_index: None, cache: clone(b))
+    same(Calculated(left), Calculated(right))
+}
+
+fn refused(r: Result[workbook.Selection, xls.Error]) -> xls.Error {
+    match r {
+        Ok(_) => fail("the read was accepted"),
+        Error(e) => clone(e),
+    }
+}
+
+/// A byte of a string table, or one character of the string `owner`.
+type Piece = Raw(u8) | Unit(owner: u64, code: u16, wide: bool)
+
+fn raw(mut out: List[Piece], data: Bytes) {
+    for byte in data {
+        list.push(mut out, Raw(byte))
+    }
+}
+
+fn units(mut out: List[Piece], owner: u64, wide: bool, codes: List[u16]) {
+    for code in codes {
+        list.push(mut out, Unit(owner, code, wide))
+    }
+}
+
+fn put_unit(mut out: Bytes, code: u16, wide: bool) {
+    if wide {
+        list.put_word_le(mut out, code)
+    } else {
+        list.push(mut out, int.narrow(code))
+    }
+}
+
+/// Writes the table with a break before piece `cut`. If `change`, the characters after the break
+/// use the other width. None if they don't fit it.
+fn broken_table(pieces: List[Piece], cut: u64, change: bool) -> Option[Bytes] {
+    let mut before: Bytes = list.new()
+    let mut after: Bytes = list.new()
+    let mut broken: Option[u64] = None
+    for i in 0u64 .. list.len(pieces) {
+        match pieces[i] {
+            Raw(byte) => if i < cut {
+                list.push(mut before, byte)
+            } else {
+                list.push(mut after, byte)
+            },
+            Unit(owner, code, wide) => {
+                if i < cut {
+                    put_unit(mut before, code, wide)
+                    continue
+                }
+                if i == cut {
+                    broken = Some(owner)
+                    list.push(
+                        mut after,
+                        if wide != change {
+                            1u8
+                        } else {
+                            0u8
+                        },
+                    )
+                }
+                let width = if broken == Some(owner) {
+                    wide != change
+                } else {
+                    wide
+                }
+                if !width && code > 0xff {
+                    return None
+                }
+                put_unit(mut after, code, width)
+            },
+        }
+    }
+    let mut out: Bytes = list.new()
+    record(mut out, 0x00fc, before)
+    record(mut out, 0x003c, after)
+    Some(out)
+}
+
+/// MS-XLS 2.5.293: a table may continue anywhere between two characters, where a new width flag
+/// follows, or among the formatting runs and phonetic data, where none does.
+@test
+fn shared_strings_read_the_same_wherever_the_table_continues() -> Result[(), xls.Error] {
+    let mut pieces: List[Piece] = list.new()
+    raw(mut pieces, x"04000000 04000000")
+    raw(mut pieces, x"0300 0c 0100 03000000")
+    units(mut pieces, 0, false, [0x61, 0xe9, 0x63])
+    raw(mut pieces, x"01000500 aabbcc")
+    raw(mut pieces, x"0500 01")
+    units(mut pieces, 1, true, [0x3a9, 0xd83d, 0xdd27, 0x62, 0xfc])
+    raw(mut pieces, x"0000 00")
+    raw(mut pieces, x"0100 00")
+    units(mut pieces, 3, false, [0x7a])
+    let mut cells: Bytes = list.new()
+    for i in 0u16 .. 4 {
+        shared_cell(mut cells, 0, i, i)
+    }
+    let mut changed = 0u64
+    for cut in 8u64 .. list.len(pieces) + 1 {
+        for change in [false, true] {
+            let Some(table) = broken_table(pieces, cut, change) else {
+                continue
+            }
+            changed += if change {
+                1
+            } else {
+                0
+            }
+            let s = select(one_sheet(table, cells), "A1:D1")?
+            assert(text_at(s, "A1") == "a\u{e9}c")
+            assert(text_at(s, "B1") == "\u{3a9}\u{1f527}b\u{fc}")
+            assert(text_at(s, "C1") == "")
+            assert(text_at(s, "D1") == "z")
+        }
+    }
+    assert(changed > 0)
+    Ok(())
+}
+
+/// Each cache form of MS-XLS 2.5.133 stays distinct, and a zero is not a missing result.
+@test
+fn cached_results_keep_missing_zero_and_error_apart() -> Result[(), xls.Error] {
+    let tokens: Bytes = x"0300 1e 0100"
+    let mut cells: Bytes = list.new()
+    formula_cell(mut cells, 0, 0, x"0000000000000000", tokens)
+    formula_cell(mut cells, 0, 1, x"000000000000ffff", tokens)
+    formula_cell(mut cells, 0, 2, x"02002a000000ffff", tokens)
+    formula_cell(mut cells, 0, 3, x"010000000000ffff", tokens)
+    formula_cell(mut cells, 0, 4, x"030000000000ffff", tokens)
+    formula_cell(mut cells, 0, 5, x"000000000000ffff", tokens)
+    record(mut cells, 0x0207, x"0400 00 6162")
+    record(mut cells, 0x003c, x"01 a903 6400")
+    let s = select(one_sheet(list.new(), cells), "A1:F1")?
+    let expected: List[
+        workbook.Cache,
+    ] = [
+        Cached(Numeric(Encoded(string.from(xls.DOUBLE), x"0000000000000000"))),
+        Missing,
+        Cached(ErrorValue("#N/A")),
+        Cached(Boolean(false)),
+        Cached(Text("")),
+        Cached(Text("ab\u{3a9}d")),
+    ]
+    for i in 0u64 .. 6 {
+        let Calculated(f) = view s.cells[i].content else {
+            fail("the formula is missing")
+        }
+        assert(same_cache(f.cache, expected[i]))
+        assert(f.tokens == Some(clone(tokens)))
+        assert(f.text == None && f.shared_index == None)
+    }
+    Ok(())
+}
+
+/// Cells that share a formula hold only a pointer to the first cell. The String record of a
+/// first cell stands behind the shared formula.
+@test
+fn shared_and_array_formulas_reach_every_cell_that_uses_them() -> Result[(), xls.Error] {
+    let text: Bytes = x"000000000000ffff"
+    let zero: Bytes = x"0000000000000000"
+    let mut cells: Bytes = list.new()
+    formula_cell(mut cells, 1, 1, text, x"0500 01 0100 0100")
+    record(mut cells, 0x04bc, x"0100 0200 01 01 00 02 0300 1e 0700")
+    record(mut cells, 0x0207, x"0100 00 71")
+    formula_cell(mut cells, 2, 1, zero, x"0500 01 0100 0100")
+    formula_cell(mut cells, 1, 2, zero, x"0500 01 0100 0200")
+    record(mut cells, 0x0221, x"0100 0100 02 02 0000 00000000 0300 1e 0900")
+    let s = select(one_sheet(list.new(), cells), "B2:C3")?
+    let Calculated(first) = content(s, "B2") else {
+        fail("the first formula is missing")
+    }
+    assert(same_cache(first.cache, Cached(Text("q"))))
+    assert(first.shared_index == Some(0) && first.tokens == Some(x"0300 1e 0700"))
+    let Calculated(second) = content(s, "B3") else {
+        fail("the second formula is missing")
+    }
+    assert(second.shared_index == Some(0) && second.tokens == Some(x"0300 1e 0700"))
+    let Calculated(array) = content(s, "C2") else {
+        fail("the array formula is missing")
+    }
+    assert(array.shared_index == None && array.tokens == Some(x"0300 1e 0900"))
+    assert(same(content(s, "C3"), Absent))
+    Ok(())
+}
+
+/// The four number forms of MS-XLS 2.5.217, alone and in a row of several, and a plain double.
+@test
+fn numbers_have_the_values_the_format_gives_them() -> Result[(), xls.Error] {
+    let mut cells: Bytes = list.new()
+    cell(mut cells, 0x027e, 0, 0, 0, x"0000f03f")
+    cell(mut cells, 0x027e, 0, 1, 0, x"4a130000")
+    cell(mut cells, 0x027e, 0, 2, 0, x"feffffff")
+    cell(mut cells, 0x027e, 0, 3, 0, x"4b130000")
+    cell(mut cells, 0x027e, 0, 4, 0, x"01c05e40")
+    cell(mut cells, 0x027e, 0, 5, 0, x"02000080")
+    cell(mut cells, 0x0203, 0, 6, 0, x"9a9999999999b93f")
+    // Columns B to D of the second row: 1, 2 and 3 as integers.
+    record(mut cells, 0x00bd, x"0100 0100 0000 06000000 0000 0a000000 0000 0e000000 0300")
+    let file = one_sheet(list.new(), cells)
+    let s = select(file, "A1:G2")?
+    assert(float.eq(number_at(s, "A1"), 1.0))
+    assert(float.eq(number_at(s, "B1"), 1234.0))
+    assert(float.eq(number_at(s, "C1"), -1.0))
+    assert(float.eq(number_at(s, "D1"), 12.34))
+    assert(float.eq(number_at(s, "E1"), 1.23))
+    assert(float.eq(number_at(s, "F1"), -536870912.0))
+    assert(float.eq(number_at(s, "G1"), 0.1))
+    assert(same(content(s, "A2"), Absent) && same(content(s, "E2"), Absent))
+    let several: List[(String, f64)] = [("B2", 1.0), ("C2", 2.0), ("D2", 3.0)]
+    for (at, value) in several {
+        assert(float.eq(number_at(s, at), value))
+        let alone = select(file, "\(at):\(at)")?
+        assert(float.eq(number_at(alone, at), value))
+    }
+    Ok(())
+}
+
+@test
+fn hidden_rows_and_columns_are_marked_and_still_read() -> Result[(), xls.Error] {
+    // The second row is hidden by its own record. The fourth has no record.
+    let row: Bytes = x"0000 0001 ff00 0000 0000"
+    let mut cells: Bytes = list.new()
+    let states: List[(u16, u8)] = [(0, 0), (1, 0x20), (2, 0)]
+    for (index, flags) in states {
+        let mut data = words([index])
+        list.append(mut data, row)
+        list.append(mut data, [flags, 1, 15, 0])
+        record(mut cells, 0x0208, data)
+    }
+    record(mut cells, 0x007d, x"0100 0200 0009 0f00 0100 0000")
+    record(mut cells, 0x007d, x"0400 0001 0009 0f00 0100 0000")
+    cell(mut cells, 0x0203, 1, 1, 0, x"000000000000f03f")
+    let s = select(one_sheet(list.new(), cells), "A1:F5")?
+    assert(s.hidden_rows == [2])
+    assert(s.hidden_columns == [2, 3, 5, 6])
+    assert(float.eq(number_at(s, "B2"), 1.0))
+    // Rows without a record follow the sheet's default.
+    let mut hidden: Bytes = list.new()
+    record(mut hidden, 0x0225, x"0200 ff00")
+    list.append(mut hidden, cells)
+    let t = select(one_sheet(list.new(), hidden), "A3:A5")?
+    assert(t.hidden_rows == [4, 5])
+    Ok(())
+}
+
+@test
+fn only_the_first_cell_of_a_merge_keeps_its_value() -> Result[(), xls.Error] {
+    let mut cells: Bytes = list.new()
+    let one: Bytes = x"000000000000f03f"
+    cell(mut cells, 0x0203, 1, 1, 0, one)
+    cell(mut cells, 0x0203, 2, 2, 7, one)
+    cell(mut cells, 0x0203, 3, 3, 0, one)
+    let mut merged = clone(cells)
+    record(mut merged, 0x00e5, x"0200 0100 0200 0100 0200 0000 0000 0300 0400")
+    let file = one_sheet(list.new(), merged)
+    let s = select(file, "A1:E4")?
+    assert(s.merges == [area_of("B2:C3"), area_of("D1:E1")])
+    assert(float.eq(number_at(s, "B2"), 1.0) && float.eq(number_at(s, "D4"), 1.0))
+    for at in ["C2", "B3", "C3", "E1"] {
+        assert(same(content(s, at), Follower))
+    }
+    assert(same(content(s, "D1"), Absent))
+    let part = select(file, "C3:D4")?
+    assert(part.merges == [area_of("B2:C3")])
+    assert(same(content(part, "C3"), Follower) && part.cells[0].style.index == Some(7))
+    let mut overlap = clone(cells)
+    record(mut overlap, 0x00e5, x"0200 0100 0200 0100 0200 0200 0300 0200 0300")
+    let Error(BadMerge(at: _)) = select(one_sheet(list.new(), overlap), "A1:E4") else {
+        fail("overlapping merges were accepted")
+    }
+    Ok(())
+}
+
+@test
+fn styles_lead_to_formats_and_the_workbook_to_its_date_system() -> Result[(), xls.Error] {
+    let mut globals: Bytes = list.new()
+    record(mut globals, 0x0022, x"0100")
+    record(mut globals, 0x041e, x"a400 0400 00 30303030")
+    for id in ([0, 14, 0xa4] : List[u16]) {
+        let mut style = words([0, id])
+        list.fill(mut style, 16, 0)
+        record(mut globals, 0x00e0, style)
+    }
+    let mut cells: Bytes = list.new()
+    for style in 0u16 .. 4 {
+        cell(mut cells, 0x027e, 0, style, style, x"1e000000")
+    }
+    let s = select(one_sheet(globals, cells), "A1:D1")?
+    assert(s.date_system == Some(Excel1904))
+    let expected: List[
+        (Option[u64], Option[String]),
+    ] = [(Some(0), None), (Some(14), None), (Some(164), Some("0000")), (None, None)]
+    for i in 0u64 .. 4 {
+        let style = view s.cells[i].style
+        assert(style.index == Some(i))
+        assert((style.format_id, clone(style.format_code)) == expected[i])
+    }
+    let plain = select(one_sheet(list.new(), cells), "A1:D1")?
+    assert(plain.date_system == Some(Excel1900))
+    Ok(())
+}
+
+/// A small region gives the same cells as the whole sheet and visits only part of its records.
+@test
+fn a_region_agrees_with_the_whole_sheet_and_visits_less() -> Result[(), xls.Error] {
+    let mut cells: Bytes = list.new()
+    for row in 0u16 .. 900 {
+        for column in 0u16 .. 3 {
+            let mut value: Bytes = list.new()
+            let number: u32 = int.widen(row) * 3 + int.widen(column)
+            list.put_word_le(mut value, number << 2 | 2)
+            cell(mut cells, 0x027e, row, column, 0, value)
+        }
+    }
+    let mut book = xls.open(one_sheet(list.new(), cells), xls.limits())?
+    let found = xls.extent(mut book, 0)?
+    assert(found.region == Some(area_of("A1:C900")))
+    assert(found.visited >= list.len(cells))
+    let whole = xls.read(mut book, 0, area_of("A1:C900"), xls.limits())?
+    for first in ([1, 290, 291, 292, 293, 600, 898] : List[u64]) {
+        let part = xls.read(mut book, 0, area_of("B\(first):D\(first + 2)"), xls.limits())?
+        assert(part.visited * 3 < list.len(cells))
+        for row in first .. first + 3 {
+            for column in ["B", "C"] {
+                let at = "\(column)\(row)"
+                assert(same(content(part, at), content(whole, at)))
+            }
+            let expected: u32 = int.narrow(row * 3 - 2)
+            assert(float.eq(number_at(part, "B\(row)"), float.from_int(expected)))
+            assert(same(content(part, "D\(row)"), Absent))
+        }
+    }
+    Ok(())
+}
+
+@test
+fn limits_bound_the_region_and_the_copied_text() -> Result[(), xls.Error] {
+    let mut table: Bytes = x"02000000 01000000 6400 00"
+    list.fill(mut table, 100, 0x61)
+    let mut globals: Bytes = list.new()
+    record(mut globals, 0x00fc, table)
+    let mut cells: Bytes = list.new()
+    shared_cell(mut cells, 0, 0, 0)
+    shared_cell(mut cells, 0, 1, 0)
+    let mut book = xls.open(one_sheet(globals, cells), xls.limits())?
+    let mut budget = xls.limits()
+    budget.text_bytes = 200
+    budget.cells = 2
+    let _ = xls.read(mut book, 0, area_of("A1:B1"), budget)?
+    assert(refused(xls.read(mut book, 0, area_of("A1:C1"), budget)) == Region(CellLimit))
+    budget.text_bytes = 199
+    assert(refused(xls.read(mut book, 0, area_of("A1:B1"), budget)) == TextLimit(allowed: 199))
+    let _ = xls.read(mut book, 0, area_of("IV65536:IV65536"), budget)?
+    assert(refused(xls.read(mut book, 0, area_of("IW1:IW1"), budget)) == OutsideGrid)
+    assert(refused(xls.read(mut book, 0, area_of("A65537:A65537"), budget)) == OutsideGrid)
+    assert(refused(xls.read(mut book, 1, area_of("A1:A1"), budget)) == NoSheet(index: 1))
+    Ok(())
+}
+
+/// Damage to one string or cell never turns into another value, and what comes before it is read.
+@test
+fn damaged_strings_and_cells_are_refused_where_they_are_used() -> Result[(), xls.Error] {
+    let mut globals: Bytes = list.new()
+    record(mut globals, 0x00fc, x"02000000 02000000 0100 00 61 0500 00 6263")
+    let mut cells: Bytes = list.new()
+    shared_cell(mut cells, 0, 0, 0)
+    shared_cell(mut cells, 1, 0, 1)
+    let file = one_sheet(globals, cells)
+    let s = select(file, "A1:A1")?
+    assert(text_at(s, "A1") == "a")
+    assert(refused(select(file, "A1:A2")) == NoString(index: 1))
+    // The stated last column is one too far.
+    let mut wrong: Bytes = list.new()
+    record(mut wrong, 0x00be, x"0000 0000 0000 0000 0200")
+    let Error(BadCell(at: _)) = select(one_sheet(list.new(), wrong), "A1:A1") else {
+        fail("a row with a wrong last column was accepted")
+    }
+    Ok(())
+}

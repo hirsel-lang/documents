@@ -112,14 +112,27 @@ pub fn next(stream: Bytes, mut c: Cursor) -> Result[Option[Record], Error] {
         if depth != 0 {
             continue
         }
-        while list.len(stream) - c.at >= 4 && (list.word_le(stream, c.at) : u16) == CONTINUE {
-            let more = frame(stream, c.at)?
-            c.at = more.end
-            record.size += more.part
-            record.end = more.end
-        }
+        join(stream, mut record)?
+        c.at = record.end
         return Ok(Some(record))
     }
+}
+
+/// The record at `at` with its Continue records.
+pub fn record_at(stream: Bytes, at: u64) -> Result[Record, Error] {
+    let mut record = frame(stream, at)?
+    join(stream, mut record)?
+    Ok(record)
+}
+
+fn join(stream: Bytes, mut record: Record) -> Result[(), Error] {
+    while list.len(stream) - record.end >= 4
+        && (list.word_le(stream, record.end) : u16) == CONTINUE {
+        let more = frame(stream, record.end)?
+        record.size += more.part
+        record.end = more.end
+    }
+    Ok(())
 }
 
 fn frame(stream: Bytes, at: u64) -> Result[Record, Error] {
@@ -202,6 +215,21 @@ pub fn skip(stream: Bytes, mut b: Body, count: u64) -> Result[(), Error] {
         rest -= step
     }
     Ok(())
+}
+
+/// The next `count` bytes as one piece.
+pub fn take_bytes(stream: Bytes, mut b: Body, count: u64) -> Result[Bytes, Error] {
+    if b.total < count {
+        return Error(Short(at: b.start))
+    }
+    let mut out: Bytes = list.with_capacity(count)
+    while list.len(out) != count {
+        let _ = settle(stream, mut b)
+        let step = std.order.min(count - list.len(out), b.left)
+        list.append(mut out, list.slice(stream, b.at, b.at + step))
+        advance(mut b, step)
+    }
+    Ok(take out)
 }
 
 fn advance(mut b: Body, count: u64) {

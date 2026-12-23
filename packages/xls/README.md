@@ -2,14 +2,25 @@
 
 Reads the older binary Excel files (`.xls`, BIFF8) from bytes. The package requires no grants, prints nothing and never evaluates formulas or macros.
 
-It currently opens a workbook and lists its sheets. Reading cells comes next.
-
 ```hirsel
-let book = xls.open(input, xls.limits())?
-for sheet in book.sheets {
-    // sheet.name, sheet.visibility, sheet.kind, sheet.at
+let mut book = xls.open(input, xls.limits())?
+for s in xls.sheets(book) {
+    // s.sheet.name, s.sheet.visibility, s.kind
 }
+let used = xls.extent(mut book, 0)?
+let area = result.unwrap(workbook.area("A1:D20"))
+let part = xls.read(mut book, 0, area, xls.limits())?
 ```
+
+`read` returns a `Selection` of [hirsel.ai/workbook](../workbook/): cells with addresses, styles and format codes, hidden rows and columns, merges, the date system and the number of bytes visited. The first use of a sheet scans its records once. Later reads visit only the parts that hold the requested rows.
+
+## What a cell holds
+
+- **Numbers** keep the bytes of the file. `xls.number` gives the value as an `f64`. Dates are numbers whose format code says so.
+- **Formulas** keep their cached result and their stored tokens, not a formula text. A result that the file doesn't have is `Missing`, which differs from zero, an error and empty text.
+- **Merges** show the value of their first cell only. The other cells are `Follower`.
+- **Formats** give the format number, and the format code if the file states it. Files may leave out the codes of built-in formats.
+- **Display text** is always `Unformatted`, because this package doesn't apply formats.
 
 `xls.limits()` returns the default limits, which a caller can lower or raise.
 
@@ -17,7 +28,9 @@ for sheet in book.sheets {
 
 - `ole2` reads the compound file: allocation tables, the directory, and large and small streams. A stream is read only when its chain has the stated length and no sector of it belongs to another chain. Damage to one stream doesn't prevent reading the others.
 - `biff` reads the records of one substream. It joins continued records, passes over embedded charts and reports a substream that has no end.
-- `xls` finds the workbook stream and its sheet list.
+- `strings` and `utf16` read text, including strings that continue in the next record.
+- `layout` scans one sheet and remembers where its rows, merges and shared formulas are.
+- `xls` opens workbooks and reads regions.
 
 ## Refused by name
 
@@ -29,5 +42,10 @@ for sheet in book.sheets {
 | A compound file without a workbook | `NoWorkbook` |
 | Looping, short, shared or out-of-range chains | `Container` with the sector |
 | Cut or oversized records | `Records` with the offset |
+| Chart and Visual Basic sheets | `NoCells` |
+| A cell with a missing or damaged shared string | `NoString` with its index |
+| A cell outside the grid or with a wrong last column | `BadCell` with the offset |
+| Overlapping, reversed or out-of-grid merges | `BadMerge` with the offset |
+| More cells or text than allowed | `Region(CellLimit)`, `TextLimit` |
 
 The formats are Microsoft's [MS-CFB](https://learn.microsoft.com/openspecs/windows_protocols/ms-cfb/) and [MS-XLS](https://learn.microsoft.com/openspecs/office_file_formats/ms-xls/).

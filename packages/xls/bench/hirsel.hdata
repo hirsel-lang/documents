@@ -1,0 +1,14 @@
+pkg_v1.Package(
+    name: "local/xls_cells",
+    version: "0.0.0",
+    min_hirsel: "0.5.1",
+    charge: ChargeV1,
+    program: Some(Program(module: Some("main"), grants: Some([Stdin, Stdout]))),
+    build: Some(Build(root_limit: Some(1073741824))),
+    sources: [("main.hirsel", "main")],
+    dependencies: [
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+        ("workbook", Path(package: "hirsel.ai/workbook", major: 1, path: "../../workbook", authority: [])),
+        ("xls", Path(package: "hirsel.ai/xls", major: 0, path: "..", authority: [])),
+    ],
+)

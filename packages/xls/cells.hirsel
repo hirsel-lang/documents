@@ -1,0 +1,422 @@
+/// The identifiers of the two binary number forms in `workbook.Encoded`: the 4-byte RkNumber
+/// (MS-XLS 2.5.217) and the 8-byte IEEE 754 double, both in file order.
+pub const RK_NUMBER: String = "biff8.rk"
+
+pub const DOUBLE: String = "ieee754.binary64.le"
+
+/// The value of a number that this package returned, or None for any other number.
+pub fn number(n: workbook.Number) -> Option[f64] {
+    let Encoded(form, raw) = n else {
+        return None
+    }
+    if form == DOUBLE && list.len(raw) == 8 {
+        return Some(float.from_bits64(list.word_le(raw, 0)))
+    }
+    if form != RK_NUMBER || list.len(raw) != 4 {
+        return None
+    }
+    let bits: u32 = list.word_le(raw, 0)
+    let value: f64 = if bits & 2 == 0 {
+        float.from_bits64(int.widen(bits & 0xfffffffc) << 32)
+    } else {
+        let whole: i64 = int.widen(bits >> 2)
+        float.from_int(
+            if bits >> 31 == 0 {
+                whole
+            } else {
+                whole - 0x40000000
+            },
+        )
+    }
+    Some(
+        if bits & 1 == 0 {
+            value
+        } else {
+            value / 100.0
+        },
+    )
+}
+
+/// The smallest region with all stored cells, blank ones included, or None for an empty sheet.
+/// `visited` is zero once the sheet has been scanned.
+pub type Extent {
+    region: Option[workbook.Region],
+    visited: u64
+}
+
+pub fn extent(mut book: Workbook, sheet: u64) -> Result[Extent, Error] {
+    let visited = scan(mut book, sheet)?
+    let Some(l) = view book.layouts[sheet] else {
+        return Error(NoSheet(index: sheet))
+    }
+    Ok(Extent(region: l.extent, visited))
+}
+
+/// Reads every cell of `area`. If the sheet stores a cell twice, the later record counts.
+/// Values under a merged cell other than its first are left out, as Excel does.
+pub fn read(
+    mut book: Workbook,
+    sheet: u64,
+    area: workbook.Region,
+    budget: Limits,
+) -> Result[workbook.Selection, Error] {
+    let count = workbook.cell_count(area, budget.cells) ?=> Region
+    if area.last.row > layout.MAX_ROWS || area.last.column > layout.MAX_COLUMNS {
+        return Error(OutsideGrid)
+    }
+    let scanned = scan(mut book, sheet)?
+    let Some(l) = view book.layouts[sheet] else {
+        return Error(NoSheet(index: sheet))
+    }
+    let mut out = Reader(
+        region: area,
+        cells: list.with_capacity(count),
+        waiting: None,
+        text_left: budget.text_bytes,
+        text_allowed: budget.text_bytes,
+        visited: scanned,
+    )
+    for row in area.first.row .. area.last.row + 1 {
+        for column in area.first.column .. area.last.column + 1 {
+            list.push(
+                mut out.cells,
+                workbook.Cell(
+                    address: workbook.Address(row, column),
+                    original_a1: None,
+                    content: Absent,
+                    style: workbook.Style(index: None, format_id: None, format_code: None),
+                    display: Unformatted,
+                ),
+            )
+        }
+    }
+    for block in l.blocks {
+        if int.widen(block.top) + 1 > area.last.row
+            || int.widen(block.bottom) + 1 < area.first.row {
+            continue
+        }
+        out.visited += block.end - block.at
+        let mut cursor = biff.Cursor(content: Sheet, at: block.at, done: false)
+        while cursor.at < block.end {
+            let Some(record) = biff.next(book.stream, mut cursor) ?=> Records else {
+                break
+            }
+            let kind = layout.kind_of(record)
+            if kind == FormulaText {
+                attach(book, mut out, record)?
+            } else if layout.is_cell(kind) {
+                place(book, l, mut out, record)?
+            }
+        }
+    }
+    let merges = cover(l, mut out)?
+    let mut hidden_rows: List[u64] = list.new()
+    for row in area.first.row .. area.last.row + 1 {
+        let hidden = if row <= list.len(l.hidden_rows) {
+            l.hidden_rows[row - 1]
+        } else {
+            l.other_rows_hidden
+        }
+        if hidden {
+            list.push(mut hidden_rows, row)
+        }
+    }
+    let mut hidden_columns: List[u64] = list.new()
+    for column in area.first.column .. area.last.column + 1 {
+        if l.hidden_columns[column - 1] {
+            list.push(mut hidden_columns, column)
+        }
+    }
+    let Reader(cells, visited, ..) = take out
+    Ok(workbook.Selection(
+        grid: workbook.Grid(sheet: clone(book.sheets[sheet].sheet), table: None),
+        date_system: Some(book.dates),
+        visited,
+        region: area,
+        hidden_rows: take hidden_rows,
+        hidden_columns: take hidden_columns,
+        merges: take merges,
+        cells: take cells,
+    ))
+}
+
+/// Builds the sheet's index on first use and returns the bytes visited for it.
+fn scan(mut book: Workbook, sheet: u64) -> Result[u64, Error] {
+    if sheet >= list.len(book.sheets) {
+        return Error(NoSheet(index: sheet))
+    }
+    if option.is_some(book.layouts[sheet]) {
+        return Ok(0)
+    }
+    let built = layout.build(book.stream, book.sheets[sheet].at) ?=> |f| fault(f, sheet)
+    let visited = built.visited
+    book.layouts[sheet] = Some(take built)
+    Ok(visited)
+}
+
+fn fault(f: layout.Fault, sheet: u64) -> Error {
+    match f {
+        NoCells => NoCells(index: sheet),
+        Damaged(e) => Records(clone(e)),
+        BadCell(at) => BadCell(at),
+        BadMerge(at) => BadMerge(at),
+    }
+}
+
+/// `waiting` is the slot of a formula whose text follows in a String record.
+type Reader {
+    region: workbook.Region,
+    cells: List[workbook.Cell],
+    waiting: Option[u64],
+    text_left: u64,
+    text_allowed: u64,
+    visited: u64
+}
+
+fn charge(mut out: Reader, count: u64) -> Result[(), Error] {
+    if count > out.text_left {
+        return Error(TextLimit(allowed: out.text_allowed))
+    }
+    out.text_left -= count
+    Ok(())
+}
+
+fn place(
+    book: Workbook,
+    l: layout.Layout,
+    mut out: Reader,
+    record: biff.Record,
+) -> Result[(), Error] {
+    let stream = view book.stream
+    let kind = layout.kind_of(record)
+    out.waiting = None
+    let mut b = biff.body(record)
+    let s = layout.span(stream, record, mut b) ?=> |f| fault(f, 0)
+    let row: u64 = int.widen(s.row) + 1
+    let area = out.region
+    if row < area.first.row || row > area.last.row {
+        return Ok(())
+    }
+    let width = area.last.column - area.first.column + 1
+    let first: u64 = int.widen(s.first)
+    let last: u64 = int.widen(s.last)
+    for column in first + 1 .. last + 2 {
+        if column > area.last.column {
+            break
+        }
+        if column < area.first.column {
+            biff.skip(
+                stream,
+                mut b,
+                if kind == MulRk {
+                    6
+                } else {
+                    2
+                },
+            )
+                ?=> Records
+            continue
+        }
+        let slot = (row - area.first.row) * width + (column - area.first.column)
+        let style: u16 = biff.take_word(stream, mut b) ?=> Records
+        let content = content_of(book, l, mut out, kind, mut b, slot)?
+        let style = style_of(book, mut out, style)?
+        out.cells[slot].style = take style
+        out.cells[slot].content = take content
+    }
+    Ok(())
+}
+
+fn encoded(stream: Bytes, mut b: biff.Body, form: String) -> Result[workbook.Value, Error] {
+    let count: u64 = if form == RK_NUMBER {
+        4
+    } else {
+        8
+    }
+    let raw = biff.take_bytes(stream, mut b, count) ?=> Records
+    Ok(Numeric(Encoded(string.from(form), take raw)))
+}
+
+fn content_of(
+    book: Workbook,
+    l: layout.Layout,
+    mut out: Reader,
+    kind: layout.Kind,
+    mut b: biff.Body,
+    slot: u64,
+) -> Result[workbook.Content, Error] {
+    let stream = view book.stream
+    Ok(
+        match kind {
+            Blank | MulBlank => Blank,
+            Double => Literal(encoded(stream, mut b, DOUBLE)?),
+            Rk | MulRk => Literal(encoded(stream, mut b, RK_NUMBER)?),
+            Label => {
+                let text = strings.plain(stream, mut b) ?=> Records
+                charge(mut out, string.byte_len(text))?
+                Literal(Text(take text))
+            },
+            SharedText => {
+                let index: u32 = biff.take_word(stream, mut b) ?=> Records
+                let index: u64 = int.widen(index)
+                if index >= list.len(book.strings) {
+                    return Error(NoString(index))
+                }
+                let (
+                    text,
+                    visited,
+                ) = strings.shared(stream, book.strings_at, book.strings[index]) ?=> Records
+                out.visited += visited
+                charge(mut out, string.byte_len(text))?
+                Literal(Text(take text))
+            },
+            BoolOrError => {
+                let value = biff.take_byte(stream, mut b) ?=> Records
+                let is_error = biff.take_byte(stream, mut b) ?=> Records
+                if is_error == 0 {
+                    Literal(Boolean(value != 0))
+                } else {
+                    Literal(ErrorValue(error_name(value)))
+                }
+            },
+            _ => Calculated(formula(book, l, mut out, mut b, slot)?),
+        },
+    )
+}
+
+fn formula(
+    book: Workbook,
+    l: layout.Layout,
+    mut out: Reader,
+    mut b: biff.Body,
+    slot: u64,
+) -> Result[workbook.Formula, Error] {
+    let stream = view book.stream
+    let raw = biff.take_bytes(stream, mut b, 8) ?=> Records
+    let mut cache: workbook.Cache = Missing
+    if raw[6] != 0xff || raw[7] != 0xff {
+        cache = Cached(Numeric(Encoded(string.from(DOUBLE), take raw)))
+    } else {
+        match raw[0] {
+            0 => {
+                out.waiting = Some(slot)
+            },
+            1 => {
+                cache = Cached(Boolean(raw[2] != 0))
+            },
+            2 => {
+                cache = Cached(ErrorValue(error_name(raw[2])))
+            },
+            3 => {
+                cache = Cached(Text(string.new()))
+            },
+            _ => {},
+        }
+    }
+    biff.skip(stream, mut b, 6) ?=> Records
+    let mut shared_index: Option[u64] = None
+    let mut whole = b
+    let mut own = b
+    let size: u16 = biff.take_word(stream, mut own) ?=> Records
+    if size == 5 && biff.take_byte(stream, mut own) ?=> Records == EXPRESSION_ELSEWHERE {
+        let row: u16 = biff.take_word(stream, mut own) ?=> Records
+        let column: u16 = biff.take_word(stream, mut own) ?=> Records
+        if let Some(common) = map.get(l.common, (row, column)) {
+            shared_index = common.index
+            whole = biff.body(biff.record_at(stream, common.at) ?=> Records)
+            out.visited += whole.total
+            biff.skip(stream, mut whole, common.skip) ?=> Records
+        }
+    }
+    charge(mut out, whole.total)?
+    let count = whole.total
+    let tokens = biff.take_bytes(stream, mut whole, count) ?=> Records
+    Ok(workbook.Formula(text: None, tokens: Some(take tokens), shared_index, cache: take cache))
+}
+
+/// PtgExp: the formula is the shared or array formula that follows another cell's record.
+const EXPRESSION_ELSEWHERE: u8 = 0x01
+
+fn attach(book: Workbook, mut out: Reader, record: biff.Record) -> Result[(), Error] {
+    let Some(slot) = out.waiting else {
+        return Ok(())
+    }
+    out.waiting = None
+    let mut b = biff.body(record)
+    let text = strings.plain(book.stream, mut b) ?=> Records
+    charge(mut out, string.byte_len(text))?
+    if let Calculated(mut f) = out.cells[slot].content {
+        f.cache = Cached(Text(take text))
+    }
+    Ok(())
+}
+
+fn style_of(book: Workbook, mut out: Reader, index: u16) -> Result[workbook.Style, Error] {
+    let at: u64 = int.widen(index)
+    if at >= list.len(book.styles) {
+        return Ok(workbook.Style(index: Some(at), format_id: None, format_code: None))
+    }
+    let id = book.styles[at]
+    let mut code: Option[String] = None
+    if let Some(from) = map.get(book.formats, id) {
+        let record = biff.record_at(book.stream, from) ?=> Records
+        let mut b = biff.body(record)
+        biff.skip(book.stream, mut b, 2) ?=> Records
+        let text = strings.plain(book.stream, mut b) ?=> Records
+        out.visited += record.size
+        charge(mut out, string.byte_len(text))?
+        code = Some(take text)
+    }
+    Ok(workbook.Style(index: Some(at), format_id: Some(int.widen(id)), format_code: take code))
+}
+
+/// MS-XLS 2.5.10. A code outside the table is given as its number.
+fn error_name(code: u8) -> String {
+    match code {
+        0x00 => "#NULL!",
+        0x07 => "#DIV/0!",
+        0x0f => "#VALUE!",
+        0x17 => "#REF!",
+        0x1d => "#NAME?",
+        0x24 => "#NUM!",
+        0x2a => "#N/A",
+        0x2b => "#GETTING_DATA",
+        _ => "0x\(code:02x)",
+    }
+}
+
+/// Marks followers and returns the merges that touch the region. Merges may not overlap, so
+/// marking takes no more steps than the region has cells.
+fn cover(l: layout.Layout, mut out: Reader) -> Result[List[workbook.Region], Error] {
+    let area = out.region
+    let width = area.last.column - area.first.column + 1
+    let mut merges: List[workbook.Region] = list.new()
+    let mut covered: List[bool] = list.new()
+    for m in l.merges {
+        let r = m.region
+        let top = std.order.max(r.first.row, area.first.row)
+        let bottom = std.order.min(r.last.row, area.last.row)
+        let left = std.order.max(r.first.column, area.first.column)
+        let right = std.order.min(r.last.column, area.last.column)
+        if top > bottom || left > right {
+            continue
+        }
+        if list.is_empty(covered) {
+            list.fill(mut covered, list.len(out.cells), false)
+        }
+        for row in top .. bottom + 1 {
+            for column in left .. right + 1 {
+                let slot = (row - area.first.row) * width + (column - area.first.column)
+                if covered[slot] {
+                    return Error(BadMerge(at: m.at))
+                }
+                covered[slot] = true
+                if row != r.first.row || column != r.first.column {
+                    out.cells[slot].content = Follower
+                }
+            }
+        }
+        list.push(mut merges, r)
+    }
+    Ok(take merges)
+}

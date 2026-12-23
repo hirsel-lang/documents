@@ -1,32 +1,76 @@
-/// The text of `units` little-endian UTF-16 code units at `at`. An unpaired surrogate becomes U+FFFD.
-pub fn text(input: Bytes, at: u64, units: u64) -> String {
-    let mut out = string.new()
-    push(mut out, input, at, units)
-    out
+/// Text built from runs of UTF-16 code units. A surrogate pair may be split between two runs.
+/// An unpaired surrogate becomes U+FFFD.
+pub type Joiner {
+    text: String,
+    high: u32
 }
 
-fn push(mut out: String, input: Bytes, at: u64, units: u64) {
-    let mut i = 0u64
-    while i < units {
+pub fn joiner() -> Joiner {
+    Joiner(text: string.new(), high: 0)
+}
+
+pub fn finish(take j: Joiner) -> String {
+    let mut j = take j
+    settle(mut j)
+    let Joiner(text, ..) = take j
+    text
+}
+
+fn settle(mut j: Joiner) {
+    if j.high != 0 {
+        string.push_char(mut j.text, '\u{fffd}')
+        j.high = 0
+    }
+}
+
+/// Adds `units` little-endian code units at `at`.
+pub fn push_wide(mut j: Joiner, input: Bytes, at: u64, units: u64) {
+    for i in 0u64 .. units {
         let unit: u16 = list.word_le(input, at + i * 2)
-        i += 1
         let mut code: u32 = int.widen(unit)
-        if unit >= 0xd800 && unit < 0xdc00 && i < units {
-            let low: u16 = list.word_le(input, at + i * 2)
-            if low >= 0xdc00 && low < 0xe000 {
-                code = 0x10000 + ((code - 0xd800) << 10) + (int.widen(low) - 0xdc00)
-                i += 1
-            }
+        if j.high != 0 && code >= 0xdc00 && code < 0xe000 {
+            code = 0x10000 + ((j.high - 0xd800) << 10) + (code - 0xdc00)
+            j.high = 0
         }
-        string.push_char(mut out, option.unwrap_or(char.from_u32(code), '\u{fffd}'))
+        settle(mut j)
+        if code >= 0xd800 && code < 0xdc00 {
+            j.high = code
+        } else {
+            string.push_char(mut j.text, option.unwrap_or(char.from_u32(code), '\u{fffd}'))
+        }
     }
 }
 
-/// The text of `units` code units whose high bytes are zero and left out.
-pub fn latin1(input: Bytes, at: u64, units: u64) -> String {
-    let mut out = string.new()
-    for i in at .. at + units {
-        string.push_char(mut out, option.unwrap_or(char.from_u32(int.widen(input[i])), '\u{fffd}'))
+/// Adds `units` code units whose high bytes are zero and left out.
+pub fn push_narrow(mut j: Joiner, input: Bytes, at: u64, units: u64) {
+    if units == 0 {
+        return
     }
-    out
+    settle(mut j)
+    let run = list.slice(input, at, at + units)
+    let mut all = 0u8
+    for b in run {
+        all |= b
+    }
+    if all < 0x80 {
+        if let Some(plain) = string.view_utf8(run) {
+            string.push(mut j.text, plain)
+            return
+        }
+    }
+    for b in run {
+        string.push_char(mut j.text, option.unwrap_or(char.from_u32(int.widen(b)), '\u{fffd}'))
+    }
+}
+
+pub fn text(input: Bytes, at: u64, units: u64) -> String {
+    let mut j = joiner()
+    push_wide(mut j, input, at, units)
+    finish(take j)
+}
+
+pub fn latin1(input: Bytes, at: u64, units: u64) -> String {
+    let mut j = joiner()
+    push_narrow(mut j, input, at, units)
+    finish(take j)
 }

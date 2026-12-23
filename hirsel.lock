@@ -81,7 +81,7 @@ pkg_v1.Lock(
                 version: "0.1.0",
                 dir: "packages/xls",
             ),
-            edges: ["std@1"],
+            edges: ["hirsel.ai/workbook@1", "std@1"],
         )),
         ("hirsel.ai/xlsx@1", LockRow(
             kind: Member(
@@ -125,6 +125,13 @@ pkg_v1.Lock(
                 dir: "packages/workbook/bench",
             ),
             edges: ["hirsel.ai/workbook@1", "std@1"],
+        )),
+        ("local/xls_cells@0", LockRow(
+            kind: Member(
+                version: "0.0.0",
+                dir: "packages/xls/bench",
+            ),
+            edges: ["hirsel.ai/workbook@1", "hirsel.ai/xls@0", "std@1"],
         )),
         ("local/xlsx_cells@0", LockRow(
             kind: Member(

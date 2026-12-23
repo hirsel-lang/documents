@@ -1,0 +1,290 @@
+//! One pass over a sheet's records. It keeps what a later read of a region needs: which parts of
+//! the stream hold which rows, hidden rows and columns, merges, and formulas that cells share.
+
+/// The record kinds that matter for cells. Three kinds of formula record occur in BIFF8 files,
+/// two of them left over from older layouts but with the same data.
+pub type Kind: key =
+    SharedText
+    | Label
+    | Double
+    | Rk
+    | MulRk
+    | Blank
+    | MulBlank
+    | BoolOrError
+    | Formula
+    | FormulaText
+    | SharedFormula
+    | ArrayFormula
+    | DataTable
+    | Row
+    | Columns
+    | DefaultRow
+    | Merges
+    | Other
+
+pub fn kind_of(r: biff.Record) -> Kind {
+    match r.kind {
+        0x00fd => SharedText,
+        0x0204 | 0x00d6 => Label,
+        0x0203 => Double,
+        0x027e => Rk,
+        0x00bd => MulRk,
+        0x0201 => Blank,
+        0x00be => MulBlank,
+        0x0205 => BoolOrError,
+        0x0006 | 0x0206 | 0x0406 => Formula,
+        0x0207 => FormulaText,
+        0x04bc => SharedFormula,
+        0x0221 => ArrayFormula,
+        0x0236 => DataTable,
+        0x0208 => Row,
+        0x007d => Columns,
+        0x0225 => DefaultRow,
+        0x00e5 => Merges,
+        _ => Other,
+    }
+}
+
+pub fn is_cell(kind: Kind) -> bool {
+    match kind {
+        SharedText | Label | Double | Rk | MulRk | Blank | MulBlank | BoolOrError | Formula => true,
+        _ => false,
+    }
+}
+
+pub const MAX_ROWS: u64 = 65536
+
+pub const MAX_COLUMNS: u64 = 256
+
+const BLOCK_BYTES: u64 = 4096
+
+/// Neighbouring cell records and the zero-based rows they span.
+pub type Block {
+    at: u64,
+    end: u64,
+    top: u16,
+    bottom: u16
+}
+
+/// Where a shared or array formula is written. Array formulas have no `index`.
+pub type Common {
+    at: u64,
+    skip: u64,
+    index: Option[u64]
+}
+
+pub type Merge {
+    region: workbook.Region,
+    at: u64
+}
+
+pub type Layout {
+    blocks: List[Block],
+    extent: Option[workbook.Region],
+    hidden_rows: List[bool],
+    other_rows_hidden: bool,
+    hidden_columns: List[bool],
+    merges: List[Merge],
+    common: Map[(u16, u16), Common],
+    visited: u64
+}
+
+pub type Fault = NoCells | Damaged(biff.Error) | BadCell(at: u64) | BadMerge(at: u64)
+
+/// Columns `first` to `last` of one row, counted from zero.
+pub type Span {
+    row: u16,
+    first: u16,
+    last: u16
+}
+
+/// Reads the position of a cell record and leaves `b` at the first cell's style.
+/// The number of cells follows from the record's size, and the stated last column must agree.
+pub fn span(stream: Bytes, record: biff.Record, mut b: biff.Body) -> Result[Span, Fault] {
+    let row: u16 = biff.take_word(stream, mut b) ?=> Damaged
+    let first: u16 = biff.take_word(stream, mut b) ?=> Damaged
+    let width = match kind_of(record) {
+        MulRk => 6u64,
+        MulBlank => 2,
+        _ => 0,
+    }
+    let mut last: u64 = int.widen(first)
+    if width != 0 {
+        if record.size < 6 + width || (record.size - 6) % width != 0 {
+            return Error(BadCell(at: b.start))
+        }
+        last += (record.size - 6) / width - 1
+        let mut tail = b
+        biff.skip(stream, mut tail, record.size - 6) ?=> Damaged
+        let stated: u16 = biff.take_word(stream, mut tail) ?=> Damaged
+        if int.widen(stated) != last {
+            return Error(BadCell(at: b.start))
+        }
+    }
+    if last >= MAX_COLUMNS {
+        return Error(BadCell(at: b.start))
+    }
+    Ok(Span(row, first, last: int.narrow(last)))
+}
+
+pub fn build(stream: Bytes, at: u64) -> Result[Layout, Fault] {
+    let mut cursor = biff.substream(stream, at) ?=> Damaged
+    if cursor.content != Sheet && cursor.content != Macros {
+        return Error(NoCells)
+    }
+    let mut blocks: List[Block] = list.new()
+    let mut extent: Option[workbook.Region] = None
+    let mut rows: List[Option[bool]] = list.new()
+    let mut other_rows_hidden = false
+    let mut hidden_columns: List[bool] = list.new()
+    list.fill(mut hidden_columns, MAX_COLUMNS, false)
+    let mut merges: List[Merge] = list.new()
+    let mut common: Map[(u16, u16), Common] = map.new()
+    let mut formula: Option[(u16, u16)] = None
+    let mut shared = 0u64
+    while let Some(record) = biff.next(stream, mut cursor) ?=> Damaged {
+        let mut b = biff.body(record)
+        let kind = kind_of(record)
+        if is_cell(kind) {
+            let s = span(stream, record, mut b)?
+            extent = Some(widen(extent, s))
+            add_to_blocks(mut blocks, record, s.row)
+            formula = match kind {
+                Formula => Some((s.row, s.first)),
+                _ => None,
+            }
+            continue
+        }
+        match kind {
+            FormulaText | DataTable => extend(mut blocks, record.end),
+            SharedFormula | ArrayFormula => {
+                extend(mut blocks, record.end)
+                if let Some(owner) = formula {
+                    map.insert(
+                        mut common,
+                        owner,
+                        if kind == SharedFormula {
+                            Common(at: b.start, skip: 8, index: Some(shared))
+                        } else {
+                            Common(at: b.start, skip: 12, index: None)
+                        },
+                    )
+                }
+                if kind == SharedFormula {
+                    shared += 1
+                }
+            },
+            Row => {
+                let row: u16 = biff.take_word(stream, mut b) ?=> Damaged
+                biff.skip(stream, mut b, 10) ?=> Damaged
+                let flags = biff.take_byte(stream, mut b) ?=> Damaged
+                let row: u64 = int.widen(row)
+                if row >= list.len(rows) {
+                    list.fill(mut rows, row + 1 - list.len(rows), None)
+                }
+                rows[row] = Some(flags & 0x20 != 0)
+            },
+            DefaultRow => {
+                let flags = biff.take_byte(stream, mut b) ?=> Damaged
+                other_rows_hidden = flags & 2 != 0
+            },
+            Columns => {
+                let first: u16 = biff.take_word(stream, mut b) ?=> Damaged
+                let last: u16 = biff.take_word(stream, mut b) ?=> Damaged
+                biff.skip(stream, mut b, 4) ?=> Damaged
+                let flags = biff.take_byte(stream, mut b) ?=> Damaged
+                let end = std.order.min(int.widen(last) + 1, MAX_COLUMNS)
+                for c in int.widen(first) .. end {
+                    hidden_columns[c] = flags & 1 != 0
+                }
+            },
+            Merges => add_merges(stream, mut b, mut merges)?,
+            _ => {},
+        }
+    }
+    let mut hidden_rows: List[bool] = list.with_capacity(list.len(rows))
+    for state in rows {
+        list.push(mut hidden_rows, option.unwrap_or(state, other_rows_hidden))
+    }
+    Ok(Layout(
+        blocks: take blocks,
+        extent,
+        hidden_rows: take hidden_rows,
+        other_rows_hidden,
+        hidden_columns: take hidden_columns,
+        merges: take merges,
+        common: take common,
+        visited: cursor.at - at,
+    ))
+}
+
+fn widen(extent: Option[workbook.Region], s: Span) -> workbook.Region {
+    let row: u64 = int.widen(s.row) + 1
+    let first: u64 = int.widen(s.first) + 1
+    let last: u64 = int.widen(s.last) + 1
+    let old = option.unwrap_or(
+        extent,
+        workbook.Region(
+            first: workbook.Address(row, column: first),
+            last: workbook.Address(row, column: last),
+        ),
+    )
+    workbook.Region(
+        first: workbook.Address(
+            row: std.order.min(old.first.row, row),
+            column: std.order.min(old.first.column, first),
+        ),
+        last: workbook.Address(
+            row: std.order.max(old.last.row, row),
+            column: std.order.max(old.last.column, last),
+        ),
+    )
+}
+
+fn add_to_blocks(mut blocks: List[Block], record: biff.Record, row: u16) {
+    let at = record.at - 4
+    let n = list.len(blocks)
+    if n != 0 && record.end - blocks[n - 1].at <= BLOCK_BYTES {
+        blocks[n - 1].end = record.end
+        blocks[n - 1].top = std.order.min(blocks[n - 1].top, row)
+        blocks[n - 1].bottom = std.order.max(blocks[n - 1].bottom, row)
+        return
+    }
+    list.push(mut blocks, Block(at, end: record.end, top: row, bottom: row))
+}
+
+fn extend(mut blocks: List[Block], end: u64) {
+    let n = list.len(blocks)
+    if n != 0 {
+        blocks[n - 1].end = end
+    }
+}
+
+fn add_merges(stream: Bytes, mut b: biff.Body, mut merges: List[Merge]) -> Result[(), Fault] {
+    let at = b.start
+    let count: u16 = biff.take_word(stream, mut b) ?=> Damaged
+    for _ in 0u64 .. int.widen(count) {
+        let top: u16 = biff.take_word(stream, mut b) ?=> Damaged
+        let bottom: u16 = biff.take_word(stream, mut b) ?=> Damaged
+        let left: u16 = biff.take_word(stream, mut b) ?=> Damaged
+        let right: u16 = biff.take_word(stream, mut b) ?=> Damaged
+        if top > bottom || left > right || int.widen(right) >= MAX_COLUMNS {
+            return Error(BadMerge(at))
+        }
+        list.push(
+            mut merges,
+            Merge(
+                region: workbook.Region(
+                    first: workbook.Address(row: int.widen(top) + 1, column: int.widen(left) + 1),
+                    last: workbook.Address(
+                        row: int.widen(bottom) + 1,
+                        column: int.widen(right) + 1,
+                    ),
+                ),
+                at,
+            ),
+        )
+    }
+    Ok(())
+}
