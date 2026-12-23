@@ -1,0 +1,80 @@
+//! The effects of a job that are no reader and no model, one per command. They stand apart so
+//! that the program with the readers doesn't link the effect library.
+
+fn show(p: parts.effects.Plan) -> String {
+    match p {
+        Return(value) => "returned \(string.lossy_utf8(value))",
+        Reconcile => "reconcile",
+        Conflict => "conflict",
+        Stale => "stale",
+    }
+}
+
+/// Carries errands out over the line, until the job closes its end.
+fn carry(take work: (serving.Line, Receiver[parts.effects.Errand])) waits {
+    let (take l, take wanted) = take work
+    let mut l = take l
+    while let Ok(take errand) = channel.receive(wanted) {
+        let got: Option[String] = serving.call(mut l, "act", string.into_bytes(clone(errand.id)))
+        if let Some(take value) = take got {
+            let _ = channel.send(errand.reply, string.into_bytes(take value))
+        }
+    }
+}
+
+/// `KIND ID INPUT`: one effect that is no reader and no model.
+fn act(
+    take d: parts.state.Disk,
+    s: parts.state.State,
+    l: serving.Line,
+    has: (Tasks, Clock, Random),
+    words: String,
+) -> (parts.state.Disk, String) waits {
+    let (kind, rest) = option.unwrap(std.string.split_once(words, " "))
+    let (id, input) = option.unwrap(std.string.split_once(rest, " "))
+    let wish = parts.effects.Wish(
+        id: string.from(id),
+        kind: if kind == "read" {
+            Read
+        } else {
+            Write
+        },
+        input: string.from(input),
+    )
+    let (
+        to,
+        wanted,
+    ): (Sender[parts.effects.Errand], Receiver[parts.effects.Errand]) = channel.new(1)
+    let line = serving.line(l.input, l.out)
+    let carrier = task.spawn(has.0, bytes 8388608, (take line, take wanted), carry)
+    let out = parts.effects.Outside(tasks: has.0, clock: has.1, random: has.2, to: take to)
+    let (take d, take got) = parts.state.act(take d, s, out, wish)
+    drop(take out)
+    let _ = task.join(take carrier)
+    (take d, show(result.unwrap(take got)))
+}
+
+/// `NAME`: serves a job that was taken in before.
+pub fn main(
+    root: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    argv: Args,
+    input: Stdin,
+    out: Stdout,
+) -> Result[(), Exit] waits {
+    let name = option.unwrap(args.get(argv, 0))
+    let mut d = serving.disk(root, clock, random, tasks, name, false)
+    let mut l = serving.line(input, out)
+    let s = result.unwrap(parts.state.load(mut d, true))
+    serving.say(l, Said("open \(s.generation)"))
+    while let Some(Do(words)) = serving.next(mut l) {
+        let rest = option.unwrap(std.string.strip_prefix(words, "act "))
+        let (take back, take said) = act(take d, s, l, (tasks, clock, random), rest)
+        d = take back
+        serving.say(l, Said(take said))
+    }
+    result.unwrap(parts.state.close(take d))
+    Ok(())
+}

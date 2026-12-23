@@ -1,0 +1,126 @@
+{
+  "model": "example/vision",
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "render",
+        "description": "Show a part of a page or photo. The crop is left, top, right and bottom in percent. A photo has only page 1.",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "file": {
+              "type": "string"
+            },
+            "page": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "crop": {
+              "type": "array",
+              "minItems": 4,
+              "maxItems": 4,
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              }
+            }
+          },
+          "required": [
+            "file",
+            "page",
+            "crop"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "cells",
+        "description": "Read a range of the selected sheet, such as A1:F20. Cells that the file leaves out are not listed.",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "file": {
+              "type": "string"
+            },
+            "range": {
+              "type": "string",
+              "pattern": "^[A-Z]{1,3}[1-9][0-9]{0,6}:[A-Z]{1,3}[1-9][0-9]{0,6}$"
+            }
+          },
+          "required": [
+            "file",
+            "range"
+          ]
+        }
+      }
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "content": "Read the weights on page 3 of F1. Check them in sheet Count of W1. Return only parts that the sheet confirms."
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "c1",
+          "type": "function",
+          "function": {
+            "name": "render",
+            "arguments": "{\"file\":\"F1\",\"page\":3,\"crop\":[55,10,100,50]}"
+          }
+        },
+        {
+          "id": "c2",
+          "type": "function",
+          "function": {
+            "name": "cells",
+            "arguments": "{\"file\":\"W1\",\"range\":\"C41:M43\"}"
+          }
+        },
+        {
+          "id": "c3",
+          "type": "function",
+          "function": {
+            "name": "render",
+            "arguments": "{\"file\":\"F1\",\"page\":4,\"crop\":[0,0,90,90]}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "c1",
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"file\":\"F1\",\"page\":3,\"mediaType\":\"image/jpeg\"}"
+        },
+        {
+          "type": "image_url",
+          "image_url": {
+            "url": "data:image/jpeg;base64,PICTURE"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "c2",
+      "content": "{\"file\":\"W1\",\"sheet\":\"Count\",\"sheets\":[\"Count\",\"Returns\"],\"range\":\"C41:M43\",\"hiddenRows\":[42],\"merged\":[\"C41:E41\"],\"cells\":{\"C41\":{\"kind\":\"text\",\"value\":\"Hardware\"},\"D41\":{\"kind\":\"merged\",\"into\":\"C41\"},\"E41\":{\"kind\":\"merged\",\"into\":\"C41\"},\"C42\":{\"kind\":\"text\",\"value\":\"Brass hinge\"},\"F42\":{\"kind\":\"number\",\"value\":18.6,\"format\":\"0.00\",\"display\":\"18.60\"},\"G42\":{\"kind\":\"number\",\"value\":0.35,\"format\":\"0%\",\"display\":\"35%\"},\"H42\":{\"kind\":\"number\",\"value\":12,\"format\":\"0000\",\"display\":\"0012\"},\"I42\":{\"kind\":\"formula\",\"formula\":\"=F42*2\",\"cached\":37.2},\"J42\":{\"kind\":\"formula\",\"formula\":\"=F42*3\"},\"K42\":{\"kind\":\"blank\"},\"M42\":{\"kind\":\"boolean\",\"value\":false},\"C43\":{\"kind\":\"text\",\"value\":\"Steel bracket\"},\"F43\":{\"kind\":\"formula\",\"formula\":\"=2-2\",\"cached\":0},\"M43\":{\"kind\":\"text\",\"value\":\"Last row\"}}}"
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "c3",
+      "content": "{\"error\":\"missing-page\",\"page\":4}"
+    }
+  ]
+}

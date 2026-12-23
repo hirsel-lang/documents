@@ -1,0 +1,79 @@
+//! The calls into the document libraries. A job holds one `Readers` and never knows what stands behind it.
+
+/// Percent of the displayed page: starts included, ends excluded.
+pub type Crop: key + codec + send {
+    left: u8,
+    top: u8,
+    right: u8,
+    bottom: u8
+}
+
+pub type PageText: key + codec + send = Found(String) | Empty | Unmappable
+
+pub type Page: codec + send {
+    width_pt: f64,
+    height_pt: f64,
+    text: PageText
+}
+
+pub type Shot: key + codec + send {
+    jpeg: Bytes,
+    width: u32,
+    height: u32
+}
+
+pub type Size: key + codec + send {
+    width: u32,
+    height: u32
+}
+
+/// The same bytes and selection always give it, so it is an answer.
+pub type Final: key + codec + send =
+    NoPage(asked: u32, count: u32)
+    | Damaged
+    | Protected
+    | Unsupported(String)
+    | OverLimit(name: String, allowed: u64, asked: u64)
+    | TooLarge
+    | OutOfRange
+
+/// `by` is the reader and its revision, for a person.
+pub type Answer[T] {
+    by: String,
+    got: Result[T, Final]
+}
+
+/// Says nothing about the input and is never stored as an answer.
+pub type Passing: key + send = Passing(String)
+
+pub type Output: key + codec + send {
+    scale: u32,
+    quality: u8
+}
+
+pub type Readers[C] {
+    context: C,
+    pages: fn(mut C, Bytes) -> Result[Answer[List[Page]], Passing] waits,
+    picture: fn(mut C, Bytes) -> Result[Answer[Size], Passing] waits,
+    sheets: fn(mut C, Bytes) -> Result[Answer[List[String]], Passing] waits,
+    render_page: fn(mut C, Bytes, u32, Crop, Output) -> Result[Answer[Shot], Passing] waits,
+    render_photo: fn(mut C, Bytes, Crop, Output) -> Result[Answer[Shot], Passing] waits,
+    read_cells: fn(
+        mut C,
+        Bytes,
+        String,
+        workbook.Region,
+    ) -> Result[Answer[cells.Block], Passing] waits
+}
+
+fn cut(pixels: u32, start: u8, end: u8) -> u32 {
+    let whole: u64 = int.widen(pixels)
+    let from: u64 = int.widen(start)
+    let to: u64 = int.widen(end)
+    int.narrow((whole * to + 99) / 100 - whole * from / 100)
+}
+
+/// Pixels of a crop: floor for the starts, ceil for the ends.
+pub fn cropped(full: Size, c: Crop) -> Size {
+    Size(width: cut(full.width, c.left, c.right), height: cut(full.height, c.top, c.bottom))
+}

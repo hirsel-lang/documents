@@ -1,0 +1,566 @@
+fn recorded_replies(d: Dir) -> List[wire.Model] waits {
+    [Whole(content_bytes(d, "reply-1.json")), Whole(content_bytes(d, "reply-2.json"))]
+}
+
+fn swapped(whole: String, old: String, new: String) -> String {
+    let (before, after) = option.unwrap(std.string.split_once(whole, old))
+    "\(before)\(new)\(after)"
+}
+
+/// A recorded reply with a bill of made-up numbers. The endpoint counts cached tokens twice: in
+/// the prompt and by themselves.
+fn metered(recorded: String, prompt: u64, cached: u64, output: u64) -> String {
+    let usage = "\"usage\":{\"prompt_tokens\":\(prompt),\"completion_tokens\":\(output),\"total_tokens\":\(prompt + output),\"prompt_tokens_details\":{\"cached_tokens\":\(cached)}},"
+    swapped(recorded, "\"choices\":", "\(usage)\"choices\":")
+}
+
+/// Signed and encrypted reasoning, as canonical JSON.
+const REASONING: String =
+    "\"reasoning_details\":[{\"format\":\"example-v1\",\"index\":0,\"signature\":\"c2lnbmVk\",\"text\":\"Page 3, then the sheet.\",\"type\":\"reasoning.text\"},{\"data\":\"c2VhbGVk\",\"format\":\"example-v1\",\"id\":\"r1\",\"index\":1,\"type\":\"reasoning.encrypted\"}],"
+
+/// The first recorded reply with reasoning, from an endpoint that says `stop` beside its calls.
+fn reasoned(recorded: String) -> String {
+    let role = "\"role\": \"assistant\","
+    let stopped = swapped(
+        recorded,
+        "\"finish_reason\": \"tool_calls\"",
+        "\"finish_reason\": \"stop\"",
+    )
+    swapped(stopped, role, "\(role)\(REASONING)")
+}
+
+fn hex(b: Bytes) -> String {
+    std.hex.encode(bytebuf.view_inline(std.sha256.hash(b), 0, 32))
+}
+
+/// `shown` is the picture that the model got, `first` the reply with the calls, `stop` its own word
+/// for its end.
+fn exact_evidence(d: Dir, w: World, said: String, shown: Bytes, first: Bytes, stop: String) waits {
+    let want = [
+        "Brass hinge: 1860 hundredths of a kg; c2 Count!C42 F42 = 18.6 in \(hex(w.inputs.workbook))", "; c1 shown p3@55,10,100,50 as \(hex(shown)) from \(hex(w.inputs.document))",
+        read_by(), "reply 1: \(stop), no request ID, no usage, \(hex(first))\n", "reply 2: stop, no request ID, no usage, \(hex(content_bytes(d, "reply-2.json")))\n",
+        "Nobody checked that the amount can be seen in it.",
+    ]
+    for part in want {
+        assert(std.string.contains(said, part), "\(part)\nnot in\n\(said)")
+    }
+}
+
+/// bug: after a restart the page is rendered again, which fails here for want of a decoder; a stored
+/// answer is lost or out of order; a replay of the finished job asks for something.
+/// oracle: the recorded second request, answer and picture; the observer's own list and the
+/// starts that the door wrote down: one for the intake, one for c1.
+@test
+fn restart_after_crop(d: Dir, x: Exec, random: Random) waits {
+    let mut w = world(d, recorded_replies(d))
+    let name = fresh(random, "crop")
+    let (take p, _) = begin(mut w, x, name)
+    let mut p = take p
+    assert(told(mut w, mut p, "step") == "reply")
+    assert(told(mut w, mut p, "step") == "answered c1")
+    assert(w.seen == ["model"], "the process renders by itself")
+    kill(take p)
+    assert(starts(x, name) == "2", "one start for the intake and one for c1")
+
+    let (take p, _) = resumed(mut w, x, name)
+    let mut p = take p
+    assert(told(mut w, mut p, "step") == "answered c2")
+    assert(told(mut w, mut p, "step") == "answered c3")
+    assert(told(mut w, mut p, "step") == "last reply")
+    assert(w.seen == ["cells", "model"], "no error effect")
+    let shown = same_chat(d, w.bodies[1], [])
+    let said = told(mut w, mut p, "step")
+    exact_evidence(d, w, said, shown, content_bytes(d, "reply-1.json"), "tool_calls")
+    kill(take p)
+
+    let (take p, _) = resumed(mut w, x, name)
+    let mut p = take p
+    assert(told(mut w, mut p, "step") == said, "the finished job says the same")
+    assert(list.len(w.seen) == 0, "a finished job asks for nothing")
+    kill(take p)
+    assert(replayed(x, name) == said, "the replay says the same")
+    assert(starts(x, name) == "2", "nothing was started after c1")
+    wipe(x, name)
+}
+
+/// bug: a crashed, killed or hanging PDF reader is taken for an answer or for a damaged file, is started
+/// again behind the job's back, or makes the job pay for the same request again.
+/// oracle: the door's own exit code, and 128 + SIGKILL once it saw the isolated program end by it; one start for the intake, one per attempt that was allowed.
+@test
+fn broken_reader_ends_the_attempt_by_name(d: Dir, x: Exec, random: Random) waits {
+    let cases = [
+        ("3c", "failed: the PDF reader ended with 7"),
+        ("3h", "failed: the PDF reader ran out of time"),
+        ("3k", "failed: the PDF reader ended with 137"),
+    ]
+    for (how, want) in cases {
+        let mut w = world(d, recorded_replies(d))
+        let name = fresh(random, "broken")
+        let (take p, _) = begin(mut w, x, name)
+        let mut p = take p
+        assert(told(mut w, mut p, "step") == "reply")
+        let _ = output(x, "door", ["break", clone(name), string.from(how)])
+        let said = told(mut w, mut p, "step")
+        assert(said == want, said)
+        assert(told(mut w, mut p, "step") == want, "the attempt stays ended")
+        assert(starts(x, name) == "2", "nothing was started again")
+        kill(take p)
+
+        let (take p, _) = reading(mut w, x, name, "old")
+        let mut p = take p
+        for id in ["c1", "c2", "c3"] {
+            let said = told(mut w, mut p, "step")
+            assert(said == "answered \(id)", said)
+        }
+        assert(starts(x, name) == "3", "a new attempt starts it once")
+        assert(told(mut w, mut p, "step") == "last reply")
+        assert(w.paid == 2, "each request was paid once")
+        let _ = same_chat(d, w.bodies[1], [])
+        kill(take p)
+        wipe(x, name)
+    }
+
+    let mut w = world(d, [])
+    let name = fresh(random, "intake")
+    let _ = output(x, "door", ["open", clone(name)])
+    let _ = output(x, "door", ["break", clone(name), "1c"])
+    let (take p, take said) = reading(mut w, x, name, "new")
+    assert(said == "failed: the PDF reader ended with 7", said)
+    let mut p = take p
+    let Exited(5) = result.unwrap(std.process.wait(mut p.proc, Never)) else {
+        fail("no job without its files")
+    }
+    assert(starts(x, name) == "1", "one start")
+    wipe(x, name)
+}
+
+/// bug: a document is sent to a program that nobody isolates; the reason is not named, loses the
+/// job, or is taken for a fault of the file.
+/// oracle: the first request has 11 bytes and no byte of the file, and it is the only one that the
+/// program got; the same job goes on in a process whose launcher works.
+@test
+fn missing_isolation_sends_nothing_and_keeps_the_job(d: Dir, x: Exec, random: Random) waits {
+    for how in ["0u", "0r", "0i", "0d"] {
+        let w = world(d, recorded_replies(d))
+        unisolated(take w, x, fresh(random, "isolation"), how, "c1", "PDF reader", 1)
+    }
+}
+
+/// The next start after an intake of `starts_before` breaks as the door's `how` says.
+pub fn unisolated(
+    take w: World,
+    x: Exec,
+    name: String,
+    how: String,
+    id: String,
+    who: String,
+    starts_before: u64,
+) waits {
+    let want = if how == "0u" {
+        "failed: the \(who) runs without isolation"
+    } else if how == "0d" {
+        "failed: the isolation launcher could not start the \(who)"
+    } else {
+        "failed: isolation for the \(who) is not available"
+    }
+    let mut w = take w
+    let (take p, _) = begin(mut w, x, name)
+    let mut p = take p
+    assert(told(mut w, mut p, "step") == "reply")
+    assert(std.string.contains(requests(x, name), "0:11 1:"), "the intake sent the file")
+    let _ = output(x, "door", ["break", string.from(name), string.from(how)])
+    for _ in 0u64 .. 2 {
+        let said = told(mut w, mut p, "step")
+        assert(said == want, said)
+    }
+    assert(requests(x, name) == "0:11 ", requests(x, name))
+    assert(starts(x, name) == "\(starts_before + 1)", "one refused start after the intake")
+    kill(take p)
+
+    let (take p, _) = reading(mut w, x, name, "old")
+    let mut p = take p
+    let said = told(mut w, mut p, "step")
+    assert(said == "answered \(id)", said)
+    assert(w.paid == 1, "the request was paid once")
+    kill(take p)
+    wipe(x, name)
+}
+
+/// bug: a reader whose time is up, or whose job was cancelled by ending its process, goes on
+/// outside the job, holding the file.
+/// oracle: the kernel's list of processes below the door while the reader held an open file.
+@test
+fn no_reader_outlives_its_attempt(d: Dir, x: Exec, random: Random) waits {
+    for cancelled in [true, false] {
+        let w = world(d, recorded_replies(d))
+        hung(take w, x, fresh(random, "outlives"), "3h", "PDF reader", "/target/pdf\n", cancelled)
+    }
+}
+
+/// The reader hangs in its next start, until the job's process or the deadline ends it.
+pub fn hung(
+    take w: World,
+    x: Exec,
+    name: String,
+    how: String,
+    who: String,
+    program: String,
+    cancelled: bool,
+) waits {
+    let mut w = take w
+    let (take p, _) = begin(mut w, x, name)
+    let mut p = take p
+    assert(told(mut w, mut p, "step") == "reply")
+    let _ = output(x, "door", ["break", string.from(name), string.from(how)])
+    send(mut p, Do("step"))
+    let held = output(x, "door", ["held", string.from(name)])
+    assert(std.string.contains(held, program), held)
+    // The deadline alone has to end them, with the job's process still there.
+    if cancelled {
+        kill(take p)
+        let left = output(x, "door", ["left", string.from(name)])
+        assert(left == "", left)
+    } else {
+        let said = option.unwrap(listen(mut w, mut p))
+        assert(said == "failed: the \(who) ran out of time", said)
+        let left = output(x, "door", ["left", string.from(name)])
+        assert(left == "", left)
+        kill(take p)
+    }
+    wipe(x, name)
+}
+
+/// bug: a call that was answered runs again, or an open one is skipped; signed reasoning is lost
+/// or changed on disk, so the endpoint refuses the next request; calls beside `stop` are dropped.
+/// oracle: the calls still open at each point; the reasoning as it was sent.
+@test
+fn restart_runs_only_open_calls(d: Dir, x: Exec, random: Random) waits {
+    let recorded = content(d, "reply-1.json")
+    let firsts: List[
+        (String, String, List[String]),
+    ] = [(clone(recorded), "tool_calls", []), (reasoned(recorded), "stop", [REASONING])]
+    let points: List[
+        (String, u64, List[String]),
+    ] = [
+        ("after-reply", 1, ["c1", "c2", "c3"]),
+        ("after-c1", 2, ["c2", "c3"]),
+        ("after-c2", 3, ["c3"]),
+        ("after-refusal", 4, []),
+        ("before-next-reply", 4, []),
+    ]
+    for (reply, stop, added) in firsts {
+        for (point, steps, open) in points {
+            let cut = "\(point)-\(stop)"
+            let first = string.into_bytes(clone(reply))
+            let mut replies = recorded_replies(d)
+            replies[0] = Whole(clone(first))
+            let mut w = world(d, take replies)
+            let name = fresh(random, cut)
+            let (take p, _) = begin(mut w, x, name)
+            let mut p = take p
+            for _ in 0u64 .. steps {
+                let _ = told(mut w, mut p, "step")
+            }
+            let next = if point == "before-next-reply" {
+                Some(told(mut w, mut p, "prepare"))
+            } else {
+                None
+            }
+            kill(take p)
+
+            // Only the first point leaves a file to open.
+            let (take p, _) = if point == "after-reply" {
+                reading(mut w, x, name, "old")
+            } else {
+                resumed(mut w, x, name)
+            }
+            let mut p = take p
+            let mut want: List[String] = list.new()
+            for id in open {
+                assert(told(mut w, mut p, "step") == "answered \(id)", "\(cut): \(id)")
+                if id == "c2" {
+                    list.push(mut want, "cells")
+                }
+            }
+            assert(told(mut w, mut p, "step") == "last reply", cut)
+            list.push(mut want, "model")
+            assert(w.seen == want, "\(cut): effects")
+            let shown = same_chat(d, w.bodies[1], added)
+            if let Some(said) = next {
+                assert(said == "next \(hex(w.bodies[1]))", "the prepared request is the one sent")
+            }
+            let said = told(mut w, mut p, "step")
+            exact_evidence(d, w, said, shown, first, stop)
+            kill(take p)
+            assert(replayed(x, name) == said, "\(cut): the replay says the same")
+            assert(starts(x, name) == "2", "\(cut): one start for the intake, one for c1")
+            wipe(x, name)
+        }
+    }
+}
+
+type Seen {
+    executed: List[String],
+    polled: List[String],
+    returned: List[String],
+    outcome: String
+}
+
+/// Reopens the job, tries the effects again, and reports what the observer saw.
+fn reopened(mut w: World, x: Exec, name: String, tries: List[String]) -> Seen waits {
+    let (take p, _) = if std.string.starts_with(tries[0], "act ") {
+        errands(mut w, x, name)
+    } else {
+        resumed(mut w, x, name)
+    }
+    let mut p = take p
+    let mut out = Seen(executed: [], polled: [], returned: [], outcome: "")
+    for words in tries {
+        out.outcome = told(mut w, mut p, words)
+        if let Some((_, id)) = std.string.split_once(out.outcome, " value of ") {
+            list.push(mut out.returned, string.from(id))
+        }
+    }
+    for s in w.seen {
+        if let Some(id) = std.string.strip_prefix(s, "poll ") {
+            list.push(mut out.polled, string.from(id))
+        } else if let Some(id) = std.string.strip_prefix(s, "act ") {
+            list.push(mut out.executed, string.from(id))
+        } else if s != "late" {
+            list.push(mut out.executed, clone(s))
+        }
+    }
+    kill(take p)
+    out
+}
+
+fn first(mut w: World, x: Exec, name: String, tries: List[String]) waits {
+    let (take p, _) = begin(mut w, x, name)
+    let mut p = take p
+    for words in tries {
+        let _ = tell(mut w, mut p, words)
+    }
+    kill(take p)
+}
+
+/// One effect, and the end of its process.
+fn tried(mut w: World, x: Exec, name: String, words: String) waits {
+    let (take p, _) = errands(mut w, x, name)
+    let mut p = take p
+    let _ = tell(mut w, mut p, words)
+    kill(take p)
+}
+
+const CUT_REPLY: String =
+    "data: {\"id\":\"r\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"render\",\"arguments\":\"{\\\"file\\\":\\\"F1\\\",\\\"cr\"}}]}}]}\n\n"
+
+/// The usage comes last, before the end of the stream that never came.
+const LAST_CHUNK: String =
+    "data: {\"id\":\"r\",\"choices\":[],\"usage\":{\"prompt_tokens\":1200,\"completion_tokens\":85,\"total_tokens\":1285,\"prompt_tokens_details\":{\"cached_tokens\":200}}}\n\n"
+
+fn crossed(mut w: World, x: Exec, cut: String, name: String) -> Seen waits {
+    if cut == "after-read-commit" {
+        first(mut w, x, name, [])
+        let (take p, _) = errands(mut w, x, name)
+        let mut p = take p
+        assert(told(mut w, mut p, "act read read-1 a") == "returned value of read-1")
+        w.hold = Some("act")
+        assert(option.is_none(tell(mut w, mut p, "act read read-2 b")), "read-2 is under way")
+        kill(take p)
+        return reopened(mut w, x, name, ["act read read-1 a", "act read read-2 b"])
+    }
+    if cut == "ambiguous-write" {
+        first(mut w, x, name, [])
+        w.hold = Some("act")
+        tried(mut w, x, name, "act write w-1 a")
+        let as_read = reopened(mut w, x, name, ["act read w-1 a"])
+        assert(list.len(as_read.executed) == 0, "a write is no read, whatever today's policy says")
+        return reopened(mut w, x, name, ["act write w-1 a"])
+    }
+    if cut == "paid-request-sent" {
+        w.hold = Some("model")
+        first(mut w, x, name, ["step"])
+        return reopened(mut w, x, name, ["step"])
+    }
+    if cut == "deferred-request-accepted" {
+        list.insert(mut w.model, 0, Later("r-1"))
+        first(mut w, x, name, ["step"])
+        return reopened(mut w, x, name, ["step"])
+    }
+    if cut == "partial-arguments" {
+        list.insert(mut w.model, 0, Cut(string.into_bytes(CUT_REPLY)))
+        first(mut w, x, name, ["step"])
+        return reopened(mut w, x, name, ["step"])
+    }
+    if cut == "stale-completion" {
+        first(mut w, x, name, [])
+        for generation in 2u64 .. 5 {
+            let (take p, take said) = resumed(mut w, x, name)
+            let mut p = take p
+            assert(said == "open \(generation)", said)
+            if generation == 4 {
+                w.hold = Some("model")
+                assert(option.is_none(tell(mut w, mut p, "step")), "generation 4 asked")
+            }
+            kill(take p)
+        }
+        w.late = Some(clone(w.model[0]))
+        let late = reopened(mut w, x, name, ["late 4"])
+        assert(late.outcome == "stale", late.outcome)
+        return reopened(mut w, x, name, ["step"])
+    }
+    assert(cut == "duplicate-call-id", cut)
+    first(mut w, x, name, [])
+    tried(mut w, x, name, "act write w-1 a")
+    reopened(mut w, x, name, ["act write w-1 b"])
+}
+
+/// bug: an effect whose answer was lost is asked for again, or a late, cut or crossed answer is
+/// taken for the real one.
+/// oracle: the rule that only a read may run again and that whatever may have been paid for is asked
+/// for by nobody; the observer's own list.
+@test
+fn effect_cuts_ask_for_nothing_twice(d: Dir, x: Exec, random: Random) waits {
+    let cuts: List[
+        (String, List[String], List[String], List[String], String),
+    ] = [
+        ("after-read-commit", ["read-2"], [], ["read-1", "read-2"], ""),
+        ("ambiguous-write", [], [], [], "reconcile"),
+        ("paid-request-sent", [], [], [], "reconcile"),
+        ("deferred-request-accepted", [], ["r-1"], [], ""),
+        ("partial-arguments", [], [], [], "interrupted"),
+        ("stale-completion", [], [], [], ""),
+        ("duplicate-call-id", [], [], [], "conflict"),
+    ]
+    for (cut, executed, polled, returned, outcome) in cuts {
+        let mut w = world(d, recorded_replies(d))
+        let name = fresh(random, cut)
+        let got = crossed(mut w, x, cut, name)
+        assert(got.executed == executed, "\(cut): executed")
+        assert(got.polled == polled, "\(cut): polled")
+        assert(got.returned == returned, "\(cut): returned")
+        assert(w.paid <= 1, "\(cut): paid once")
+        assert(std.string.contains(got.outcome, outcome), "\(cut): \(got.outcome)")
+        wipe(x, name)
+    }
+}
+
+/// bug: after a restart, a reply that ended its turn without a call is asked for again, or its bill
+/// is lost, also when it comes after the end.
+/// oracle: the numbers put into the replies; the observer's own list.
+@test
+fn useless_replies_keep_their_bill(d: Dir, x: Exec, random: Random) waits {
+    let paid = metered(content(d, "reply-1.json"), 1200, 200, 85)
+    let crossed = swapped(paid, "\"id\": \"c2\"", "\"id\": \"c1\"")
+    let bill = "no request ID, 1000 tokens in, 200 from the cache, 85 out"
+    let cases: List[
+        (wire.Model, Option[wire.Model], String, String),
+    ] = [
+        (Whole(string.into_bytes(take crossed)), None, "unusable", "unusable, tool_calls, \(bill)"),
+        (Whole(string.into_bytes("<html></html>")), None, "unusable", "unusable, usage unknown"),
+        (Cut(string.into_bytes(CUT_REPLY)), None, "interrupted", "interrupted, usage unknown"),
+        (
+            Cut(string.into_bytes("\(CUT_REPLY)\(LAST_CHUNK)")),
+            None,
+            "interrupted",
+            "interrupted, no stop reason, no request ID, 1000 tokens in, 200 from the cache, 85 out",
+        ),
+        (
+            Cut(string.into_bytes(CUT_REPLY)),
+            Some(Whole(string.into_bytes(take paid))),
+            "interrupted", "interrupted, tool_calls, \(bill)",
+        ),
+    ]
+    for (reply, late, at_once, want) in cases {
+        let mut w = world(d, [clone(reply)])
+        let name = fresh(random, "useless")
+        let (take p, _) = begin(mut w, x, name)
+        let mut p = take p
+        assert(told(mut w, mut p, "step") == at_once, want)
+        kill(take p)
+        if option.is_some(late) {
+            w.late = clone(late)
+            let billed = reopened(mut w, x, name, ["late 1"])
+            assert(billed.outcome == "billed", billed.outcome)
+        }
+        let got = reopened(mut w, x, name, ["step"])
+        assert(got.outcome == want, "\(want): \(got.outcome)")
+        assert(list.len(got.executed) == 0 && w.paid == 1, "\(want): nothing is asked again")
+        wipe(x, name)
+    }
+}
+
+/// bug: a cancelled job reads or pays for something after all, takes a late reply for more than its
+/// bill or bills it twice, or hides that its request went out.
+/// oracle: the rule that a cancelled job asks for nothing; the numbers put into the replies; the
+/// observer's own list.
+@test
+fn cancelled_halfway(d: Dir, x: Exec, random: Random) waits {
+    let calls = metered(content(d, "reply-1.json"), 900, 0, 40)
+    let last = metered(content(d, "reply-2.json"), 1200, 200, 85)
+    let bill = "cancelled, stop, no request ID, 1000 tokens in, 200 from the cache, 85 out"
+    // How far the job gets, the request it is cancelled in, what it says then, who still waited
+    // for the reply, and what the job says once that has come.
+    let cases: List[
+        (u64, String, String, u64, String),
+    ] = [
+        (
+            2,
+            "",
+            "cancelled, tool_calls, no request ID, 900 tokens in, 0 from the cache, 40 out",
+            1,
+            "cancelled, tool_calls, no request ID, 900 tokens in, 0 from the cache, 40 out",
+        ),
+        (4, "", "cancelled, not sent", 1, "cancelled, not sent"),
+        (4, "model", "cancelled, usage unknown", 1, clone(bill)),
+        (5, "poll", "cancelled, usage unknown", 2, clone(bill)),
+    ]
+    for (steps, held, want, waiting, end) in cases {
+        let mut w = world(d, [Whole(string.into_bytes(clone(calls))), Later("r-1")])
+        w.late = Some(Whole(string.into_bytes(clone(last))))
+        let name = fresh(random, "cancel")
+        let (take p, _) = begin(mut w, x, name)
+        let mut p = take p
+        for _ in 0u64 .. steps {
+            let _ = told(mut w, mut p, "step")
+        }
+        if held == "poll" {
+            kill(take p)
+            let (take again, _) = resumed(mut w, x, name)
+            p = take again
+        }
+        if held != "" {
+            w.hold = Some(clone(held))
+            assert(option.is_none(tell(mut w, mut p, "step")), "the request is under way")
+            kill(take p)
+            let (take again, _) = resumed(mut w, x, name)
+            p = take again
+        }
+        w.seen = list.new()
+        let paid = w.paid
+        assert(told(mut w, mut p, "cancel") == want, "\(want): at once")
+        assert(list.len(w.seen) == 0, "\(want): cancelling asks for nothing")
+        kill(take p)
+
+        let (take p, _) = resumed(mut w, x, name)
+        let mut p = take p
+        assert(told(mut w, mut p, "step") == want, "\(want): after a restart")
+        let first = if want == end {
+            "stale"
+        } else {
+            "billed"
+        }
+        assert(told(mut w, mut p, "late \(waiting)") == first, "\(want): late reply")
+        assert(told(mut w, mut p, "late \(waiting)") == "stale", "\(want): the same reply again")
+        assert(w.seen == ["late", "late"], "\(want): a late reply asks for nothing")
+        kill(take p)
+
+        let (take p, _) = resumed(mut w, x, name)
+        let mut p = take p
+        assert(told(mut w, mut p, "step") == end, "\(end): after the late reply")
+        assert(list.len(w.seen) == 0, "\(end): a restart asks for nothing")
+        assert(w.paid == paid, "\(end): nothing is sent again")
+        kill(take p)
+        wipe(x, name)
+    }
+}

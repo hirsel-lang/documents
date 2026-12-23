@@ -9,36 +9,18 @@ Use the same build for the worker and reference renders.
 
 Use the complete static archive with its own C++ runtime and linker. No
 shared library, external font directory or additional read path is required.
-From the repository root with GCC 15.2 and Bash, build in a fresh directory
-outside the checkout. The source revision pins the build tools and dependencies
-through DEPS. Retain the source licences and all third-party notices for this
+The source revision pins the build tools and dependencies through DEPS.
+Retain the source licences and all third-party notices for this
 configuration. Include the C runtime and compiler runtime in any redistribution
 review. This recipe is for local testing only.
 
+[The Makefile](Makefile) fetches the sources at their pins, builds the archives
+and links the worker. The recipe was checked with GCC 15.2. It needs Bash, GNU
+make, Git, curl and Python 3. The sources and the build output take about 6 GB
+in `target/pdfium/src`, which later links don't read. From the repository root:
+
 ```bash
-set -euo pipefail
-tmp=$(mktemp -d)
-src=$tmp/pdfium
-(
-    cd "$tmp"
-    git clone https://chromium.googlesource.com/chromium/tools/depot_tools.git
-    git -C depot_tools checkout --detach f16280dcfa3b87960a46ddd57f019f0f6a66c683
-    export PATH="$tmp/depot_tools:$PATH" DEPOT_TOOLS_UPDATE=0
-    gclient config --custom-var checkout_configuration=minimal --unmanaged https://pdfium.googlesource.com/pdfium.git
-    rev=5f9b5daac01fad24c0d6604d120922ce10a7b910
-    gclient sync --no-history --revision pdfium@"$rev"
-    cd "$src"
-    test "$(git rev-parse HEAD)" = "$rev"
-    buildtools/linux64/gn gen out/Static --args='use_glib=false use_siso=false is_debug=false treat_warnings_as_errors=false is_component_build=false pdf_is_standalone=true pdf_is_complete_lib=true pdf_use_partition_alloc=false pdf_enable_v8=false pdf_enable_xfa=false pdf_use_skia=false symbol_level=0'
-    third_party/ninja/ninja -C out/Static -j4 pdfium libc++ libc++abi
-)
-obj=$src/out/Static/obj
-mkdir -p target
-cc -B"$src/third_party/llvm-build/Release+Asserts/bin/" -fuse-ld=lld -Wl,--threads=2 \
-    -I"$src/public" -O2 -Wall -Wextra -Werror -std=c11 -static pdf/worker.c pdf/frames.c \
-    "$obj/libpdfium.a" "$obj/buildtools/third_party/libc++/libc++.a" \
-    "$obj/buildtools/third_party/libc++abi/libc++abi.a" -lm -pthread -o target/pdf
-chmod 0555 target/pdf
+make -f pdf/Makefile target/pdf
 readelf -l -d target/pdf
 sha256sum target/pdf
 ```

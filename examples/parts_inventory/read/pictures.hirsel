@@ -1,0 +1,168 @@
+//! Parts of photos, and any rendered picture, as a JPEG. A JPEG photo is read in this process, a
+//! HEIC photo by a program of its own.
+
+const WHO: String = "HEIC reader"
+
+pub fn area(crop: parts.readers.Crop) -> image_core.image.Region {
+    image_core.image.Region(
+        left: float.from_int(crop.left),
+        top: float.from_int(crop.top),
+        right: float.from_int(crop.right),
+        bottom: float.from_int(crop.bottom),
+    )
+}
+
+pub fn whole(raster: View[image_core.image.Raster]) -> image_core.image.Rect {
+    image_core.image.Rect(x: 0, y: 0, width: raster.width, height: raster.height)
+}
+
+fn blamed(take e: image_core.image.Error) -> attempt.Fault {
+    File(parts.photos.final(take e))
+}
+
+pub fn shot(
+    raster: View[image_core.image.Raster],
+    part: image_core.image.Rect,
+    quality: u8,
+) -> Result[parts.readers.Shot, attempt.Fault] {
+    let mut jpeg: Bytes = list.new()
+    image_core.image.encode_jpeg(mut jpeg, raster, part, quality, parts.photos.limits()) ?=> blamed
+    Ok(parts.readers.Shot(jpeg: take jpeg, width: part.width, height: part.height))
+}
+
+fn stored_photo(
+    content: Bytes,
+    crop: parts.readers.Crop,
+    output: parts.readers.Output,
+) -> Result[parts.readers.Shot, attempt.Fault] {
+    let any = image_core.image.Size(width: 65535, height: 65535)
+    let shown = image_core.photo.photo(content, PhotoRegion(area(crop)), any, parts.photos.limits())
+        ?=> blamed
+    let raster = view shown.rendered.raster
+    shot(raster, whole(raster), output.quality)
+}
+
+fn budget(b: image_heif.heic.Budget) -> String {
+    match b {
+        InputBytes => "input bytes",
+        Frames => "requests",
+        RequestBytes => "request bytes",
+        ReplyBytes => "reply bytes",
+        VisitedBytes => "visited bytes",
+        Pixels => "pixels",
+    }
+}
+
+fn refused(take why: image_heif.heic.Refusal) -> attempt.Fault {
+    match take why {
+        Damaged => File(Damaged),
+        Unsupported => File(Unsupported("HEIC")),
+        Avif => File(Unsupported("AVIF")),
+        Sequence => File(Unsupported("image sequence")),
+        Depth => File(Unsupported("color depth")),
+        NativeLimit => File(TooLarge),
+        Colour => File(Unsupported("color")),
+        Premultiplied => File(Unsupported("premultiplied alpha")),
+        Limit(which, allowed, asked) => File(OverLimit(name: budget(which), allowed, asked)),
+        Image(take e) => blamed(take e),
+        // Another build of the program would read the same file.
+        MissingDecoder => Attempt("the \(WHO) has no decoder"),
+        DecoderMismatch(build) => Attempt("the \(WHO) is another build: \(build)"),
+    }
+}
+
+fn sorted(take e: image_heif.heic.Error) -> attempt.Fault {
+    match take e {
+        Final(take why) => refused(take why),
+        Passing(Protocol) => Attempt("the \(WHO) broke its protocol"),
+        Passing(Allocation) => Attempt("the \(WHO) ran out of memory"),
+        Passing(Internal) => Attempt("the \(WHO) failed inside"),
+        Session(why) => attempt.session(WHO, why),
+        LauncherArguments => attempt.isolation(WHO, BadArguments),
+        IsolationUnavailable => attempt.isolation(WHO, Unavailable),
+        HelperStart => attempt.isolation(WHO, NoStart),
+        NotConfined => attempt.isolation(WHO, Unconfined),
+        Unconfirmed => Attempt("nobody saw the \(WHO) end"),
+    }
+}
+
+/// The upright photo in full: the program has no request for a part.
+fn decoded(
+    mut r: attempt.Reader,
+    content: Bytes,
+) -> Result[image_core.image.Rendered, attempt.Fault] waits {
+    let Some(launcher) = r.settings.heic else {
+        return Error(Attempt("no \(WHO) is installed"))
+    }
+    let image = parts.photos.limits()
+    let limits = image_heif.heic.Limits(
+        image,
+        frames: 3,
+        request_bytes: image.max_bytes + 4096,
+        reply_bytes: 4 * image.max_pixels + 4096,
+        visited_bytes: 16 * image.max_bytes,
+    )
+    let deadline = attempt.deadline(r)
+    let image_heif.heic.Outcome(
+        picture: take picture,
+        finish: take finish,
+    ) = image_heif.heic.decode(r.tasks, r.programs, r.clock, deadline, content, limits, launcher)
+    let end: Result[(), attempt.Fault] = match take finish {
+        Ok(()) => Ok(()),
+        Error(take e) => Error(sorted(take e)),
+    }
+    attempt.closed(mut r, take end)
+    match take picture {
+        Ok(take picture) => Ok(take picture),
+        Error(take e) => Error(sorted(take e)),
+    }
+}
+
+fn heic_by() -> String {
+    "\(image_heif.heic.decoder()) \(image_heif.heic.version()), \(parts.photos.REVISION)"
+}
+
+/// The size of the upright photo.
+pub fn size(
+    mut r: attempt.Reader,
+    content: Bytes,
+) -> Result[parts.readers.Answer[parts.readers.Size], parts.readers.Passing] waits {
+    if !parts.photos.heif(content) {
+        return Ok(parts.photos.size(content))
+    }
+    attempt.going(r)?
+    let got: Result[parts.readers.Size, attempt.Fault] = match decoded(mut r, content) {
+        Ok(take all) => Ok(parts.readers.Size(width: all.raster.width, height: all.raster.height)),
+        Error(take e) => Error(take e),
+    }
+    attempt.answered(mut r, heic_by(), take got)
+}
+
+fn part(
+    all: image_core.image.Rendered,
+    crop: parts.readers.Crop,
+    output: parts.readers.Output,
+) -> Result[parts.readers.Shot, attempt.Fault] {
+    let size = image_core.image.Size(width: all.raster.width, height: all.raster.height)
+    let rect = image_core.image.region_rect(size, area(crop)) ?=> blamed
+    shot(view all.raster, rect, output.quality)
+}
+
+/// A part of the upright photo as a JPEG.
+pub fn render(
+    mut r: attempt.Reader,
+    content: Bytes,
+    crop: parts.readers.Crop,
+    output: parts.readers.Output,
+) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] waits {
+    attempt.going(r)?
+    if !parts.photos.heif(content) {
+        let got = stored_photo(content, crop, output)
+        return attempt.answered(mut r, string.from(parts.photos.REVISION), take got)
+    }
+    let got: Result[parts.readers.Shot, attempt.Fault] = match decoded(mut r, content) {
+        Ok(take all) => part(all, crop, output),
+        Error(take e) => Error(take e),
+    }
+    attempt.answered(mut r, heic_by(), take got)
+}

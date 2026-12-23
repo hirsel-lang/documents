@@ -1,0 +1,16 @@
+{
+  "id": "scripted-2",
+  "object": "chat.completion",
+  "created": 2,
+  "model": "scripted",
+  "choices": [
+    {
+      "index": 0,
+      "finish_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "{\"unit\":\"kg\",\"parts\":[{\"name\":\"Brass hinge\",\"amountHundredths\":1860,\"evidence\":[\"F1:p3\",\"W1:Count!F42\"]}]}"
+      }
+    }
+  ]
+}

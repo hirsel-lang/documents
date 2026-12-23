@@ -1,0 +1,266 @@
+//! Stands outside the job's process: starts it, answers what it asks for, writes that down, counts
+//! the starts of the readers' programs, and ends the process with SIGKILL.
+
+pub type World {
+    /// `step` has the door before the isolation launcher, `deployed` starts the launcher itself.
+    program: String,
+    /// The readers it was built to start.
+    readers: String,
+    inputs: Inputs,
+    model: List[wire.Model],
+    late: Option[wire.Model],
+    hold: Option[String],
+    seen: List[String],
+    /// Paid requests over all processes, also those that got no answer.
+    paid: u64,
+    bodies: List[Bytes]
+}
+
+type Watched {
+    proc: Proc,
+    input: WriteHalf,
+    out: ReadHalf,
+    buf: Bytes
+}
+
+pub fn world(d: Dir, take model: List[wire.Model]) -> World waits {
+    World(
+        program: string.from("step"),
+        readers: string.from("pdf"),
+        inputs: inputs(d),
+        model: take model,
+        late: None,
+        hold: None,
+        seen: list.new(),
+        paid: 0,
+        bodies: list.new(),
+    )
+}
+
+fn launch(x: Exec, program: String, args: List[String], talk: bool) -> Spawned waits {
+    let mut words: List[Bytes] = list.new()
+    for a in args {
+        list.push(mut words, string.into_bytes(clone(a)))
+    }
+    result
+        .unwrap(std.process.spawn(
+        x,
+        Launch(
+            program: string.from(program),
+            args: take words,
+            env: [],
+            dir: "state",
+            path: "",
+            io: Streams(
+                stdin: if talk {
+                    Piped
+                } else {
+                    Discard
+                },
+                stdout: Piped,
+                stderr: Discard,
+            ),
+        ),
+    ))
+}
+
+fn watched(mut w: World, x: Exec, program: String, args: List[String]) -> (Watched, String) waits {
+    let Spawned(take proc, take input, take out, _) = launch(x, program, args, true)
+    let mut p = Watched(
+        proc: take proc,
+        input: option.unwrap(take input),
+        out: option.unwrap(take out),
+        buf: list.new(),
+    )
+    let said = option.unwrap(listen(mut w, mut p))
+    w.seen = list.new()
+    (take p, take said)
+}
+
+/// The job process with its readers.
+fn reading(mut w: World, x: Exec, name: String, how: String) -> (Watched, String) waits {
+    let policy = if w.program == "step" {
+        "door"
+    } else {
+        "job"
+    }
+    let policy = "--hirsel-exec=target/parts/\(policy).hdata \(w.readers)"
+    let program = clone(w.program)
+    watched(mut w, x, program, [take policy, string.from(name), string.from(how)])
+}
+
+fn begin(mut w: World, x: Exec, name: String) -> (Watched, String) waits {
+    let _ = output(x, "door", ["open", string.from(name)])
+    reading(mut w, x, name, "new")
+}
+
+/// The job goes on in a program that has no decoder and may start nothing.
+fn resumed(mut w: World, x: Exec, name: String) -> (Watched, String) waits {
+    watched(mut w, x, "resume", [string.from(name), "old"])
+}
+
+/// The same job under the program with its other effects.
+fn errands(mut w: World, x: Exec, name: String) -> (Watched, String) waits {
+    watched(mut w, x, "errand", [string.from(name)])
+}
+
+/// How often a reader's program was started for this job, over all processes.
+fn starts(x: Exec, name: String) -> String waits {
+    output(x, "door", ["starts", string.from(name)])
+}
+
+/// `OPERATION:BYTES` of every request that the last started program was sent.
+fn requests(x: Exec, name: String) -> String waits {
+    output(x, "door", ["heard", string.from(name)])
+}
+
+fn send(mut p: Watched, take down: wire.Down) waits {
+    let b = wire.frame(down)
+    let mut sent = 0u64
+    while sent < list.len(b) {
+        let rest = list.slice(b, sent, list.len(b))
+        sent += result.unwrap(host.send_pair(mut p.input, rest, [], Never))
+    }
+}
+
+fn content_of(w: World, digest: Inline[u8, 32]) -> Bytes {
+    if std.sha256.hash(w.inputs.document) == digest {
+        return clone(w.inputs.document)
+    }
+    if std.sha256.hash(w.inputs.photo) == digest {
+        return clone(w.inputs.photo)
+    }
+    assert(std.sha256.hash(w.inputs.workbook) == digest, "no such file")
+    clone(w.inputs.workbook)
+}
+
+/// What the watched process gets: the reader's name and its answer.
+fn told_by[T: codec](take got: Result[parts.readers.Answer[T], parts.readers.Passing]) -> Bytes {
+    let parts.readers.Answer(by: take by, got: take got) = result.unwrap(take got)
+    wire.encoded((take by, take got))
+}
+
+fn answer(mut w: World, name: String, input: Bytes) -> Bytes waits {
+    if name == "files" {
+        let files: List[
+            (Bytes, Option[String]),
+        ] = [
+            (clone(w.inputs.document), None),
+            (clone(w.inputs.photo), None),
+            (clone(w.inputs.workbook), Some("Count")),
+        ]
+        return wire.encoded(files)
+    }
+    if name == "prompt" {
+        return wire.encoded(string.from(PROMPT))
+    }
+    if name == "sheets" {
+        let b = content_of(w, option.unwrap(wire.value(input)))
+        return told_by(Ok(parts.sheets.names(b)))
+    }
+    if name == "cells" {
+        let asked: Option[(Inline[u8, 32], String, workbook.Region)] = wire.value(input)
+        let (digest, sheet, area) = option.unwrap(asked)
+        let b = content_of(w, digest)
+        return told_by(Ok(parts.sheets.read(b, sheet, area)))
+    }
+    if name == "model" || name == "poll" {
+        list.push(mut w.bodies, clone(input))
+        return wire.encoded(list.remove(mut w.model, 0))
+    }
+    if name == "late" {
+        return wire.encoded(option.unwrap(clone(w.late)))
+    }
+    if name == "act" {
+        return wire.encoded("value of \(string.lossy_utf8(input))")
+    }
+    fail("asked for \(name)")
+}
+
+/// What the process says next, after answering all it asks. None when it asks for `hold`: that
+/// call is written down and never answered.
+fn listen(mut w: World, mut p: Watched) -> Option[String] waits {
+    loop {
+        while wire.lacking(p.buf) != 0 {
+            let short = wire.lacking(p.buf)
+            list.reserve(mut p.buf, short)
+            let n = result.unwrap(host.recv_bounded(mut p.out, mut p.buf, short, Never))
+            assert(n != 0, "the process ended by itself")
+        }
+        let up: Option[wire.Up] = wire.unframe(mut p.buf)
+        match option.unwrap(up) {
+            Said(take words) => return Some(take words),
+            Call(name: take name, input: take input) => {
+                list.push(
+                    mut w.seen,
+                    if name == "act" || name == "poll" {
+                        "\(name) \(string.lossy_utf8(input))"
+                    } else {
+                        clone(name)
+                    },
+                )
+                if name == "model" {
+                    w.paid += 1
+                }
+                if w.hold == Some(clone(name)) {
+                    w.hold = None
+                    return None
+                }
+                let b = answer(mut w, name, input)
+                send(mut p, Answer(take b))
+            },
+        }
+    }
+}
+
+fn tell(mut w: World, mut p: Watched, words: String) -> Option[String] waits {
+    send(mut p, Do(string.from(words)))
+    listen(mut w, mut p)
+}
+
+fn told(mut w: World, mut p: Watched, words: String) -> String waits {
+    option.unwrap(tell(mut w, mut p, words))
+}
+
+fn kill(take p: Watched) waits {
+    let mut p = take p
+    result.unwrap(std.process.kill(mut p.proc))
+    // The pipes stay open until here: a process that sees its input end stops by itself.
+    match result.unwrap(std.process.wait(mut p.proc, Never)) {
+        Signalled(9) => (),
+        Signalled(n) => fail("the process ended by signal \(n), not by the kill"),
+        Exited(code) => fail("the process ended by itself with \(code)"),
+    }
+}
+
+/// Everything that a program says until it ends well.
+fn output(x: Exec, program: String, args: List[String]) -> String waits {
+    let Spawned(take proc, _, take out, _) = launch(x, program, args, false)
+    let mut proc = take proc
+    let mut out = option.unwrap(take out)
+    let mut all: Bytes = list.new()
+    loop {
+        list.reserve(mut all, 4096)
+        if result.unwrap(host.recv_bounded(mut out, mut all, 4096, Never)) == 0 {
+            break
+        }
+    }
+    let Exited(0) = result.unwrap(std.process.wait(mut proc, Never)) else {
+        fail("\(program) refuses")
+    }
+    string.lossy_utf8(all)
+}
+
+fn replayed(x: Exec, name: String) -> String waits {
+    output(x, "replay", [string.from(name)])
+}
+
+fn wipe(x: Exec, name: String) waits {
+    let _ = output(x, "door", ["wipe", string.from(name)])
+}
+
+pub fn fresh(r: Random, name: String) -> String {
+    let mut b: Bytes = list.with_capacity(8)
+    host.random(r, mut b)
+    "\(name)-\(std.hex.encode(b))"
+}

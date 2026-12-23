@@ -1,0 +1,696 @@
+//! One job on disk. After an `Error`, load it again: memory may be ahead of what was kept.
+
+pub type Error = Store(store.Error) | Stopped | JobExists | NoJob | Damaged(String)
+
+type JobRow: codec + send {
+    limits: job.Limits,
+    output: readers.Output,
+    prompt: String,
+    max_output: u64,
+    generation: u64
+}
+
+type SourceRow: codec + send {
+    handle: job.Handle,
+    digest: Inline[u8, 32],
+    facts: job.Facts,
+    read_by: String
+}
+
+type Kept: codec + send =
+    Picture(digest: Inline[u8, 32], width: u32, height: u32)
+    | Block(cells.Block)
+    | Refused(tools.Refusal)
+
+type AnswerRow: codec + send {
+    ask: Option[tools.Ask],
+    by: Option[String],
+    answer: Kept
+}
+
+type Tables: shareable + send {
+    job: store.Table[u64, JobRow],
+    sources: store.Table[u64, SourceRow],
+    turns: store.Table[u64, Bytes],
+    answers: store.Table[(u64, u64), AnswerRow],
+    files: store.Blobs[Inline[u8, 32]],
+    effects: effects.Rows
+}
+
+const CHUNK: u64 = 262144
+
+pub opaque type Disk {
+    db: store.Db,
+    tables: Tables
+}
+
+/// `generation` counts the processes that have held the job. `open` is a turn whose reply or
+/// answers are missing, `last` the one that ended the conversation.
+pub type State: send {
+    job: job.Job,
+    prompt: String,
+    max_output: u64,
+    generation: u64,
+    done: List[turn.Turn],
+    open: Option[turn.Turn],
+    last: Option[turn.Turn]
+}
+
+pub type Asking: send =
+    Send(Bytes)
+    | Poll(String)
+    | Blocked(llm.turns.Recovery, List[llm.turns.Bill])
+    | Differs(llm.turns.Error)
+    | Unfit(llm.route.Refused)
+    | CallsOpen
+    | Cancelled(List[llm.turns.Bill])
+    | Finished
+
+/// After `Rejected` and `Interrupted` nothing asks again by itself. `Billed`: the turn had ended,
+/// so only the reply's bill is kept.
+pub type Heard: key = Opened | Final | Rejected(llm.turns.Error) | Interrupted | Billed | Stale
+
+pub type Stop = Turn(turn.Stop) | Kept(Error)
+
+fn schema(mut d: store.Declare) -> Result[Tables, store.Error] {
+    let jobs: store.TableDecl[u64, JobRow] = store.declare_table(mut d, "job")?
+    let sources: store.TableDecl[u64, SourceRow] = store.declare_table(mut d, "sources")?
+    let turns: store.TableDecl[u64, Bytes] = store.declare_table(mut d, "turns")?
+    let answers: store.TableDecl[(u64, u64), AnswerRow] = store.declare_table(mut d, "answers")?
+    let digests: std.codec.Key[Inline[u8, 32]] = std.codec.key_of()
+    Ok(Tables(
+        job: store.finish(mut d, take jobs)?,
+        sources: store.finish(mut d, take sources)?,
+        turns: store.finish(mut d, take turns)?,
+        answers: store.finish(mut d, take answers)?,
+        files: store.declare_blobs(
+            mut d,
+            "files",
+            take digests,
+            store.BlobLimits(chunk: int.narrow(CHUNK), max: 26214400),
+        )?,
+        effects: effects.declare(mut d)?,
+    ))
+}
+
+pub fn attach(take db: store.Db) -> Result[Disk, Error] waits {
+    let mut db = take db
+    let tables = store.bind_declaration(mut db, Migrate, schema) ?=> Store
+    Ok(Disk(db: take db, tables: take tables))
+}
+
+pub fn close(take d: Disk) -> Result[(), Error] waits {
+    let Disk(db: take db, ..) = take d
+    store.close(take db) ?=> Store
+    Ok(())
+}
+
+/// On disk before it returns.
+fn commit[E: inert, R](
+    mut db: store.Db,
+    env: E,
+    body: fn(mut store.Tx, E) -> Result[R, Error],
+) -> Result[R, Error] waits {
+    match store.run(mut db, None, env, body) ?=> Store {
+        Committed(take done) => {
+            let store.Done(value: take value, ticket: ticket, ..) = take done
+            store.durable(mut db, ticket) ?=> Store
+            Ok(take value)
+        },
+        Aborted(take undone) => {
+            let store.Undone(value: take why, ..) = take undone
+            Error(take why)
+        },
+        _ => Error(Stopped),
+    }
+}
+
+/// Stages the bytes; only an attach makes them part of the job.
+fn upload(mut d: Disk, data: Bytes) -> Result[store.BlobUpload, Error] waits {
+    let files = clone(d.tables.files)
+    let u = commit(
+        mut d.db,
+        clone(files),
+        fn(
+            mut tx: store.Tx,
+            files: store.Blobs[Inline[u8, 32]],
+        ) -> Result[store.BlobUpload, Error] {
+            Ok(store.blob_begin(mut tx, files) ?=> Store)
+        },
+    )?
+    let mut at = 0u64
+    while at < list.len(data) {
+        let end = std.order.min(at + CHUNK, list.len(data))
+        let mut part: Bytes = list.with_capacity(end - at)
+        list.append(mut part, list.slice(data, at, end))
+        commit(
+            mut d.db,
+            (clone(files), u, take part),
+            fn(
+                mut tx: store.Tx,
+                e: (store.Blobs[Inline[u8, 32]], store.BlobUpload, Bytes),
+            ) -> Result[(), Error] {
+                let _ = store.blob_append(mut tx, e.0, e.1, e.2) ?=> Store
+                Ok(())
+            },
+        )?
+        at = end
+    }
+    Ok(u)
+}
+
+fn attached(
+    tx: store.Tx,
+    files: store.Blobs[Inline[u8, 32]],
+    digest: Inline[u8, 32],
+) -> Result[Bytes, Error] {
+    let Some(info) = store.blob_stat(tx, files, digest) ?=> Store else {
+        return Error(Damaged("a file is missing"))
+    }
+    let mut out: Bytes = list.with_capacity(info.size)
+    for n in 0u64 .. info.chunks {
+        let Some(part) = store.blob_chunk(tx, files, info, n) ?=> Store else {
+            return Error(Damaged("a file is short"))
+        }
+        list.append(mut out, part)
+    }
+    if std.sha256.hash(out) != digest {
+        return Error(Damaged("a file differs from its digest"))
+    }
+    Ok(out)
+}
+
+/// The job exists once its last file does.
+pub fn create(mut d: Disk, j: job.Job, prompt: String, max_output: u64) -> Result[(), Error] waits {
+    let mut files: List[(SourceRow, store.BlobUpload)] = list.new()
+    for s in j.sources {
+        let u = upload(mut d, s.content)?
+        list.push(
+            mut files,
+            (
+                SourceRow(
+                    handle: s.handle,
+                    digest: s.digest,
+                    facts: clone(s.facts),
+                    read_by: string.from(s.read_by),
+                ),
+                u,
+            ),
+        )
+    }
+    let row = JobRow(
+        limits: clone(j.limits),
+        output: j.output,
+        prompt: string.from(prompt),
+        max_output,
+        generation: 0,
+    )
+    let tables = clone(d.tables)
+    commit(
+        mut d.db,
+        (take tables, take row, take files),
+        fn(
+            mut tx: store.Tx,
+            e: (Tables, JobRow, List[(SourceRow, store.BlobUpload)]),
+        ) -> Result[(), Error] {
+            let t = view e.0
+            if option.is_some(store.fetch(tx, t.job, 0) ?=> Store) {
+                return Error(JobExists)
+            }
+            store.put(mut tx, t.job, 0, e.1) ?=> Store
+            for i in 0u64 .. list.len(e.2) {
+                let _ = store.blob_attach(mut tx, t.files, e.2[i].0.digest, e.2[i].1) ?=> Store
+                store.put(mut tx, t.sources, i, e.2[i].0) ?=> Store
+            }
+            Ok(())
+        },
+    )
+}
+
+fn read(mut tx: store.Tx, e: (Tables, bool)) -> Result[Option[State], Error] {
+    let t = view e.0
+    let Some(take row) = store.fetch(tx, t.job, 0) ?=> Store else {
+        return Ok(None)
+    }
+    let mut row = take row
+    if e.1 {
+        row.generation += 1
+        store.put(mut tx, t.job, 0, row) ?=> Store
+    }
+    let mut sources: List[job.Source] = list.new()
+    while true {
+        let Some(take s) = store.fetch(tx, t.sources, list.len(sources)) ?=> Store else {
+            break
+        }
+        list.push(
+            mut sources,
+            job.Source(
+                handle: s.handle,
+                digest: s.digest,
+                content: attached(tx, t.files, s.digest)?,
+                facts: clone(s.facts),
+                read_by: string.from(s.read_by),
+            ),
+        )
+    }
+    let mut s = State(
+        job: job.Job(sources: take sources, limits: clone(row.limits), output: row.output),
+        prompt: string.from(row.prompt),
+        max_output: row.max_output,
+        generation: row.generation,
+        done: list.new(),
+        open: None,
+        last: None,
+    )
+    for n in 0u64 .. 18446744073709551615 {
+        let Some(take kept) = store.fetch(tx, t.turns, n) ?=> Store else {
+            break
+        }
+        if option.is_some(s.open) || option.is_some(s.last) {
+            return Error(Damaged("a turn follows an open one"))
+        }
+        let done = answers(tx, t, n)?
+        let mut got = turn.restored(s.job, s.done, kept, take done)
+            ?=> |_| Damaged("a kept turn is not acceptable")
+        let answered = list.len(turn.calls(got)) - list.len(turn.pending(got))
+        if answered != list.len(got.done) {
+            return Error(Damaged("an answer and its record differ"))
+        }
+        let phase = turn.phase(got)
+        if e.1 && phase != Answered && phase != Last {
+            turn.claim(mut got, row.generation)
+            store.put(mut tx, t.turns, n, turn.kept(got)) ?=> Store
+        }
+        place(mut s, take got)
+    }
+    Ok(Some(take s))
+}
+
+fn place(mut s: State, take t: turn.Turn) {
+    s.open = None
+    match turn.phase(t) {
+        Answered => list.push(mut s.done, take t),
+        Last => {
+            s.last = Some(take t)
+        },
+        _ => {
+            s.open = Some(take t)
+        },
+    }
+}
+
+fn answers(tx: store.Tx, t: Tables, n: u64) -> Result[List[turn.Done], Error] {
+    let mut done: List[turn.Done] = list.new()
+    while true {
+        let Some(take a) = store.fetch(tx, t.answers, (n, list.len(done))) ?=> Store else {
+            break
+        }
+        let answer: turn.Answer = match a.answer {
+            Picture(
+                digest: digest,
+                width: width,
+                height: height,
+            ) => Picture(readers.Shot(jpeg: attached(tx, t.files, digest)?, width, height)),
+            Block(found) => Block(clone(found)),
+            Refused(why) => Refused(clone(why)),
+        }
+        list.push(mut done, turn.Done(ask: clone(a.ask), by: clone(a.by), answer: take answer))
+    }
+    Ok(take done)
+}
+
+/// Everything the job has, from disk alone. `claim` takes it over from any earlier process.
+pub fn load(mut d: Disk, claim: bool) -> Result[State, Error] waits {
+    let tables = clone(d.tables)
+    let Some(take s) = commit(mut d.db, (take tables, claim), read)? else {
+        return Error(NoJob)
+    }
+    if claim {
+        sweep(mut d)?
+    }
+    Ok(take s)
+}
+
+/// Removes files that a dead process staged and never attached.
+fn sweep(mut d: Disk) -> Result[(), Error] waits {
+    let files = clone(d.tables.files)
+    while commit(
+        mut d.db,
+        clone(files),
+        fn(mut tx: store.Tx, files: store.Blobs[Inline[u8, 32]]) -> Result[u64, Error] {
+            Ok(store.blob_sweep(mut tx, files, 18446744073709551615, 64) ?=> Store)
+        },
+    )?
+        != 0 {}
+    Ok(())
+}
+
+fn wished(
+    mut tx: store.Tx,
+    e: (Tables, u64, effects.Wish),
+) -> Result[Result[runner.triggers.Id, effects.Plan], Error] {
+    let Some(row) = store.fetch(tx, e.0.job, 0) ?=> Store else {
+        return Error(NoJob)
+    }
+    if row.generation != e.1 {
+        return Ok(Error(Stale))
+    }
+    match effects.asked(mut tx, e.0.effects, e.2) {
+        Ok(Some(id)) => Ok(Ok(id)),
+        Ok(None) => Ok(Error(Conflict)),
+        Error(Store(take why)) => Error(Store(take why)),
+        Error(_) => Error(Damaged("the effect record refuses it")),
+    }
+}
+
+/// Records the wish, sends it if the record allows that, and says what is known now.
+pub fn act(
+    take d: Disk,
+    s: State,
+    out: effects.Outside,
+    wish: effects.Wish,
+) -> (Disk, Result[effects.Plan, Error]) waits {
+    let mut d = take d
+    let tables = clone(d.tables)
+    let id = match commit(mut d.db, (clone(tables), s.generation, clone(wish)), wished) {
+        Ok(Ok(id)) => id,
+        Ok(Error(take no)) => return (take d, Ok(take no)),
+        Error(take why) => return (take d, Error(take why)),
+    }
+    match effects.plan(d.db, tables.effects, id) {
+        Ok(Some(take known)) => return (take d, Ok(take known)),
+        Ok(None) => {},
+        Error(take why) => return (take d, Error(Store(take why))),
+    }
+    let Disk(db: take db, tables: take kept) = take d
+    let (take db, take ran) = effects.serve(take db, tables.effects, out, wish)
+    let d = Disk(db: take db, tables: take kept)
+    if let Error(take why) = take ran {
+        return (take d, Error(Store(take why)))
+    }
+    match effects.plan(d.db, tables.effects, id) {
+        Ok(Some(take now)) => (take d, Ok(take now)),
+        Ok(None) => (take d, Ok(Reconcile)),
+        Error(take why) => (take d, Error(Store(take why))),
+    }
+}
+
+fn answer_row(d: turn.Done) -> AnswerRow {
+    AnswerRow(
+        ask: clone(d.ask),
+        by: clone(d.by),
+        answer: match d.answer {
+            Picture(
+                shot,
+            ) => Picture(
+                digest: std.sha256.hash(shot.jpeg),
+                width: shot.width,
+                height: shot.height,
+            ),
+            Block(found) => Block(clone(found)),
+            Refused(why) => Refused(clone(why)),
+        },
+    )
+}
+
+type Change: send {
+    generation: u64,
+    n: u64,
+    turn: Bytes,
+    answer: Option[(u64, AnswerRow)],
+    file: Option[(Inline[u8, 32], store.BlobUpload)]
+}
+
+/// Keeps a turn as it now is, with the answer and the file that came with the change. False
+/// when a later process holds the job.
+fn keep(
+    mut d: Disk,
+    generation: u64,
+    n: u64,
+    t: turn.Turn,
+    take answer: Option[(u64, AnswerRow)],
+    file: Option[Bytes],
+) -> Result[bool, Error] waits {
+    let staged = match file {
+        Some(b) => Some((std.sha256.hash(b), upload(mut d, b)?)),
+        None => None,
+    }
+    let tables = clone(d.tables)
+    commit(
+        mut d.db,
+        (
+            take tables,
+            Change(generation, n, turn: turn.kept(t), answer: take answer, file: take staged),
+        ),
+        fn(mut tx: store.Tx, e: (Tables, Change)) -> Result[bool, Error] {
+            let (t, c) = (view e.0, view e.1)
+            let Some(row) = store.fetch(tx, t.job, 0) ?=> Store else {
+                return Error(NoJob)
+            }
+            if row.generation != c.generation {
+                return Ok(false)
+            }
+            if let Some((digest, u)) = c.file {
+                let _ = store.blob_attach(mut tx, t.files, digest, u) ?=> Store
+            }
+            if let Some((at, answer)) = c.answer {
+                store.put(mut tx, t.answers, (c.n, at), answer) ?=> Store
+            }
+            store.put(mut tx, t.turns, c.n, c.turn) ?=> Store
+            Ok(true)
+        },
+    )
+}
+
+/// Answers the first open call and keeps the answer. None when no call is open.
+pub fn work[C](
+    mut d: Disk,
+    mut s: State,
+    mut r: readers.Readers[C],
+    approve: fn(String, tools.Ask) -> turn.Decision,
+) -> Result[Option[String], Stop] waits {
+    let Some(open) = s.open else {
+        return Ok(None)
+    }
+    if turn.phase(open) != Open {
+        return Ok(None)
+    }
+    let mut t = clone(open)
+    let n = list.len(s.done)
+    let at = list.len(t.done)
+    let id = clone(turn.pending(t)[0])
+    if turn.decide(s.job, s.done, mut t, s.generation, approve) ?=> Turn {
+        if !(keep(mut d, s.generation, n, t, None, None) ?=> Kept) {
+            return Error(Kept(Stopped))
+        }
+        turn.run(s.job, mut r, s.done, mut t, s.generation) ?=> Turn
+    }
+    let file = match t.done[at].answer {
+        Picture(shot) => Some(clone(shot.jpeg)),
+        _ => None,
+    }
+    let row = answer_row(t.done[at])
+    if !(keep(mut d, s.generation, n, t, Some((at, take row)), file) ?=> Kept) {
+        return Error(Kept(Stopped))
+    }
+    place(mut s, take t)
+    Ok(Some(take id))
+}
+
+/// The next request's body, the same for the same kept state. None while a call is open.
+pub fn body(s: State, turns: List[turn.Turn]) -> Option[Result[Bytes, llm.route.Refused]] {
+    let next = turn.request(s.prompt, turns, s.max_output)?
+    Some(
+        match llm.route.prepare(endpoint.route(), next, Whole, None) {
+            Ok(take whole) => Ok(clone(whole.body)),
+            Error(take why) => Error(take why),
+        },
+    )
+}
+
+fn current(s: State, whole: Bytes) -> turn.Turn {
+    match s.open {
+        Some(open) => clone(open),
+        None => turn.begin(s.job, s.done, whole, s.generation),
+    }
+}
+
+/// Ends a job that has not finished. `ask` gives its bill from then on.
+pub fn cancel(mut d: Disk, mut s: State) -> Result[(), Error] waits {
+    let next = if option.is_some(s.last) {
+        None
+    } else {
+        body(s, s.done)
+    }
+    let Some(Ok(whole)) = next else {
+        return Ok(())
+    }
+    let mut t = current(s, whole)
+    if result.is_err(turn.cancel(mut t, s.generation)) {
+        return Error(Stopped)
+    }
+    if !keep(mut d, s.generation, list.len(s.done), t, None, None)? {
+        return Error(Stopped)
+    }
+    place(mut s, take t)
+    Ok(())
+}
+
+/// Keeps the intent to pay for the next reply, then hands out its body once.
+pub fn ask(mut d: Disk, mut s: State) -> Result[Asking, Error] waits {
+    if option.is_some(s.last) {
+        return Ok(Finished)
+    }
+    let whole = match option.unwrap(body(s, s.done)) {
+        Ok(take whole) => take whole,
+        Error(take why) => return Ok(Unfit(take why)),
+    }
+    let mut t = current(s, whole)
+    if turn.phase(t) == Ended {
+        return Ok(Cancelled(turn.bills(t)))
+    }
+    if turn.phase(t) != Waiting {
+        return Ok(CallsOpen)
+    }
+    match turn.send(s.job, s.done, mut t, whole, s.generation) {
+        Ok(Prepare) => {
+            if !keep(mut d, s.generation, list.len(s.done), t, None, None)? {
+                return Error(Stopped)
+            }
+            place(mut s, take t)
+            Ok(Send(take whole))
+        },
+        Ok(Reconcile(Some(take id))) => Ok(Poll(take id)),
+        Ok(take plan) => Ok(Blocked(take plan, turn.bills(t))),
+        Error(take why) => Ok(Differs(take why)),
+    }
+}
+
+/// The endpoint will answer later, under this ID. False when a later process holds the job.
+pub fn accepted(
+    mut d: Disk,
+    mut s: State,
+    generation: u64,
+    id: String,
+) -> Result[bool, Error] waits {
+    let Some(open) = s.open else {
+        return Ok(false)
+    }
+    let mut t = clone(open)
+    let Some(Ok(whole)) = body(s, s.done) else {
+        return Ok(false)
+    }
+    if result.is_err(turn.accepted(s.job, s.done, mut t, whole, generation, id)) {
+        return Ok(false)
+    }
+    let kept = keep(mut d, generation, list.len(s.done), t, None, None)?
+    if kept {
+        place(mut s, take t)
+    }
+    Ok(kept)
+}
+
+/// What `got` makes of the turn; None when it is not for this turn. `asked` is the generation
+/// that waited for it.
+fn hear(
+    mut t: turn.Turn,
+    generation: u64,
+    asked: u64,
+    got: Result[llm.Reply, turn.Unread],
+    raw: Bytes,
+) -> Option[Heard] {
+    let paid = match got {
+        Ok(reply) => Some(llm.turns.receipt(reply)),
+        Error(unread) => clone(unread.paid),
+    }
+    let ended: Option[Heard] = match got {
+        Ok(reply) => match turn.heard(mut t, asked, reply, raw) {
+            Ok(_) => return Some(
+                if turn.phase(t) == Last {
+                    Final
+                } else {
+                    Opened
+                },
+            ),
+            Error(take why) => {
+                let kept = turn.unusable(mut t, asked, raw, why, paid)
+                if result.is_ok(kept) {
+                    Some(Rejected(take why))
+                } else {
+                    None
+                }
+            },
+        },
+        Error(unread) => if unread.whole {
+            if result.is_ok(turn.unusable(mut t, asked, raw, Invalid, paid)) {
+                Some(Rejected(Invalid))
+            } else {
+                None
+            }
+        } else if result.is_ok(turn.interrupted(mut t, asked, raw, paid)) {
+            Some(Interrupted)
+        } else {
+            None
+        },
+    }
+    if option.is_some(ended) {
+        return take ended
+    }
+    let Some(known) = paid else {
+        return None
+    }
+    result.ok(turn.billed(mut t, generation, asked, known))?
+    Some(Billed)
+}
+
+/// Keeps a reply with its bytes, or why it is no use, or only its bill. No call of it has run yet.
+pub fn heard(
+    mut d: Disk,
+    mut s: State,
+    asked: u64,
+    got: Result[llm.Reply, turn.Unread],
+    raw: Bytes,
+) -> Result[Heard, Error] waits {
+    let Some(open) = s.open else {
+        return Ok(Stale)
+    }
+    let mut t = clone(open)
+    let Some(take told) = hear(mut t, s.generation, asked, got, raw) else {
+        return Ok(Stale)
+    }
+    let file = if told == Billed {
+        None
+    } else {
+        Some(clone(raw))
+    }
+    if !keep(mut d, s.generation, list.len(s.done), t, None, file)? {
+        return Ok(Stale)
+    }
+    place(mut s, take t)
+    Ok(take told)
+}
+
+/// True when every request rebuilt from the kept state is the one that was sent.
+pub fn requests_agree(s: State) -> bool {
+    let mut before: List[turn.Turn] = list.new()
+    for t in s.done {
+        if !agrees(s, before, t) {
+            return false
+        }
+        list.push(mut before, clone(t))
+    }
+    match s.last {
+        Some(t) => agrees(s, before, t),
+        None => match s.open {
+            Some(t) => agrees(s, before, t),
+            None => true,
+        },
+    }
+}
+
+fn agrees(s: State, before: List[turn.Turn], t: turn.Turn) -> bool {
+    let Some(Ok(whole)) = body(s, before) else {
+        return false
+    }
+    turn.sent(s.job, before, t, whole)
+}

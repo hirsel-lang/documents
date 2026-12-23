@@ -1,0 +1,131 @@
+//! What a finished job says about itself, for a person.
+
+const SHOWN: String =
+    "Shown means the model was given a picture of that region. Nobody checked that the amount can be seen in it."
+
+fn area(c: readers.Crop) -> String {
+    "\(c.left),\(c.top),\(c.right),\(c.bottom)"
+}
+
+fn proof(mut out: String, unit: String, p: stock.Proof) {
+    let c = view p.cell
+    string.push(
+        mut out, "\(p.name): \(p.amount_hundredths) hundredths of a \(unit); \(c.call) \(c.sheet)!\(cells.name(c.label)) \(cells.name(c.amount)) = \(c.number) in \(std.hex.encode(bytebuf.view_inline(c.source, 0, 32)))",
+    )
+    if c.hidden {
+        string.push(mut out, ", hidden row")
+    }
+    for page in p.pages {
+        string.push(
+            mut out, "; \(page.call) shown p\(page.page)@\(area(page.crop)) as \(std.hex.encode(bytebuf.view_inline(page.jpeg, 0, 32))) from \(std.hex.encode(bytebuf.view_inline(page.source, 0, 32)))",
+        )
+        if page.confirmed {
+            string.push(mut out, ", amount also in the page's text")
+        }
+    }
+    string.push(mut out, "\n")
+}
+
+/// Who read each file at intake, and who answered each call. A refused call may have had no
+/// reader: then the job itself said no.
+fn readers_of(mut out: String, j: job.Job, turns: List[turn.Turn]) {
+    for s in j.sources {
+        string.push(mut out, "\(job.show(s.handle)) read by \(s.read_by)\n")
+    }
+    for t in turns {
+        let calls = turn.calls(t)
+        for i in 0u64 .. list.len(t.done) {
+            let id = view calls[i].id
+            let said = match t.done[i].answer {
+                Refused(why) => "refused as \(tools.code(why))",
+                _ => "answered",
+            }
+            let by = match t.done[i].by {
+                Some(name) => string.from(name),
+                None => "the job",
+            }
+            string.push(mut out, "\(id) \(said) by \(by)\n")
+        }
+    }
+}
+
+fn receipt(r: llm.turns.Receipt) -> String {
+    let stop = match r.provider.stop {
+        Some(word) => string.from(word),
+        None => "no stop reason",
+    }
+    let id = match r.provider.request_id {
+        Some(id) => "request \(id)",
+        None => "no request ID",
+    }
+    let used = match (r.usage.input, r.usage.output) {
+        (Some(i), Some(o)) => {
+            let read = match r.usage.cache_read {
+                Some(n) => ", \(n) from the cache",
+                None => "",
+            }
+            let written = match r.usage.cache_write {
+                Some(n) => ", \(n) into the cache",
+                None => "",
+            }
+            "\(i) tokens in\(read)\(written), \(o) out"
+        },
+        _ => "no usage",
+    }
+    "\(stop), \(id), \(used)"
+}
+
+/// What a turn's request has cost, as far as anyone said.
+pub fn bill(all: List[llm.turns.Bill]) -> String {
+    if list.len(all) == 0 {
+        return "not sent"
+    }
+    let mut out = ""
+    for b in all {
+        if out != "" {
+            string.push(mut out, "; ")
+        }
+        match b.billing {
+            Known(r) => string.push(mut out, receipt(r)),
+            UsageUnknown => string.push(mut out, "usage unknown"),
+            Waiting => string.push(mut out, "reply still to come"),
+        }
+    }
+    out
+}
+
+/// The bill of a turn with a reply, and the digest of the reply's kept bytes.
+fn replied(t: turn.Turn) -> String {
+    let whole = option.unwrap(llm.turns.record(t.state))
+    "\(bill(turn.bills(t))), \(whole.raw.digest)"
+}
+
+/// One line per amount with everything that stands behind it, or why the answer is refused; then
+/// who read and who replied.
+pub fn text(j: job.Job, turns: List[turn.Turn], last: turn.Turn) -> String {
+    let mut out = ""
+    let mut accepted = false
+    match stock.parse(turn.words(last)) {
+        Error(why) => string.push(mut out, "refused: \(tools.code(why))\n"),
+        Ok(m) => match stock.judge(j, turns, m) {
+            Error(no) => {
+                string.push(mut out, "refused: part \(no.part): \(stock.word(no.why))\n")
+            },
+            Ok(proofs) => {
+                accepted = true
+                for p in proofs {
+                    proof(mut out, m.unit, p)
+                }
+            },
+        },
+    }
+    readers_of(mut out, j, turns)
+    for i in 0u64 .. list.len(turns) {
+        string.push(mut out, "reply \(i + 1): \(replied(turns[i]))\n")
+    }
+    string.push(mut out, "reply \(list.len(turns) + 1): \(replied(last))\n")
+    if accepted {
+        string.push(mut out, SHOWN)
+    }
+    out
+}

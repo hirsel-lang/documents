@@ -1,5 +1,14 @@
 pkg_v1.Workspace(
     members: [
+        "examples/parts_inventory/door",
+        "examples/parts_inventory/errand",
+        "examples/parts_inventory/job",
+        "examples/parts_inventory/read",
+        "examples/parts_inventory/replay",
+        "examples/parts_inventory/resume",
+        "examples/parts_inventory/serve",
+        "examples/parts_inventory/step",
+        "examples/parts_inventory/wire",
         "packages/docx",
         "packages/docx/bench",
         "packages/numbers",

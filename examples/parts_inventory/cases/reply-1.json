@@ -1,0 +1,42 @@
+{
+  "id": "scripted-1",
+  "object": "chat.completion",
+  "created": 1,
+  "model": "scripted",
+  "choices": [
+    {
+      "index": 0,
+      "finish_reason": "tool_calls",
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "c1",
+            "type": "function",
+            "function": {
+              "name": "render",
+              "arguments": "{\"file\":\"F1\",\"page\":3,\"crop\":[55,10,100,50]}"
+            }
+          },
+          {
+            "id": "c2",
+            "type": "function",
+            "function": {
+              "name": "cells",
+              "arguments": "{\"file\":\"W1\",\"range\":\"C41:M43\"}"
+            }
+          },
+          {
+            "id": "c3",
+            "type": "function",
+            "function": {
+              "name": "render",
+              "arguments": "{\"file\":\"F1\",\"page\":4,\"crop\":[0,0,90,90]}"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

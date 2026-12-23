@@ -1,0 +1,176 @@
+//! The two tools a model may call, and what makes a call acceptable in this job.
+
+pub const RENDER: String =
+    "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"file\":{\"type\":\"string\"},\"page\":{\"type\":\"integer\",\"minimum\":1},\"crop\":{\"type\":\"array\",\"minItems\":4,\"maxItems\":4,\"items\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":100}}},\"required\":[\"file\",\"page\",\"crop\"]}"
+
+pub const CELLS: String =
+    "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"file\":{\"type\":\"string\"},\"range\":{\"type\":\"string\",\"pattern\":\"^[A-Z]{1,3}[1-9][0-9]{0,6}:[A-Z]{1,3}[1-9][0-9]{0,6}$\"}},\"required\":[\"file\",\"range\"]}"
+
+pub type Ask: key + codec + send =
+    Render(file: String, page: u32, crop: readers.Crop)
+    | Read(file: String, area: workbook.Region)
+
+pub type Refusal: key + codec + send =
+    NotJson
+    | Arguments(path: String, reason: String)
+    | UnknownTool(String)
+    | UnknownSource(String)
+    | WrongSource(String)
+    | MissingPage(u32)
+    | EmptyCrop
+    | EmptyRange
+    | OverBudget(name: String, allowed: u64, asked: u64)
+    | Declined(String)
+    | Unreadable(readers.Final)
+
+type RenderArguments: codec {
+    file: String,
+    page: u32,
+    crop: (u8, u8, u8, u8)
+}
+
+type CellArguments: codec {
+    file: String,
+    range: String
+}
+
+pub fn declared() -> List[llm.ToolDef] {
+    let mut out: List[llm.ToolDef] = list.new()
+    list.push(
+        mut out,
+        llm.ToolDef(
+            name: "render",
+            description: "Show a part of a page or photo. The crop is left, top, right and bottom in percent. A photo has only page 1.",
+            schema: string.from(RENDER),
+            strict: false,
+        ),
+    )
+    list.push(
+        mut out,
+        llm.ToolDef(
+            name: "cells",
+            description: "Read a range of the selected sheet, such as A1:F20. Cells that the file leaves out are not listed.",
+            schema: string.from(CELLS),
+            strict: false,
+        ),
+    )
+    out
+}
+
+/// Schema first, for the ranges; then the strict decoder, which also refuses a repeated member.
+pub fn strict[T: codec](schema: String, text: String, limit: u64) -> Result[T, Refusal] {
+    region r {
+        let document = result.unwrap(std.json.parse(r, schema))
+        let compiled = result.unwrap(jsonschema.compile(document, jsonschema.defaults()))
+        let value = std.json.parse(r, text) ?=> |_| NotJson
+        match jsonschema.check(compiled, value, None) {
+            Ok(_) => {},
+            Error(
+                Violation(path: take path, reason: take reason),
+            ) => return Error(Arguments(path: take path, reason: take reason)),
+            Error(Exceeded(_)) => return Error(OverBudget(name: "schema", allowed: 0, asked: 0)),
+        }
+    }
+    let format: std.json.Format[T] = result.unwrap(std.json.interop_with(RejectUnknown, CamelCase))
+    match std.json.from_string(format, text, limit) {
+        Ok(take value) => Ok(take value),
+        Error(Input(_, take path, _)) => Error(Arguments(path: take path, reason: "not accepted")),
+        Error(
+            _,
+        ) => Error(OverBudget(name: "arguments", allowed: limit, asked: string.byte_len(text))),
+    }
+}
+
+const ARGUMENT_BYTES: u64 = 65536
+
+fn render(j: job.Job, a: RenderArguments) -> Result[Ask, Refusal] {
+    let Some(source) = job.find(j, a.file) else {
+        return Error(UnknownSource(string.from(a.file)))
+    }
+    let pages = match source.facts {
+        Pages(pages) => list.len(pages),
+        Picture(_) => 1,
+        Sheets(..) => return Error(WrongSource(string.from(a.file))),
+    }
+    if int.widen(a.page) > pages {
+        return Error(MissingPage(a.page))
+    }
+    let (left, top, right, bottom) = a.crop
+    if left >= right || top >= bottom {
+        return Error(EmptyCrop)
+    }
+    Ok(Render(
+        file: string.from(a.file),
+        page: a.page,
+        crop: readers.Crop(left, top, right, bottom),
+    ))
+}
+
+fn read(j: job.Job, a: CellArguments) -> Result[Ask, Refusal] {
+    let Some(source) = job.find(j, a.file) else {
+        return Error(UnknownSource(string.from(a.file)))
+    }
+    let Sheets(..) = source.facts else {
+        return Error(WrongSource(string.from(a.file)))
+    }
+    let Ok(area) = workbook.area(a.range) else {
+        return Error(EmptyRange)
+    }
+    Ok(Read(file: string.from(a.file), area))
+}
+
+pub fn check(j: job.Job, name: String, arguments: String) -> Result[Ask, Refusal] {
+    if name == "render" {
+        let a: RenderArguments = strict(RENDER, arguments, ARGUMENT_BYTES)?
+        render(j, a)
+    } else if name == "cells" {
+        let a: CellArguments = strict(CELLS, arguments, ARGUMENT_BYTES)?
+        read(j, a)
+    } else {
+        Error(UnknownTool(string.from(name)))
+    }
+}
+
+/// The stable word the model gets for a refusal.
+pub fn code(r: Refusal) -> String {
+    string.from(
+        match r {
+            NotJson => "not-json",
+            Arguments(..) => "invalid-arguments",
+            UnknownTool(_) => "unknown-tool",
+            UnknownSource(_) => "unknown-source",
+            WrongSource(_) => "wrong-source",
+            MissingPage(_) => "missing-page",
+            EmptyCrop => "empty-crop",
+            EmptyRange => "empty-range",
+            OverBudget(..) => "over-budget",
+            Declined(_) => "declined",
+            Unreadable(_) => "unreadable",
+        },
+    )
+}
+
+pub fn refusal_text(r: Refusal) -> String {
+    let mut out = std.json.builder()
+    std.json.begin_object(mut out)
+    std.json.builder_field_str(mut out, "error", code(r))
+    match r {
+        MissingPage(page) => std.json.builder_field_u64(mut out, "page", int.widen(page)),
+        Arguments(path: path, reason: reason) => {
+            std.json.builder_field_str(mut out, "path", path)
+            std.json.builder_field_str(mut out, "reason", reason)
+        },
+        UnknownTool(name) => std.json.builder_field_str(mut out, "tool", name),
+        UnknownSource(name) => std.json.builder_field_str(mut out, "file", name),
+        WrongSource(name) => std.json.builder_field_str(mut out, "file", name),
+        OverBudget(name: name, allowed: allowed, asked: asked) => {
+            std.json.builder_field_str(mut out, "limit", name)
+            std.json.builder_field_u64(mut out, "allowed", allowed)
+            std.json.builder_field_u64(mut out, "asked", asked)
+        },
+        Declined(reason) => std.json.builder_field_str(mut out, "reason", reason),
+        _ => {},
+    }
+    std.json.end_object(mut out)
+    std.json.finish_builder(take out)
+}

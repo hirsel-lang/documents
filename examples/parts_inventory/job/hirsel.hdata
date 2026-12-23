@@ -1,0 +1,98 @@
+pkg_v1.Package(
+    name: "local/parts_inventory",
+    version: "1.0.0",
+    min_hirsel: "0.6.0",
+    charge: ChargeV1,
+    sources: [
+        ("source/job.hirsel", "job"),
+        ("source/cells.hirsel", "cells"),
+        ("source/amounts.hirsel", "amounts"),
+        ("source/readers.hirsel", "readers"),
+        ("source/sheets.hirsel", "sheets"),
+        ("source/photos.hirsel", "photos"),
+        ("source/tools.hirsel", "tools"),
+        ("source/endpoint.hirsel", "endpoint"),
+        ("source/turn.hirsel", "turn"),
+        ("source/stock.hirsel", "stock"),
+        ("source/effects.hirsel", "effects"),
+        ("source/state.hirsel", "state"),
+        ("source/report.hirsel", "report"),
+    ],
+    dependencies: [
+        (
+            "effect",
+            Published(
+                package: "hirsel.ai/effect",
+                major: 1,
+                root: "sha256:72f4409daa76f036c82f4d515e9b9716ed394db68b140630ac707b924500142f",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/durable",
+                    rev: "17e938b49538255fb2193aa54dcbfb80e289390c",
+                    dir: Some("effect"),
+                ),
+                authority: [Dir, Net, Clock, Secret],
+            ),
+        ),
+        (
+            "image_core",
+            Published(
+                package: "hirsel.ai/image_core",
+                major: 1,
+                root: "sha256:3bf0593c3167abc57e1f656da7172df495362736b1f5bdef6c468262ad1a59d6",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/codecs",
+                    rev: "f4b483dfd35ed71b38d447f06bb429c2a06ee085",
+                    dir: Some("image_core"),
+                ),
+                authority: [],
+            ),
+        ),
+        (
+            "jsonschema",
+            Published(
+                package: "hirsel.ai/jsonschema",
+                major: 1,
+                root: "sha256:8b827332c45f0055de360bb978b05bfbfb8b8b48c639215a97350d3c795674a4",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/jsonschema",
+                    rev: "0d2d323b85060c56fe7ddb27bd1defbe6e998c5a",
+                ),
+                authority: [],
+            ),
+        ),
+        (
+            "llm",
+            Published(
+                package: "hirsel.ai/llm",
+                major: 2,
+                root: "sha256:9322c67c6850e656791d05155397f781d449ba1994f3deb4ed7777c6ebd90689",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/llm",
+                    rev: "a869b4e12cbcfb159d46b743e8ce314c2f94fa37",
+                ),
+                authority: [Net, Clock, Secret],
+            ),
+        ),
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+        ("runner", Toolchain(package: "runner", major: 1, authority: [])),
+        ("store", Toolchain(package: "store", major: 1, authority: [])),
+        (
+            "workbook",
+            Path(
+                package: "hirsel.ai/workbook",
+                major: 1,
+                path: "../../../packages/workbook",
+                authority: [],
+            ),
+        ),
+        (
+            "xlsx",
+            Path(
+                package: "hirsel.ai/xlsx",
+                major: 1,
+                path: "../../../packages/xlsx",
+                authority: [],
+            ),
+        ),
+    ],
+)

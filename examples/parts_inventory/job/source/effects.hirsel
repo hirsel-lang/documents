@@ -1,0 +1,237 @@
+//! What a job asks outside that is no reader and no model, on `durable`'s effects. The runner
+//! here serves the job's own Store: no Place, no listener and no network.
+
+pub type Kind: key + codec + send = Read | Write
+
+/// One errand as it is asked for now.
+pub type Wish: codec + send {
+    id: String,
+    kind: Kind,
+    input: String
+}
+
+/// Kept when it is first asked for. `repeat_ms`: how long after that send it may be sent again.
+type Intent: codec + send {
+    id: String,
+    input: String,
+    repeat_ms: Option[u64]
+}
+
+/// Goes to whoever holds the way out. No reply: nobody knows whether it happened.
+pub type Errand: send {
+    id: String,
+    input: String,
+    key: Bytes,
+    reply: Sender[Bytes]
+}
+
+/// `Reconcile`: it may have happened, and nothing here may ask for it again.
+pub type Plan: key + codec + send = Return(Bytes) | Reconcile | Conflict | Stale
+
+type Asked: codec + send {
+    input: String,
+    effect: runner.triggers.Id
+}
+
+pub type Rows: shareable + send {
+    asked: store.Table[String, Asked],
+    steps: runner.steps.Tables,
+    triggers: runner.triggers.Tables
+}
+
+pub type Outside: send {
+    tasks: Tasks,
+    clock: Clock,
+    random: Random,
+    to: Sender[Errand]
+}
+
+type Seed: send {
+    to: Sender[Errand],
+    wish: Wish
+}
+
+type Grant: send {
+    to: Sender[Errand],
+    wish: Wish,
+    context: runner.TriggerContext
+}
+
+const HOUR_MS: u64 = 3600000
+
+const BYTES: u64 = 1048576
+
+pub fn declare(mut d: store.Declare) -> Result[Rows, store.Error] {
+    let asked: store.TableDecl[String, Asked] = store.declare_table(mut d, "asked")?
+    let triggers = runner.triggers.declare_tables(mut d)?
+    Ok(Rows(
+        asked: store.finish(mut d, take asked)?,
+        steps: runner.steps.declare_tables(mut d, clone(triggers))?,
+        triggers: take triggers,
+    ))
+}
+
+fn repeats(k: Kind) -> Option[u64] {
+    match k {
+        Read => Some(HOUR_MS),
+        Write => None,
+    }
+}
+
+fn command(id: String, input: String) -> effect.place.Command {
+    let format: std.json.Format[String] = result.unwrap(std.json.typed())
+    let to = effect.place.PlaceRef(place: "outside", operation: string.from(id))
+    result.unwrap(effect.place.command(take to, format, string.from(input)))
+}
+
+fn send(g: Seed, key: Bytes, take it: Intent) -> Option[Result[Bytes, ()]] waits {
+    let (reply, got): (Sender[Bytes], Receiver[Bytes]) = channel.new(1)
+    let Intent(id: take id, input: take input, ..) = take it
+    result
+        .ok(channel.send(
+        g.to,
+        Errand(id: take id, input: take input, key: clone(key), reply: take reply),
+    ))?
+    match channel.receive(got) {
+        Ok(take value) => Some(Ok(take value)),
+        Error(_) => None,
+    }
+}
+
+/// An unconfirmed errand stays parked, so the empty value never reaches the Store.
+fn attempt(g: Grant, _caller: runner.Caller, take it: Intent) -> Result[Bytes, Capacity] waits {
+    let again = if runner.triggers.is_first_attempt(runner.trigger_attempt(g.context)) {
+        None
+    } else {
+        effect.place.retry_horizon(
+            command(it.id, it.input),
+            it.repeat_ms,
+            command(g.wish.id, g.wish.input),
+            repeats(g.wish.kind),
+            it.id == g.wish.id,
+        )
+    }
+    let seed = Seed(to: channel.sender(g.to), wish: clone(g.wish))
+    match effect.deliver(g.context, seed, take it, code.describe(send), again) {
+        Ok(take value) => Ok(take value),
+        Error(_) => Ok(list.new()),
+    }
+}
+
+fn mint(s: Seed, _rows: Rows, ctx: runner.TriggerContext) -> Result[Grant, Capacity] {
+    Ok(Grant(
+        to: channel.sender(s.to),
+        wish: clone(s.wish),
+        context: runner.share_trigger_context(ctx),
+    ))
+}
+
+fn op() -> effect.Op[Intent] {
+    result.unwrap(effect.operation(code.describe(attempt)))
+}
+
+fn entries() -> runner.triggers.Entries {
+    let mut out = runner.triggers.empty_entries()
+    result.unwrap(effect.allow(mut out, op()))
+    take out
+}
+
+/// The effect of this ID, asked for at most once. None for another input under a used ID.
+pub fn asked(
+    mut tx: store.Tx,
+    rows: Rows,
+    wish: Wish,
+) -> Result[Option[runner.triggers.Id], runner.triggers.Error] {
+    if let Some(row) = store.fetch(tx, rows.asked, wish.id) ?=> Store {
+        return Ok(
+            if row.input == wish.input {
+                Some(row.effect)
+            } else {
+                None
+            },
+        )
+    }
+    let intent = Intent(id: clone(wish.id), input: clone(wish.input), repeat_ms: repeats(wish.kind))
+    let id = effect.emit(mut tx, rows.steps, entries(), op(), intent)?
+    store.put(mut tx, rows.asked, wish.id, Asked(input: clone(wish.input), effect: id)) ?=> Store
+    Ok(Some(id))
+}
+
+/// Serves what is due and hands the Store back.
+pub fn serve(
+    take db: store.Db,
+    rows: Rows,
+    out: Outside,
+    wish: Wish,
+) -> (store.Db, Result[u64, store.Error]) waits {
+    let running = runner.grant_task(
+        out.tasks,
+        rows,
+        runner.Grants(
+            attempt: Some(runner.Mint(
+                seed: Seed(to: channel.sender(out.to), wish: clone(wish)),
+                mint,
+                mint_bytes: 65536,
+                mint_steps: runner.DEFAULT_STEPS,
+            )),
+            call: None,
+            claim: None,
+            bind: None,
+        ),
+    )
+    let mut reg: runner.Registry[Grant, Rows] = runner.registry()
+    runner.use_trigger_tables(
+        mut reg,
+        fn(rows: Rows) -> runner.triggers.Tables {
+            clone(rows.triggers)
+        },
+    )
+    result.unwrap(runner.steps.register(
+        mut reg,
+        fn(rows: Rows) -> runner.steps.Tables {
+            clone(rows.steps)
+        },
+        BYTES,
+        runner.DEFAULT_STEPS,
+    ))
+    result.unwrap(runner.granted(mut reg, code.describe(attempt), BYTES, runner.DEFAULT_STEPS))
+    let mut noise: Bytes = list.with_capacity(16)
+    host.random(out.random, mut noise)
+    let ids = runner.trace_ids(list.word_le(noise, 0), list.word_le(noise, 8), 0)
+    let (
+        take db,
+        _,
+        take ran,
+    ) = runner.run_due_triggers(
+        take db,
+        take reg,
+        rows,
+        runner.TriggerConfig(entries: entries(), author: store.Caller(issuer: 0, subject: b"job")),
+        b"1",
+        out.clock,
+        out.tasks,
+        runner.grant_attempts_of(running),
+        runner.HeadTelemetry(t: None, ids),
+    )
+    runner.stop_grants(Some(take running))
+    (take db, take ran)
+}
+
+/// None while it still waits for its turn.
+pub fn plan(
+    db: store.Db,
+    rows: Rows,
+    id: runner.triggers.Id,
+) -> Result[Option[Plan], store.Error] waits {
+    let got = effect.status(store.reader(db)?, store.snapshot(db), rows.triggers, id)?
+    Ok(
+        match got {
+            Finished(Returned(raw)) => {
+                let value: Bytes = result.unwrap(std.codec.decode(std.codec.of(), raw))
+                Some(Return(take value))
+            },
+            Pending => None,
+            _ => Some(Reconcile),
+        },
+    )
+}

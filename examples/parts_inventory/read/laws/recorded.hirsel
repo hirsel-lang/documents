@@ -1,0 +1,290 @@
+//! The inputs, the recorded model replies and requests, and the real readers in this process.
+
+/// What the readers of these laws hold beside the readers of files.
+type Shelf {
+    eyes: attempt.Reader,
+    reads: u64,
+    fail_next: bool
+}
+
+/// What a law needs to start the PDF reader's program.
+type Rig: send {
+    tasks: Tasks,
+    clock: Clock,
+    programs: Exec
+}
+
+pub type Inputs {
+    document: Bytes,
+    photo: Bytes,
+    workbook: Bytes
+}
+
+pub fn content_bytes(d: Dir, name: String) -> Bytes waits {
+    let mut out: Bytes = list.new()
+    result.unwrap(std.file.read(d, mut out, "cases/\(name)"))
+    out
+}
+
+fn content(d: Dir, name: String) -> String waits {
+    let mut out = ""
+    result.unwrap(std.file.read_string(d, mut out, "cases/\(name)"))
+    out
+}
+
+fn inputs(d: Dir) -> Inputs waits {
+    Inputs(
+        document: content_bytes(d, "parts.pdf"),
+        photo: content_bytes(d, "label.jpg"),
+        workbook: content_bytes(d, "stock.xlsx"),
+    )
+}
+
+fn shelf(d: Dir, rig: Rig) -> Shelf waits {
+    let how = result.unwrap(settings.read(d, "target/state/readers.json"))
+    Shelf(
+        eyes: attempt.reader(rig.tasks, rig.programs, rig.clock, take how),
+        reads: 0,
+        fail_next: false,
+    )
+}
+
+/// Counts the call; a planned failure happens once.
+fn enter(mut c: Shelf) -> Result[(), parts.readers.Passing] {
+    c.reads += 1
+    if c.fail_next {
+        c.fail_next = false
+        return Error(Passing("planned"))
+    }
+    Ok(())
+}
+
+fn wired(take c: Shelf) -> parts.readers.Readers[Shelf] {
+    parts.readers.Readers(
+        context: take c,
+        pages: fn(
+            mut c: Shelf,
+            b: Bytes,
+        ) -> Result[parts.readers.Answer[List[parts.readers.Page]], parts.readers.Passing] waits {
+            documents.pages(mut c.eyes, b)
+        },
+        picture: fn(
+            mut c: Shelf,
+            b: Bytes,
+        ) -> Result[parts.readers.Answer[parts.readers.Size], parts.readers.Passing] waits {
+            pictures.size(mut c.eyes, b)
+        },
+        sheets: fn(
+            mut _: Shelf,
+            b: Bytes,
+        ) -> Result[parts.readers.Answer[List[String]], parts.readers.Passing] waits {
+            Ok(parts.sheets.names(b))
+        },
+        render_page: fn(
+            mut c: Shelf,
+            b: Bytes,
+            page: u32,
+            crop: parts.readers.Crop,
+            output: parts.readers.Output,
+        ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] waits {
+            enter(mut c)?
+            documents.render(mut c.eyes, b, page, crop, output)
+        },
+        render_photo: fn(
+            mut c: Shelf,
+            b: Bytes,
+            crop: parts.readers.Crop,
+            output: parts.readers.Output,
+        ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] waits {
+            enter(mut c)?
+            pictures.render(mut c.eyes, b, crop, output)
+        },
+        read_cells: fn(
+            mut c: Shelf,
+            b: Bytes,
+            sheet: String,
+            area: workbook.Region,
+        ) -> Result[parts.readers.Answer[parts.cells.Block], parts.readers.Passing] waits {
+            enter(mut c)?
+            Ok(parts.sheets.read(b, sheet, area))
+        },
+    )
+}
+
+fn new_job(limits: parts.job.Limits) -> parts.job.Job {
+    parts.job.new(limits, parts.readers.Output(scale: 3, quality: 90))
+}
+
+fn bound(
+    limits: parts.job.Limits,
+    mut r: parts.readers.Readers[Shelf],
+    all: Inputs,
+) -> parts.job.Job waits {
+    let mut j = new_job(limits)
+    let _ = result.unwrap(parts.job.bind(mut j, mut r, clone(all.document), None))
+    let _ = result.unwrap(parts.job.bind(mut j, mut r, clone(all.photo), None))
+    let _ = result.unwrap(parts.job.bind(mut j, mut r, clone(all.workbook), Some("Count")))
+    j
+}
+
+fn call(id: String, name: String, args: String) -> llm.Block {
+    ToolCall(llm.Call(
+        id: string.from(id),
+        name: string.from(name),
+        args: string.from(args),
+        seal: None,
+        synthetic: false,
+    ))
+}
+
+fn always(_: String, _: parts.tools.Ask) -> parts.turn.Decision {
+    Approve
+}
+
+fn canonical(s: String) -> String {
+    let mut out = ""
+    region r {
+        result.unwrap(std.json.push_canonical(mut out, result.unwrap(std.json.parse(r, s))))
+    }
+    out
+}
+
+fn refused(a: parts.turn.Answer, want: parts.tools.Refusal) -> bool {
+    match a {
+        Refused(got) => got == want,
+        _ => false,
+    }
+}
+
+fn put_blocks(mut out: std.json.Builder, x: std.json.Json) {
+    match x {
+        Obj(members) => {
+            std.json.begin_object(mut out)
+            for m in members {
+                let key = text.as_string(m.key)
+                std.json.builder_key(mut out, key)
+                if key == "content" && option.is_some(std.json.as_text(m.value)) {
+                    std.json.begin_array(mut out)
+                    std.json.begin_object(mut out)
+                    std.json.builder_field_str(mut out, "type", "text")
+                    std.json.builder_field_str(
+                        mut out,
+                        "text",
+                        option.unwrap(std.json.as_text(m.value)),
+                    )
+                    std.json.end_object(mut out)
+                    std.json.end_array(mut out)
+                } else {
+                    put_blocks(mut out, m.value)
+                }
+            }
+            std.json.end_object(mut out)
+        },
+        Arr(items) => {
+            std.json.begin_array(mut out)
+            for item in items {
+                put_blocks(mut out, item)
+            }
+            std.json.end_array(mut out)
+        },
+        Str(s) => std.json.builder_string(mut out, text.as_string(s)),
+        Num(digits) => result.unwrap(std.json.builder_raw(mut out, text.as_string(digits))),
+        True => std.json.builder_bool(mut out, true),
+        False => std.json.builder_bool(mut out, false),
+        Null => std.json.builder_null(mut out),
+    }
+}
+
+/// A Messages body with every text written as a block; the API reads a bare string the same way.
+fn spelled_out(s: String) -> String {
+    let mut out = std.json.builder()
+    region r {
+        put_blocks(mut out, result.unwrap(std.json.parse(r, s)))
+    }
+    canonical(std.json.finish_builder(take out))
+}
+
+const PROMPT: String =
+    "Read the weights on page 3 of F1. Check them in sheet Count of W1. Return only parts that the sheet confirms."
+
+/// Takes out each member once.
+fn without(whole: String, members: List[String]) -> String {
+    let mut out = string.from(whole)
+    for member in members {
+        let (before, after) = option.unwrap(std.string.split_once(out, member))
+        out = "\(before)\(after)"
+    }
+    out
+}
+
+/// The JPEG in a request's body.
+fn shown_in(body: Bytes) -> Bytes {
+    let s = result.unwrap(string.from_utf8(clone(body)))
+    let (_, rest) = option.unwrap(std.string.split_once(s, "data:image/jpeg;base64,"))
+    let (data, _) = option.unwrap(std.string.split_once(rest, "\""))
+    result.unwrap(std.base64.decode_to_bytes(string.from(data)))
+}
+
+/// `recorded` with this JPEG in the place it leaves open, after comparing the picture with PDFium's.
+fn with_our_picture(d: Dir, recorded: String, jpeg: Bytes) -> String waits {
+    same_picture(d, jpeg)
+    let (before, after) = option.unwrap(std.string.split_once(recorded, "PICTURE"))
+    "\(before)\(std.base64.encode_string(jpeg))\(after)"
+}
+
+/// Compares with the lossless picture of the same part, which PDFium drew for pypdfium2.
+fn same_picture(d: Dir, jpeg: Bytes) waits {
+    let png = content_bytes(d, "page-3-part.png")
+    let want = result.unwrap(image_core.image.decode_png(png, parts.photos.limits()))
+    let got = result.unwrap(image_core.image.decode_jpeg(jpeg, parts.photos.limits()))
+    assert(got.width == want.width && got.height == want.height, "size")
+    let mut most = 0u8
+    for i in 0u64 .. list.len(want.rgba) {
+        let (a, b) = (got.rgba[i], want.rgba[i])
+        most = std.order.max(
+            most,
+            if a > b {
+                a - b
+            } else {
+                b - a
+            },
+        )
+    }
+    assert(most <= FAINTEST, "a channel is off by \(most)")
+}
+
+/// Between what a JPEG of quality 90 loses at the edge of a stroke, 15 here, and what a stroke
+/// changes that is missing or moved by a pixel, about 200.
+const FAINTEST: u8 = 64
+
+/// Compares the request after the calls with the recorded one and gives the picture in it. The
+/// client writes defaults that the recorded request leaves out, and it leaves out the null text
+/// beside the calls; `added` are other members that the body has, as canonical JSON. Any other
+/// difference fails.
+fn same_chat(d: Dir, body: Bytes, added: List[String]) -> Bytes waits {
+    let jpeg = shown_in(body)
+    let recorded = with_our_picture(d, content(d, "request-chat.json"), jpeg)
+    let sent = spelled_out(result.unwrap(string.from_utf8(clone(body))))
+    let defaults: List[
+        String,
+    ] = [
+        "\"max_completion_tokens\":1024,",
+        "\"stream\":false,",
+        "\"tool_choice\":\"auto\",",
+        ",\"strict\":false",
+        ",\"strict\":false",
+    ]
+    std
+        .test
+        .require(std.test.eq_str(
+        without(without(sent, defaults), added),
+        without(spelled_out(recorded), ["\"content\":null,"]),
+    ))
+    jpeg
+}
+
+fn same_messages(body: Bytes, recorded: String) {
+    let sent = spelled_out(result.unwrap(string.from_utf8(clone(body))))
+    let defaults: List[String] = ["\"stream\":false,", "\"tool_choice\":{\"type\":\"auto\"},"]
+    std.test.require(std.test.eq_str(without(sent, defaults), spelled_out(recorded)))
+}

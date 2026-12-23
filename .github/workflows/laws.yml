@@ -1,0 +1,291 @@
+name: Package laws
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: laws-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  laws:
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@cb2721d8d03a49262cef300103c831ff777bc34f
+    with:
+      seed: bootstrap-f6e2ac89
+      seed-sha256: 2f310795e2eb3fce91500b24ed748910ea4832680ce69d81d5a9fe9891bf8eb1
+      paths: |-
+        packages/docx
+        packages/numbers
+        packages/opc
+        packages/pdf
+        packages/pdf_host
+        packages/pdf_host/peer
+        packages/workbook
+        packages/xls
+        packages/xlsx
+        examples/parts_inventory/door
+        examples/parts_inventory/errand
+        examples/parts_inventory/job
+        examples/parts_inventory/read
+        examples/parts_inventory/replay
+        examples/parts_inventory/resume
+        examples/parts_inventory/serve
+        examples/parts_inventory/step
+        examples/parts_inventory/wire
+      # The laws of pdf_host need the PDF reader, so they run below.
+      tests: |-
+        packages/docx
+        packages/numbers
+        packages/opc
+        packages/pdf
+        packages/workbook
+        packages/xls
+        packages/xlsx
+      floors: '{"packages/docx": 21, "packages/numbers": 19, "packages/opc": 8, "packages/pdf": 8, "packages/workbook": 13, "packages/xls": 34, "packages/xlsx": 16}'
+      required: |-
+        hirsel.ai/docx@1/tests/a_missing_main_part_is_refused
+        hirsel.ai/docx@1/tests/alternative_text_comes_once
+        hirsel.ai/docx@1/tests/blocks_keep_document_order
+        hirsel.ai/docx@1/tests/bodies_read_as_upstream
+        hirsel.ai/docx@1/tests/damage_and_limits_give_no_facts
+        hirsel.ai/docx@1/tests/each_version_counts_its_own_paragraphs
+        hirsel.ai/docx@1/tests/fields_and_links_are_only_reported
+        hirsel.ai/docx@1/tests/fragments_join_and_hidden_text_is_opt_in
+        hirsel.ai/docx@1/tests/labels_count_like_the_standard
+        hirsel.ai/docx@1/tests/list_levels_are_found_as_upstream
+        hirsel.ai/docx@1/tests/lists_name_their_format
+        hirsel.ai/docx@1/tests/merged_positions_lead_to_their_anchor
+        hirsel.ai/docx@1/tests/merges_follow_the_grid
+        hirsel.ai/docx@1/tests/notes_and_comments_read_as_upstream
+        hirsel.ai/docx@1/tests/references_to_nothing_are_facts
+        hirsel.ai/docx@1/tests/strict_form_reads_the_same
+        hirsel.ai/docx@1/tests/styles_resolve_through_their_chain
+        hirsel.ai/docx@1/tests/tracked_cell_merge_has_two_sides
+        hirsel.ai/docx@1/tests/tracked_paragraph_marks_join
+        hirsel.ai/docx@1/tests/tracked_runs_rows_and_cells
+        hirsel.ai/docx@1/tests/unused_parts_stay_closed
+        hirsel.ai/numbers@1/tests/bounded_lengths_and_partial_records
+        hirsel.ai/numbers@1/tests/cache_types_and_binary_values
+        hirsel.ai/numbers@1/tests/cycles_and_tile_identity
+        hirsel.ai/numbers@1/tests/decimal_precision_and_scale
+        hirsel.ai/numbers@1/tests/embedded_index_shares_limits
+        hirsel.ai/numbers@1/tests/every_split_and_wire_type
+        hirsel.ai/numbers@1/tests/format_slots_follow_the_stored_type
+        hirsel.ai/numbers@1/tests/index_limits_and_damage
+        hirsel.ai/numbers@1/tests/local_coordinates_and_clipped_merge
+        hirsel.ai/numbers@1/tests/merge_owner_ranges_are_table_local
+        hirsel.ai/numbers@1/tests/multiple_messages_and_unknown_fields
+        hirsel.ai/numbers@1/tests/refusal_is_local_and_transactional
+        hirsel.ai/numbers@1/tests/refuse_before_inflating_index
+        hirsel.ai/numbers@1/tests/rich_text_and_unverified_versions
+        hirsel.ai/numbers@1/tests/selective_integrity_and_preflight
+        hirsel.ai/numbers@1/tests/shared_budgets_and_identifiers
+        hirsel.ai/numbers@1/tests/sparse_dimensions_charge_before_selection
+        hirsel.ai/numbers@1/tests/tile_counts_and_offset_padding
+        hirsel.ai/numbers@1/tests/value_budget_counts_index_and_repeated_reads
+        hirsel.ai/opc@1/tests/ambiguous_metadata
+        hirsel.ai/opc@1/tests/before_expansion_and_after_crc
+        hirsel.ai/opc@1/tests/broken_metadata
+        hirsel.ai/opc@1/tests/internal_target_boundaries
+        hirsel.ai/opc@1/tests/resolved_name_budget
+        hirsel.ai/opc@1/tests/root_and_source_relationships
+        hirsel.ai/opc@1/tests/stored_chunk_boundary
+        hirsel.ai/opc@1/tests/types_by_part_then_extension
+        hirsel.ai/pdf@1/tests/limit_matches_request
+        hirsel.ai/pdf@1/tests/region_rounding_and_budgets
+        hirsel.ai/pdf@1/tests/request_fields_and_limits
+        hirsel.ai/pdf@1/tests/rotated_geometry
+        hirsel.ai/pdf@1/tests/session_hello
+        hirsel.ai/pdf@1/tests/terminal_and_retryable_errors
+        hirsel.ai/pdf@1/tests/text_and_mapping
+        hirsel.ai/pdf@1/tests/visible_points_after_rotation
+        hirsel.ai/workbook@1/tests/column_carries
+        hirsel.ai/workbook@1/tests/decimal_display
+        hirsel.ai/workbook@1/tests/decimal_ties_and_quoted_symbols
+        hirsel.ai/workbook@1/tests/display_limits
+        hirsel.ai/workbook@1/tests/fractions_and_exponents
+        hirsel.ai/workbook@1/tests/inclusive_cell_budget
+        hirsel.ai/workbook@1/tests/invalid_or_truncated_address
+        hirsel.ai/workbook@1/tests/local_area_syntax
+        hirsel.ai/workbook@1/tests/one_format_for_many_values
+        hirsel.ai/workbook@1/tests/sections_and_text
+        hirsel.ai/workbook@1/tests/serial_display
+        hirsel.ai/workbook@1/tests/stored_selection_facts
+        hirsel.ai/workbook@1/tests/table_local_lookup
+        hirsel.ai/xls@0/laws/a_cached_text_reads_the_same_wherever_its_record_continues
+        hirsel.ai/xls@0/laws/a_cut_file_is_refused_or_still_whole
+        hirsel.ai/xls@0/laws/a_cut_substream_never_ends_normally
+        hirsel.ai/xls@0/laws/a_looping_directory_is_refused
+        hirsel.ai/xls@0/laws/a_number_shows_its_shortest_decimal
+        hirsel.ai/xls@0/laws/a_record_holds_at_most_8224_bytes
+        hirsel.ai/xls@0/laws/a_region_agrees_with_the_whole_sheet_and_visits_less
+        hirsel.ai/xls@0/laws/a_rewritten_link_never_yields_other_bytes
+        hirsel.ai/xls@0/laws/a_sheet_position_that_misses_spoils_only_that_sheet
+        hirsel.ai/xls@0/laws/a_stream_length_that_lies_never_reaches_other_bytes
+        hirsel.ai/xls@0/laws/a_surplus_table_entry_outside_the_file_changes_nothing
+        hirsel.ai/xls@0/laws/a_workbook_lists_its_sheets
+        hirsel.ai/xls@0/laws/an_unallocated_entry_hides_only_itself
+        hirsel.ai/xls@0/laws/cached_results_keep_missing_zero_and_error_apart
+        hirsel.ai/xls@0/laws/cells_take_their_places_in_whatever_order_a_file_stores_them
+        hirsel.ai/xls@0/laws/damage_is_named
+        hirsel.ai/xls@0/laws/damaged_strings_and_cells_are_refused_where_they_are_used
+        hirsel.ai/xls@0/laws/fields_may_be_split_between_continued_parts
+        hirsel.ai/xls@0/laws/formula_tokens_join_across_records_or_are_refused
+        hirsel.ai/xls@0/laws/hidden_rows_and_columns_are_marked_and_still_read
+        hirsel.ai/xls@0/laws/limits_admit_the_exact_size_and_refuse_one_less
+        hirsel.ai/xls@0/laws/limits_bound_the_region_and_the_copied_text
+        hirsel.ai/xls@0/laws/numbers_have_the_values_the_format_gives_them
+        hirsel.ai/xls@0/laws/only_the_first_cell_of_a_merge_keeps_its_value
+        hirsel.ai/xls@0/laws/other_layouts_and_protection_are_refused_by_name
+        hirsel.ai/xls@0/laws/records_of_embedded_charts_are_not_the_sheets
+        hirsel.ai/xls@0/laws/shared_and_array_formulas_reach_every_cell_that_uses_them
+        hirsel.ai/xls@0/laws/shared_strings_read_the_same_wherever_the_table_continues
+        hirsel.ai/xls@0/laws/stated_counts_and_table_filling_are_not_believed
+        hirsel.ai/xls@0/laws/statements_that_lie_change_no_cell
+        hirsel.ai/xls@0/laws/streams_follow_their_chains_in_both_versions
+        hirsel.ai/xls@0/laws/styles_lead_to_formats_and_the_workbook_to_its_date_system
+        hirsel.ai/xls@0/laws/the_table_continues_beyond_the_header
+        hirsel.ai/xls@0/laws/the_upper_half_of_a_size_counts_only_in_version_4
+        hirsel.ai/xlsx@1/tests/actual_metadata_spends_the_budget
+        hirsel.ai/xlsx@1/tests/bounded_index_and_expansion
+        hirsel.ai/xlsx@1/tests/conflicting_worksheet_name
+        hirsel.ai/xlsx@1/tests/damaged_tail_never_publishes
+        hirsel.ai/xlsx@1/tests/dimensions_are_advisory
+        hirsel.ai/xlsx@1/tests/escaped_runs_and_cached_text
+        hirsel.ai/xlsx@1/tests/formula_cache_states
+        hirsel.ai/xlsx@1/tests/independent_part_limits
+        hirsel.ai/xlsx@1/tests/invalid_cell_facts
+        hirsel.ai/xlsx@1/tests/non_monotone_rows
+        hirsel.ai/xlsx@1/tests/padded_tokens_and_invalid_indices
+        hirsel.ai/xlsx@1/tests/range_before_scan
+        hirsel.ai/xlsx@1/tests/sparse_renamed_parts
+        hirsel.ai/xlsx@1/tests/template_sheet_catalog
+        hirsel.ai/xlsx@1/tests/text_and_decimal_boundaries
+        hirsel.ai/xlsx@1/tests/verified_prefix_and_late_metadata
+
+  # Everything that starts the real PDF reader. A runner that can't isolate it fails here.
+  readers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      EXAMPLE_LAWS: |-
+        local/parts_reading@1/laws/ambiguous_replies_are_refused
+        local/parts_reading@1/laws/amounts_are_exact_or_refused
+        local/parts_reading@1/laws/arguments_are_checked_before_a_reader_starts
+        local/parts_reading@1/laws/broken_reader_ends_the_attempt_by_name
+        local/parts_reading@1/laws/budget_counts_earlier_turns
+        local/parts_reading@1/laws/cancelled_halfway
+        local/parts_reading@1/laws/declined_call_reads_nothing
+        local/parts_reading@1/laws/effect_cuts_ask_for_nothing_twice
+        local/parts_reading@1/laws/evidence_is_checked_against_what_was_read
+        local/parts_reading@1/laws/full_reply_still_answers_every_call
+        local/parts_reading@1/laws/heic_without_its_reader_can_be_tried_again
+        local/parts_reading@1/laws/intake_stops_at_its_limits
+        local/parts_reading@1/laws/missing_isolation_sends_nothing_and_keeps_the_job
+        local/parts_reading@1/laws/no_reader_outlives_its_attempt
+        local/parts_reading@1/laws/passing_failure_records_nothing
+        local/parts_reading@1/laws/photo_crop_shows_the_upright_photo
+        local/parts_reading@1/laws/photo_of_unknown_color_is_refused_at_intake
+        local/parts_reading@1/laws/recorded_conversation_ends_in_the_recorded_answer
+        local/parts_reading@1/laws/refusal_of_the_reader_is_an_answer
+        local/parts_reading@1/laws/repeated_member_is_refused
+        local/parts_reading@1/laws/restart_after_crop
+        local/parts_reading@1/laws/restart_runs_only_open_calls
+        local/parts_reading@1/laws/useless_replies_keep_their_bill
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install bubblewrap and allow user namespaces
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+          uname -r
+          cat /sys/kernel/security/lsm
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@cb2721d8d03a49262cef300103c831ff777bc34f
+        with:
+          seed: bootstrap-f6e2ac89
+          sha256: 2f310795e2eb3fce91500b24ed748910ea4832680ce69d81d5a9fe9891bf8eb1
+      - id: store
+        uses: hirsel-lang/.github/.github/actions/hirsel-package-store@cb2721d8d03a49262cef300103c831ff777bc34f
+      - id: pdfium
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target/pdfium/*
+            !target/pdfium/src
+          key: pdfium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pdf/Makefile') }}
+      - name: Build the PDF reader from its pinned sources
+        run: make -f pdf/Makefile target/pdf
+      - if: steps.pdfium.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            target/pdfium/*
+            !target/pdfium/src
+          key: ${{ steps.pdfium.outputs.cache-primary-key }}
+      - name: Build the test peer and the policies of pdf_host
+        env:
+          STORE: ${{ steps.store.outputs.path }}
+        run: |
+          set -euo pipefail
+          hirsel build packages/pdf_host/peer --frozen --package-store "$STORE" -o target/pdf-peer
+          chmod 0555 target/pdf-peer
+          policy() { # image, argument lists
+            printf 'exec_v1.Policy(profiles: [("pdf", Profile(image: "%s/target/%s", argv0: "pdf", args: %s, env: [], dirs: [("work", "%s")]))])\n' \
+              "$PWD" "$1" "$2" "$PWD" > "target/$1.hdata"
+          }
+          policy pdf '[[]]'
+          policy pdf-peer '[[], [Rest]]'
+      - name: Run the laws of pdf_host
+        uses: hirsel-lang/.github/.github/actions/hirsel-laws-gate@0e2553c7193b92b2843c71e347772c3b23c29ae7
+        with:
+          tests: packages/pdf_host --grant Tasks --grant Clock --grant Fs --grant 'Exec=target/pdf.hdata pdf' --grant 'Exec=target/pdf-peer.hdata pdf'
+          label: pdf_host
+          package-store: ${{ steps.store.outputs.path }}
+          floors: |-
+            {"packages/pdf_host --grant Tasks --grant Clock --grant Fs --grant 'Exec=target/pdf.hdata pdf' --grant 'Exec=target/pdf-peer.hdata pdf'": 8}
+          required: |-
+            hirsel.ai/pdf_host@1/tests/cancel_and_drop
+            hirsel.ai/pdf_host@1/tests/document_budgets
+            hirsel.ai/pdf_host@1/tests/launcher_exits
+            hirsel.ai/pdf_host@1/tests/launcher_handshake
+            hirsel.ai/pdf_host@1/tests/opaque_render_replies
+            hirsel.ai/pdf_host@1/tests/page_text_and_region
+            hirsel.ai/pdf_host@1/tests/reply_integrity
+            hirsel.ai/pdf_host@1/tests/worker_exit_and_deadlines
+      - name: Build the example
+        id: build
+        env:
+          HIRSELFLAGS: --frozen --package-store ${{ steps.store.outputs.path }}
+        run: |
+          make -C examples/parts_inventory build HIRSELFLAGS="$HIRSELFLAGS"
+          printf 'tests=%s\n' "$(make -s -C examples/parts_inventory tests)" >> "$GITHUB_OUTPUT"
+      - name: Install the isolation `run`
+        run: make -C examples/parts_inventory run
+      - name: Run the example's laws in `run`
+        uses: hirsel-lang/.github/.github/actions/hirsel-laws-gate@0e2553c7193b92b2843c71e347772c3b23c29ae7
+        with:
+          tests: ${{ steps.build.outputs.tests }}
+          label: parts inventory, run
+          package-store: ${{ steps.store.outputs.path }}
+          required: ${{ env.EXAMPLE_LAWS }}
+          floors: |-
+            {"${{ steps.build.outputs.tests }}": 23}
+      - name: Install the isolation `verify`
+        run: make -C examples/parts_inventory verify
+      - name: Run the example's laws in `verify`
+        uses: hirsel-lang/.github/.github/actions/hirsel-laws-gate@0e2553c7193b92b2843c71e347772c3b23c29ae7
+        with:
+          tests: ${{ steps.build.outputs.tests }}
+          label: parts inventory, verify
+          package-store: ${{ steps.store.outputs.path }}
+          required: ${{ env.EXAMPLE_LAWS }}
+          floors: |-
+            {"${{ steps.build.outputs.tests }}": 23}

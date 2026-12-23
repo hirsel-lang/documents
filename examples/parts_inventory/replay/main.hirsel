@@ -1,0 +1,26 @@
+//! Replays a finished job from its directory. It has no network, no child processes and no reader.
+
+pub fn main(
+    root: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    argv: Args,
+    out: Stdout,
+) -> Result[(), Exit] waits {
+    let home = result.unwrap(host.open_dir(root, option.unwrap(args.get(argv, 0))))
+    let mut options = store.writer_opening(Directory, 268435456, store.default_settings())
+    options.settings.create = Some(false)
+    let db = result.unwrap(store.open(tasks, home, clock, random, options))
+    let mut d = result.unwrap(parts.state.attach(take db))
+    let s = result.unwrap(parts.state.load(mut d, false))
+    if !parts.state.requests_agree(s) {
+        return Error(Exit(status: 3))
+    }
+    let Some(last) = s.last else {
+        return Error(Exit(status: 4))
+    }
+    result.unwrap(stdout.write(out, parts.report.text(s.job, s.done, last)))
+    result.unwrap(parts.state.close(take d))
+    Ok(())
+}

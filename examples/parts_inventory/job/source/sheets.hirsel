@@ -1,0 +1,82 @@
+//! Worksheets through the workbook reader. Every failure of it is final for the same bytes.
+
+fn final(e: xlsx.Error) -> readers.Final {
+    match e {
+        // Its cells may exist; this reader can't read them.
+        OutOfRange(NotWorksheet(_)) => Unsupported("not a worksheet"),
+        OutOfRange(_) => OutOfRange,
+        Xml(_, why) => match why {
+            ByteLimit | DepthLimit | AttributeLimit | NameLimit | StepLimit => TooLarge,
+            UnsupportedEncoding => Unsupported("encoding"),
+            _ => Damaged,
+        },
+        Unsupported(what) => Unsupported(string.from(what)),
+        Limit(name, allowed, asked) => OverLimit(name: string.from(name), allowed, asked),
+        Package(MetadataLimit(allowed, asked)) => OverLimit(name: "metadata", allowed, asked),
+        Archive(why) => match why {
+            Unsupported => Unsupported("archive"),
+            Truncated | Invalid | Missing | UnsafePath | UnsafeLink | Checksum | Overlap => Damaged,
+            _ => TooLarge,
+        },
+        Package(Archive(why)) => match why {
+            Unsupported => Unsupported("archive"),
+            Truncated | Invalid | Missing | UnsafePath | UnsafeLink | Checksum | Overlap => Damaged,
+            _ => TooLarge,
+        },
+        _ => Damaged,
+    }
+}
+
+fn listed(b: xlsx.Book) -> List[String] {
+    let mut out: List[String] = list.new()
+    for s in xlsx.sheets(b) {
+        list.push(mut out, string.from(s.name))
+    }
+    out
+}
+
+fn answered[T](take got: Result[T, xlsx.Error]) -> readers.Answer[T] {
+    readers.Answer(
+        by: xlsx.revision(),
+        got: match take got {
+            Ok(take x) => Ok(take x),
+            Error(why) => Error(final(why)),
+        },
+    )
+}
+
+pub fn names(content: Bytes) -> readers.Answer[List[String]] waits {
+    answered(
+        match xlsx.open(clone(content), xlsx.defaults()) {
+            Ok(b) => Ok(listed(b)),
+            Error(take why) => Error(take why),
+        },
+    )
+}
+
+fn found(
+    content: Bytes,
+    sheet: String,
+    area: workbook.Region,
+) -> Result[cells.Block, xlsx.Error] waits {
+    let mut b = xlsx.open(clone(content), xlsx.defaults())?
+    let all = listed(b)
+    let Some(at) = std.list.position(
+        all,
+        fn(name: String) -> bool {
+            name == sheet
+        },
+    ) else {
+        return Error(OutOfRange(MissingSheet))
+    }
+    let got = xlsx.read(mut b, at, area, cells.count(area))?
+    Ok(cells.Block(sheets: take all, found: take got))
+}
+
+pub fn read(
+    content: Bytes,
+    sheet: String,
+    area: workbook.Region,
+) -> readers.Answer[cells.Block] waits {
+    answered(found(content, sheet, area))
+}

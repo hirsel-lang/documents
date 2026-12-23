@@ -15,6 +15,9 @@ Hirsel libraries for reading documents. Each directory under `packages/` contain
 
 Run `hirsel test packages/<name> --all` from the workspace root.
 
+[The parts inventory](examples/parts_inventory/) is a whole offline job that uses these packages:
+a scripted model reads a PDF, a workbook and a photo through isolated readers.
+
 For untrusted PDFs use the [isolated session host](packages/pdf_host/README.md#linux-launch).
 Both host isolation (`run`) and operator-provided container isolation (`verify`)
 have been tested on Linux x86-64. ARM64 qualification is still open.

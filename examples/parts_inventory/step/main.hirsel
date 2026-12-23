@@ -1,0 +1,55 @@
+//! Takes a job in and does its steps with the real readers. The PDF and HEIC readers are
+//! processes of their own, started as `readers.json` in the working directory says.
+
+pub fn main(
+    root: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    argv: Args,
+    input: Stdin,
+    out: Stdout,
+    programs: Exec,
+) -> Result[(), Exit] waits {
+    let settings = match reading.settings.read(root, "readers.json") {
+        Ok(take settings) => take settings,
+        Error(why) => {
+            serving.say(serving.line(input, out), Said("failed: \(why)"))
+            return Error(Exit(status: 5))
+        },
+    }
+    let eyes = reading.attempt.reader(tasks, programs, clock, take settings)
+    let r = serving.readers(
+        serving.desk(input, out, take eyes),
+        fn(
+            mut d: serving.Desk[reading.attempt.Reader],
+            b: Bytes,
+        ) -> Result[parts.readers.Answer[List[parts.readers.Page]], parts.readers.Passing] waits {
+            reading.documents.pages(mut d.eyes, b)
+        },
+        fn(
+            mut d: serving.Desk[reading.attempt.Reader],
+            b: Bytes,
+        ) -> Result[parts.readers.Answer[parts.readers.Size], parts.readers.Passing] waits {
+            reading.pictures.size(mut d.eyes, b)
+        },
+        fn(
+            mut d: serving.Desk[reading.attempt.Reader],
+            b: Bytes,
+            page: u32,
+            crop: parts.readers.Crop,
+            output: parts.readers.Output,
+        ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] waits {
+            reading.documents.render(mut d.eyes, b, page, crop, output)
+        },
+        fn(
+            mut d: serving.Desk[reading.attempt.Reader],
+            b: Bytes,
+            crop: parts.readers.Crop,
+            output: parts.readers.Output,
+        ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] waits {
+            reading.pictures.render(mut d.eyes, b, crop, output)
+        },
+    )
+    serving.serve(root, clock, random, tasks, argv, take r)
+}

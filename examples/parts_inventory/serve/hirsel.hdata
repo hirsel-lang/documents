@@ -1,0 +1,43 @@
+pkg_v1.Package(
+    name: "local/parts_serving",
+    version: "1.0.0",
+    min_hirsel: "0.6.0",
+    charge: ChargeV1,
+    sources: [("serving.hirsel", "parts_serving")],
+    dependencies: [
+        (
+            "parts",
+            Path(
+                package: "local/parts_inventory",
+                major: 1,
+                path: "../job",
+                authority: [Dir, Clock, Tasks, Random, Telemetry],
+            ),
+        ),
+        (
+            "llm",
+            Published(
+                package: "hirsel.ai/llm",
+                major: 2,
+                root: "sha256:9322c67c6850e656791d05155397f781d449ba1994f3deb4ed7777c6ebd90689",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/llm",
+                    rev: "a869b4e12cbcfb159d46b743e8ce314c2f94fa37",
+                ),
+                authority: [Net, Clock, Secret],
+            ),
+        ),
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+        ("store", Toolchain(package: "store", major: 1, authority: [])),
+        (
+            "workbook",
+            Path(
+                package: "hirsel.ai/workbook",
+                major: 1,
+                path: "../../../packages/workbook",
+                authority: [],
+            ),
+        ),
+        ("wire", Path(package: "local/parts_wire", major: 1, path: "../wire", authority: [])),
+    ],
+)

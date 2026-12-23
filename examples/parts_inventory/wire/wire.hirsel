@@ -1,0 +1,60 @@
+//! Frames between a job's process and the process that watches it: u32 length, then the value.
+
+/// `Call` is the watched process's way to everything but its own directory and the PDF reader.
+pub type Up: codec + send = Call(name: String, input: Bytes) | Said(String)
+
+/// `Lost` is a call whose answer never came.
+pub type Down: codec + send = Do(String) | Answer(Bytes) | Lost
+
+const MOST: u64 = 33554432
+
+pub fn encoded[T: codec](x: T) -> Bytes {
+    let mut out: Bytes = list.new()
+    let c: std.codec.Codec[T] = std.codec.of()
+    result.unwrap(std.codec.encode(c, mut out, x))
+    out
+}
+
+pub fn value[T: codec](b: Bytes) -> Option[T] {
+    let c: std.codec.Codec[T] = std.codec.of()
+    result.ok(std.codec.decode(c, b))
+}
+
+pub fn frame[T: codec](x: T) -> Bytes {
+    let body = encoded(x)
+    let n = list.len(body)
+    let mut out: Bytes = list.with_capacity(n + 4)
+    for i in 0u64 .. 4 {
+        let byte: u8 = int.truncate(n >> (8 * i))
+        list.push(mut out, byte)
+    }
+    list.append(mut out, body)
+    out
+}
+
+/// Bytes the frame at the front of `buf` still lacks.
+pub fn lacking(buf: Bytes) -> u64 {
+    if list.len(buf) < 4 {
+        return 4 - list.len(buf)
+    }
+    let mut n = 0u64
+    for i in 0u64 .. 4 {
+        let byte: u64 = int.widen(buf[i])
+        n |= byte << (8 * i)
+    }
+    if n > MOST {
+        fail("oversized frame")
+    }
+    n + 4 - list.len(buf)
+}
+
+/// Decodes and clears a frame that lacks nothing.
+pub fn unframe[T: codec](mut buf: Bytes) -> Option[T] {
+    let c: std.codec.Codec[T] = std.codec.of()
+    let found = result.ok(std.codec.decode_at(c, buf, 4))
+    list.clear(mut buf)
+    found
+}
+
+/// What a model endpoint sent back.
+pub type Model: codec + send = Whole(Bytes) | Cut(Bytes) | Later(String)

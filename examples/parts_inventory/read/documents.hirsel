@@ -1,0 +1,161 @@
+//! PDFs through PDFium.
+
+const WHO: String = "PDF reader"
+
+fn caps() -> pdf_host.pdf.Limits {
+    let job = parts.job.limits()
+    pdf_host.pdf.Limits(
+        pages: int.narrow(job.pages),
+        frames: job.pages + 2,
+        request_bytes: job.file_bytes + 4096,
+        reply_bytes: 4 * job.pixels_per_render + 4096,
+        visited_bytes: 16 * job.file_bytes,
+        text_bytes: job.reply_bytes,
+        pixels: job.pixels_per_render,
+    )
+}
+
+fn budget(b: pdf.frames.Budget) -> String {
+    match b {
+        InputBytes => "input bytes",
+        Pages => "pages",
+        VisitedBytes => "visited bytes",
+        TextBytes => "text bytes",
+        Pixels => "pixels",
+        ReplyBytes => "reply bytes",
+        RequestBytes => "request bytes",
+        Dimension => "dimension",
+    }
+}
+
+fn final(e: pdf.frames.Refusal) -> parts.readers.Final {
+    match e {
+        Damaged => Damaged,
+        Protected => Protected,
+        Unsupported => Unsupported("PDF"),
+        Forms => Unsupported("form fields"),
+        NoPage(asked, count) => NoPage(asked, count),
+        Limit(which, allowed, asked) => OverLimit(name: budget(which), allowed, asked),
+        Extraction => Unsupported("text extraction"),
+    }
+}
+
+fn sorted(take e: pdf_host.pdf.Error) -> attempt.Fault {
+    match take e {
+        Final(why) => File(final(why)),
+        InvalidSelection(_, _) => File(OutOfRange),
+        FrameLimit(n) => File(OverLimit(name: "requests", allowed: n, asked: n + 1)),
+        Passing(Protocol) => Attempt("the \(WHO) broke its protocol"),
+        Passing(Allocation) => Attempt("the \(WHO) ran out of memory"),
+        Passing(Internal) => Attempt("the \(WHO) failed inside"),
+        Session(why) => attempt.session(WHO, why),
+        LauncherArguments => attempt.isolation(WHO, BadArguments),
+        IsolationUnavailable => attempt.isolation(WHO, Unavailable),
+        HelperStart => attempt.isolation(WHO, NoStart),
+        NotConfined => attempt.isolation(WHO, Unconfined),
+        Unconfirmed => Attempt("nobody saw the \(WHO) end"),
+    }
+}
+
+fn open(r: attempt.Reader, content: Bytes) -> Result[pdf_host.pdf.Document, attempt.Fault] waits {
+    let deadline = attempt.deadline(r)
+    let doc = pdf_host.pdf.open(
+        r.tasks,
+        r.programs,
+        r.clock,
+        deadline,
+        content,
+        caps(),
+        r.settings.pdf,
+    )
+        ?=> sorted
+    Ok(take doc)
+}
+
+fn close(mut r: attempt.Reader, take doc: pdf_host.pdf.Document) waits {
+    let end: Result[(), attempt.Fault] = match pdf_host.pdf.finish(take doc) {
+        Ok(()) => Ok(()),
+        Error(take e) => Error(sorted(take e)),
+    }
+    attempt.closed(mut r, take end)
+}
+
+fn read_all(
+    mut doc: pdf_host.pdf.Document,
+) -> Result[List[parts.readers.Page], pdf_host.pdf.Error] waits {
+    let mut out: List[parts.readers.Page] = list.new()
+    for i in 0u64 .. list.len(pdf_host.pdf.pages(doc)) {
+        let text = pdf_host.pdf.text(mut doc, int.narrow(i + 1))?
+        let page = pdf_host.pdf.pages(doc)[i]
+        list.push(
+            mut out,
+            parts.readers.Page(
+                width_pt: float.widen(page.width_pt),
+                height_pt: float.widen(page.height_pt),
+                text: match take text {
+                    Found(take words) => Found(take words),
+                    Empty => Empty,
+                    Unmappable => Unmappable,
+                },
+            ),
+        )
+    }
+    Ok(take out)
+}
+
+/// The displayed size and the text of every page.
+pub fn pages(
+    mut r: attempt.Reader,
+    content: Bytes,
+) -> Result[parts.readers.Answer[List[parts.readers.Page]], parts.readers.Passing] waits {
+    attempt.going(r)?
+    let got: Result[List[parts.readers.Page], attempt.Fault] = match open(r, content) {
+        Ok(take doc) => {
+            let mut doc = take doc
+            let all = read_all(mut doc)
+            close(mut r, take doc)
+            match take all {
+                Ok(take all) => Ok(take all),
+                Error(take e) => Error(sorted(take e)),
+            }
+        },
+        Error(take e) => Error(take e),
+    }
+    attempt.answered(mut r, string.from(pdf_host.pdf.READER), take got)
+}
+
+/// A part of one page as a JPEG.
+pub fn render(
+    mut r: attempt.Reader,
+    content: Bytes,
+    page: u32,
+    crop: parts.readers.Crop,
+    output: parts.readers.Output,
+) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] waits {
+    attempt.going(r)?
+    let got: Result[parts.readers.Shot, attempt.Fault] = match open(r, content) {
+        Ok(take doc) => {
+            let mut doc = take doc
+            let shown = pdf_host.pdf.render(
+                mut doc,
+                page,
+                float.from_int(output.scale),
+                pictures.area(crop),
+            )
+            close(mut r, take doc)
+            match take shown {
+                Ok(
+                    take shown,
+                ) => pictures.shot(
+                    view shown.raster,
+                    pictures.whole(view shown.raster),
+                    output.quality,
+                ),
+                Error(take e) => Error(sorted(take e)),
+            }
+        },
+        Error(take e) => Error(take e),
+    }
+    let by = "\(pdf_host.pdf.READER), \(parts.photos.REVISION)"
+    attempt.answered(mut r, take by, take got)
+}

@@ -1,0 +1,30 @@
+pkg_v1.Package(
+    name: "local/parts_errand",
+    version: "1.0.0",
+    min_hirsel: "0.6.0",
+    charge: ChargeV1,
+    sources: [("main.hirsel", "main")],
+    dependencies: [
+        (
+            "parts",
+            Path(
+                package: "local/parts_inventory",
+                major: 1,
+                path: "../job",
+                authority: [Dir, Clock, Tasks, Random, Telemetry],
+            ),
+        ),
+        (
+            "serving",
+            Path(
+                package: "local/parts_serving",
+                major: 1,
+                path: "../serve",
+                authority: [Dir, Clock, Tasks, Random, Telemetry, Stdin, Stdout, Args],
+            ),
+        ),
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+        ("wire", Path(package: "local/parts_wire", major: 1, path: "../wire", authority: [])),
+    ],
+    program: Some(Program(module: Some("main"))),
+)

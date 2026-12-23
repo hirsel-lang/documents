@@ -1,0 +1,308 @@
+//! Stands where the job expects the isolation launcher. Given the launcher's arguments it writes
+//! down that it was started, starts the real launcher with them, writes down every request that
+//! goes to it, and passes the frames on and back. It also serves the observer: `open JOB`,
+//! `starts JOB`, `heard JOB`, `wipe JOB`, and `break JOB OPHOW`, which breaks the next start at
+//! operation OP:
+//!
+//! - `c`: ends by itself, `h`: hangs, `k`: the isolated program is killed after the request;
+//! - `0u`: the program is started without the launcher, `0r`: with a path that nobody can isolate,
+//!   `0i`: behind an isolation with a gap, `0d`: with the digest of another program.
+//!
+//! `held JOB` waits until a start hangs and tells which programs ran then, `left JOB` which of them
+//! still do.
+
+fn fill(input: Stdin, mut out: Bytes, n: u64) -> bool waits {
+    while list.len(out) < n {
+        let mut part: Bytes = list.with_capacity(n - list.len(out))
+        if result.unwrap(stdin.read(input, mut part, Never)) == 0 {
+            return false
+        }
+        list.append(mut out, part)
+    }
+    true
+}
+
+fn frame(input: Stdin) -> Option[Bytes] waits {
+    let mut head: Bytes = list.new()
+    if !fill(input, mut head, 4) {
+        return None
+    }
+    let size: u32 = list.word_be(head, 0)
+    let mut body: Bytes = list.new()
+    if !fill(input, mut body, int.widen(size)) {
+        return None
+    }
+    Some(take body)
+}
+
+/// Bytes of a file of this program, none if there is no such file.
+fn kept(d: Dir, name: String) -> Bytes waits {
+    let mut out: Bytes = list.new()
+    let _ = std.file.read(d, mut out, name)
+    out
+}
+
+/// A field of a process, counted from its state: 1 is its parent, 19 its start. None if it is gone.
+fn field(proc: Dir, of: String, n: u64) -> Option[String] waits {
+    let stat = string.lossy_utf8(kept(proc, "\(of)/stat"))
+    // The name in brackets may hold spaces.
+    let (_, rest) = std.string.rsplit_once(stat, ") ")?
+    let mut rest = string.from(rest)
+    for _ in 0u64 .. n {
+        let (_, after) = std.string.split_once(rest, " ")?
+        rest = string.from(after)
+    }
+    let (found, _) = std.string.split_once(rest, " ")?
+    Some(string.from(found))
+}
+
+/// The parent of a process: `self` or its number.
+fn parent(proc: Dir, of: String) -> String waits {
+    option.unwrap(field(proc, of, 1))
+}
+
+/// Everything that this process started and that still runs, below it to any depth, one line each:
+/// number, start, program.
+fn below(proc: Dir) -> String waits {
+    let mut lines = ""
+    let mut open: List[String] = ["self"]
+    while let Some(take at) = list.pop(mut open) {
+        let mut threads: List[std.dir.Entry] = list.new()
+        result.unwrap(std.dir.list(proc, mut threads, Some("\(at)/task")))
+        for t in threads {
+            let children = string.lossy_utf8(kept(proc, "\(at)/task/\(t.name)/children"))
+            let mut next = 0u64
+            while let Some((child, after)) = std.string.next_split(children, next, " ") {
+                next = after
+                if child != "" {
+                    let start = option.unwrap(field(proc, child, 19))
+                    let words = string.lossy_utf8(kept(proc, "\(child)/cmdline"))
+                    let (program, _) = option.unwrap(std.string.split_once(words, "\0"))
+                    lines = "\(lines)\(child) \(start) \(program)\n"
+                    list.push(mut open, string.from(child))
+                }
+            }
+        }
+    }
+    lines
+}
+
+/// Those of these lines whose process still runs.
+fn alive(proc: Dir, lines: String) -> String waits {
+    let mut out = ""
+    let mut next = 0u64
+    while let Some((line, after)) = std.string.next_split(lines, next, "\n") {
+        next = after
+        if let Some((pid, rest)) = std.string.split_once(line, " ") {
+            let (start, _) = option.unwrap(std.string.split_once(rest, " "))
+            if field(proc, pid, 19) == Some(string.from(start)) {
+                out = "\(out)\(line)\n"
+            }
+        }
+    }
+    out
+}
+
+/// The job is what the nearest process above with an approved policy was given after it: a start
+/// passes nothing on, and helpers stand between the two.
+fn job(proc: Dir) -> String waits {
+    let mut at = parent(proc, "self")
+    while at != "0" {
+        let words = string.lossy_utf8(kept(proc, "\(at)/cmdline"))
+        if let Some(
+            (_, given),
+        ) = std.string.split_once(words, "\0--hirsel-exec=target/parts/door.hdata ") {
+            let (_, given) = option.unwrap(std.string.split_once(given, "\0"))
+            let (name, _) = option.unwrap(std.string.split_once(given, "\0"))
+            return string.from(name)
+        }
+        at = parent(proc, at)
+    }
+    fail("started by no job")
+}
+
+/// False if the real program ended before it had read all.
+fn send(mut to: WriteHalf, b: Bytes) -> bool waits {
+    let mut sent = 0u64
+    while sent < list.len(b) {
+        let rest = list.slice(b, sent, list.len(b))
+        match host.send_pair(mut to, rest, [], Never) {
+            Ok(n) => {
+                sent += n
+            },
+            Error(_) => return false,
+        }
+    }
+    true
+}
+
+/// The next `n` bytes that the real program says. False if it ended before.
+fn heard(mut from: ReadHalf, mut out: Bytes, n: u64) -> bool waits {
+    let end = list.len(out) + n
+    list.reserve(mut out, n)
+    while list.len(out) < end {
+        let short = end - list.len(out)
+        let got = result.unwrap(host.recv_bounded(mut from, mut out, short, Never))
+        if got == 0 {
+            return false
+        }
+    }
+    true
+}
+
+/// How a shell would tell the end of the real program.
+fn status(mut proc: Proc) -> u8 waits {
+    match result.unwrap(std.process.wait(mut proc, Never)) {
+        Exited(code) => code,
+        Signalled(n) => 128 + n,
+    }
+}
+
+fn command(argv: Args, broken: Bytes) -> (String, List[Bytes]) {
+    let mut words: List[Bytes] = list.new()
+    for i in 0u64 .. args.len(argv) {
+        list.push(mut words, clone(string.as_bytes(option.unwrap(args.get(argv, i)))))
+    }
+    if broken == b"0u" {
+        let program = string.lossy_utf8(words[list.len(words) - 1])
+        return (take program, list.new())
+    }
+    if broken == b"0r" {
+        list.insert(mut words, 4, b"--read=/no/such/path")
+    }
+    if broken == b"0d" {
+        let digest = list.len(words) - 3
+        words[digest] = b"--sha256=0000000000000000000000000000000000000000000000000000000000000000"
+    }
+    if broken == b"0i" {
+        return ("../incomplete", take words)
+    }
+    ("../hirsel-confine", take words)
+}
+
+/// The status to end with.
+fn relay(
+    home: Dir,
+    procs: Dir,
+    programs: HostExec,
+    clock: Clock,
+    argv: Args,
+    input: Stdin,
+    out: Stdout,
+) -> u8 waits {
+    let mut starts = kept(home, "starts")
+    list.push(mut starts, b'.')
+    result.unwrap(std.file.write(home, "starts", starts))
+    let broken = kept(home, "broken")
+    let (take program, take words) = command(argv, broken)
+    if list.len(broken) != 0 && broken[0] == b'0' {
+        result.unwrap(std.file.remove(home, "broken"))
+    }
+    let command = HostCommand(
+        args: take words,
+        inherit_env: false,
+        set: [],
+        remove: [],
+        cwd: "",
+        stdin: Pipe,
+        stdout: Pipe,
+        stderr: Null,
+        foreground: false,
+    )
+    let opened = result.unwrap(core.exec.host_path(programs, program, command))
+    let Spawned(take proc, take to, take from, _) = opened
+    let mut proc = take proc
+    let mut to = option.unwrap(take to)
+    let mut from = option.unwrap(take from)
+    let mut requests = ""
+    while let Some(take body) = frame(input) {
+        // The third byte of a request is its operation.
+        requests = "\(requests)\(body[2]):\(list.len(body)) "
+        result.unwrap(std.file.write(home, "heard", string.as_bytes(requests)))
+        let breaks = body[2] != 0 && list.len(broken) != 0 && broken[0] == b'0' + body[2]
+        if breaks {
+            result.unwrap(std.file.remove(home, "broken"))
+            if broken[1] == b'h' {
+                result.unwrap(std.file.write(home, "held", string.as_bytes(below(procs))))
+                std.clock.sleep_ns(clock, 60000000000)
+            }
+            if broken[1] != b'k' {
+                return 7
+            }
+        }
+        let size: u32 = int.narrow(list.len(body))
+        let mut request: Bytes = list.with_capacity(4 + list.len(body))
+        list.put_word_be(mut request, size)
+        list.append(mut request, body)
+        if !send(mut to, request) {
+            return status(mut proc)
+        }
+        if breaks && broken[1] == b'k' {
+            result.unwrap(std.process.kill(mut proc))
+            return status(mut proc)
+        }
+        let mut answer: Bytes = list.new()
+        if !heard(mut from, mut answer, 4) {
+            return status(mut proc)
+        }
+        let more: u32 = list.word_be(answer, 0)
+        if !heard(mut from, mut answer, int.widen(more)) {
+            return status(mut proc)
+        }
+        result.unwrap(stdout.write_bytes(out, answer))
+    }
+    drop(take to)
+    status(mut proc)
+}
+
+pub fn main(
+    home: Dir,
+    proc: Dir,
+    programs: HostExec,
+    clock: Clock,
+    argv: Args,
+    input: Stdin,
+    out: Stdout,
+) -> Result[(), Exit] waits {
+    let what = option.unwrap(args.get(argv, 0))
+    if what == "run" || what == "verify" {
+        let own = result.unwrap(std.dir.create_dir_all(home, "\(job(proc)).door"))
+        return match relay(own, proc, programs, clock, argv, input, out) {
+            0 => Ok(()),
+            code => Error(Exit(status: code)),
+        }
+    }
+    let name = option.unwrap(args.get(argv, 1))
+    if what == "wipe" {
+        result.unwrap(std.dir.remove_all(home, name))
+        result.unwrap(std.dir.remove_all(home, "\(name).door"))
+        return Ok(())
+    }
+    let own = result.unwrap(std.dir.create_dir_all(home, "\(name).door"))
+    if what == "starts" {
+        result.unwrap(stdout.write(out, "\(list.len(kept(own, "starts")))"))
+    } else if what == "heard" {
+        result.unwrap(stdout.write_bytes(out, kept(own, "heard")))
+    } else if what == "held" {
+        while list.len(kept(own, "held")) == 0 {
+            std.clock.sleep_ns(clock, 20000000)
+        }
+        result.unwrap(stdout.write_bytes(out, kept(own, "held")))
+    } else if what == "left" {
+        let held = string.lossy_utf8(kept(own, "held"))
+        // The kernel ends them after their parent, not at the same moment.
+        for _ in 0u64 .. 250 {
+            if alive(proc, held) == "" {
+                break
+            }
+            std.clock.sleep_ns(clock, 20000000)
+        }
+        result.unwrap(stdout.write(out, alive(proc, held)))
+    } else if what == "break" {
+        let how = option.unwrap(args.get(argv, 2))
+        result.unwrap(std.file.write(own, "broken", string.as_bytes(how)))
+    } else {
+        assert(what == "open", "unknown command")
+    }
+    Ok(())
+}

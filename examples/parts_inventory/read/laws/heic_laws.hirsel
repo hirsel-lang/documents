@@ -1,0 +1,39 @@
+//! The same laws for a HEIC photo. They need the HEIC reader, which this repository doesn't build.
+
+const WHO: String = "HEIC reader"
+
+fn world(d: Dir) -> laws.World waits {
+    let mut w = laws.world(d, [laws.asks_photo(), Whole(laws.content_bytes(d, "reply-2.json"))])
+    w.readers = "pdf,heic"
+    w.inputs.photo = laws.content_bytes(d, "label.heic")
+    w
+}
+
+/// bug: the program's upright picture is turned again, or the crop is taken before it is upright.
+/// oracle: as for the JPEG photo, which was made from the same picture.
+@test
+fn heic_crop_shows_the_upright_photo(d: Dir, x: Exec, random: Random) waits {
+    let mut w = world(d)
+    w.program = "deployed"
+    let by = "heic 1.0.0/libheif-1.23.7/libde265-1.1.3, image_core/1.1.3"
+    laws.upright_crop(take w, x, laws.fresh(random, "heic"), by)
+}
+
+/// bug: a photo is sent to a program that nobody isolates.
+/// oracle: as for the PDF reader.
+@test
+fn heic_missing_isolation_sends_nothing(d: Dir, x: Exec, random: Random) waits {
+    for how in ["0u", "0r", "0i", "0d"] {
+        laws.unisolated(world(d), x, laws.fresh(random, "heic"), how, "p", WHO, 2)
+    }
+}
+
+/// bug: a HEIC reader outlives its job or its deadline, holding the photo.
+/// oracle: as for the PDF reader.
+@test
+fn no_heic_reader_outlives_its_attempt(d: Dir, x: Exec, random: Random) waits {
+    for cancelled in [true, false] {
+        let name = laws.fresh(random, "heic")
+        laws.hung(world(d), x, name, "2h", WHO, "/target/heic\n", cancelled)
+    }
+}

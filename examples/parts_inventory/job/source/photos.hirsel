@@ -1,0 +1,79 @@
+//! Photos through the image reader. Every failure of it is final for the same bytes.
+
+/// `image_core` names no revision itself.
+pub const REVISION: String = "image_core/1.1.3"
+
+pub fn limits() -> image_core.image.Limits {
+    image_core.image.Limits(
+        max_bytes: 26214400,
+        max_header_bytes: 1048576,
+        max_pixels: 100000000,
+        max_frames: 1,
+        max_steps: 10000000000,
+        max_scratch_bytes: 268435456,
+    )
+}
+
+fn color(c: image_core.image.ColorRefusal) -> String {
+    match c {
+        Pq => "color: PQ",
+        Hlg => "color: HLG",
+        Transfer(n) => "color: transfer \(n)",
+        Primaries(n) => "color: primaries \(n)",
+        Matrix(n) => "color: matrix \(n)",
+        Cmyk => "color: CMYK",
+    }
+}
+
+pub fn final(take e: image_core.image.Error) -> readers.Final {
+    match e {
+        UnsupportedColor(c) => Unsupported(color(c)),
+        UnsupportedProfile => Unsupported("color profile"),
+        UnsupportedSampling => Unsupported("JPEG sampling"),
+        Unsupported | MissingDecoder(_) => Unsupported("image"),
+        UnknownFormat | Truncated | Malformed => Damaged,
+        ByteLimit | HeaderLimit | PixelLimit | FrameLimit | WorkLimit => TooLarge,
+        OutputLimit(_) | ScratchLimit(_) => TooLarge,
+    }
+}
+
+/// Any still picture in the HEIF family, by the brands that the file names.
+pub fn heif(content: Bytes) -> bool {
+    if list.len(content) < 16 || list.slice(content, 4, 8) != b"ftyp" {
+        return false
+    }
+    let size: u32 = list.word_be(content, 0)
+    let end = std.order.min(std.order.min(int.widen(size), list.len(content)), 256)
+    let mut at = 8u64
+    while at + 4 <= end {
+        let brand = list.slice(content, at, at + 4)
+        if brand == b"heic" || brand == b"heix" || brand == b"mif1" {
+            return true
+        }
+        // The word after the first brand is its version.
+        at += if at == 8 {
+            8
+        } else {
+            4
+        }
+    }
+    false
+}
+
+fn shown(content: Bytes) -> Result[readers.Size, readers.Final] {
+    let info = image_core.image.probe(content, limits()) ?=> final
+    // A color that no render can show is refused before the photo gets a name.
+    let _ = image_core.image.file_to_srgb(content, limits(), limits().max_bytes) ?=> final
+    Ok(
+        if info.orientation >= 5 {
+            readers.Size(width: info.height, height: info.width)
+        } else {
+            readers.Size(width: info.width, height: info.height)
+        },
+    )
+}
+
+/// The size of the upright photo.
+pub fn size(content: Bytes) -> readers.Answer[readers.Size] {
+    readers.Answer(by: string.from(REVISION), got: shown(content))
+}

@@ -1,0 +1,648 @@
+//! One model request, its reply and the reply's tool calls. `llm.turns` holds what was asked and
+//! what came back; `done` holds what the answers prove.
+
+pub type Answer: codec + send = Picture(readers.Shot) | Block(cells.Block) | Refused(tools.Refusal)
+
+/// `ask` is None when the call never became a selection.
+pub type Done: codec + send {
+    ask: Option[tools.Ask],
+    /// The reader that gave the answer. None when none was asked.
+    by: Option[String],
+    answer: Answer
+}
+
+/// `done[i]` answers the i-th call of the reply, so the results keep the model's order.
+pub type Turn: send {
+    state: llm.turns.State,
+    done: List[Done]
+}
+
+pub type Decision: codec + send = Approve | Decline(String)
+
+/// Nothing was recorded: the same call can run again.
+pub type Stop: key + send =
+    Reader(readers.Passing)
+    | ReaderDisagrees
+    | Record(llm.turns.Error)
+    | Blocked(llm.turns.Recovery)
+
+/// `Waiting`: no whole reply. `Answered`: ready for the next request. `Last`: it has no calls.
+/// `Ended`: cancelled, whatever it still waited for.
+pub type Phase: key + send = Waiting | Open | Answered | Last | Ended
+
+/// Bytes that hold no reply. `whole` is false for a stream that ended early. `paid` is None
+/// unless they say what was used.
+pub type Unread: send {
+    whole: bool,
+    paid: Option[llm.turns.Receipt]
+}
+
+type Spent {
+    cells: u64,
+    pixels: u64,
+    reply_bytes: u64
+}
+
+fn hex(b: Bytes) -> String {
+    std.hex.encode(bytebuf.view_inline(std.sha256.hash(b), 0, 32))
+}
+
+pub fn blob(b: Bytes) -> llm.turns.Blob {
+    llm.turns.Blob(digest: hex(b), length: list.len(b))
+}
+
+/// Names the files a job reads, and with them the job.
+fn inputs(j: job.Job) -> String {
+    let mut all: Bytes = list.new()
+    for s in j.sources {
+        for byte in s.digest {
+            list.push(mut all, byte)
+        }
+    }
+    hex(all)
+}
+
+/// What the turn may still hold: the calls of a job are counted over all its turns.
+fn limits(j: job.Job, earlier: List[Turn]) -> llm.turns.Limits {
+    let mut used = 0u64
+    for past in earlier {
+        used += list.len(calls(past))
+    }
+    llm.turns.Limits(
+        calls: if used < j.limits.calls {
+            j.limits.calls - used
+        } else {
+            0
+        },
+        record_bytes: 1048576,
+        partial_bytes: 65536,
+    )
+}
+
+fn prepared(j: job.Job, earlier: List[Turn], body: Bytes) -> llm.turns.Prepared {
+    let mut schemas: Bytes = list.new()
+    for t in tools.declared() {
+        list.append(mut schemas, string.as_bytes(t.schema))
+    }
+    llm.turns.Prepared(
+        job: inputs(j),
+        turn: list.len(earlier),
+        route: endpoint.route(),
+        schema_rev: hex(schemas),
+        parser_rev: string.from(endpoint.PARSER),
+        request: blob(body),
+        policy: llm.turns.Policy(repeat: false, input_digest: inputs(j), kind: Paid),
+    )
+}
+
+fn key(j: job.Job, earlier: List[Turn], body: Bytes) -> llm.turns.Key {
+    Model(inputs(j), list.len(earlier), hex(body))
+}
+
+/// A turn whose request has this body. Nothing is sent yet.
+pub fn begin(j: job.Job, earlier: List[Turn], body: Bytes, generation: u64) -> Turn {
+    let state = result.unwrap(llm.turns.start(prepared(j, earlier, body), limits(j, earlier)))
+    let mut t = Turn(state: take state, done: list.new())
+    claim(mut t, generation)
+    t
+}
+
+/// Shuts out every earlier process.
+pub fn claim(mut t: Turn, generation: u64) {
+    if generation > 1 {
+        result.unwrap(llm.turns.advance(mut t.state, generation))
+    }
+}
+
+pub fn restored(
+    j: job.Job,
+    earlier: List[Turn],
+    kept: Bytes,
+    take done: List[Done],
+) -> Result[Turn, llm.turns.Error] {
+    Ok(Turn(state: llm.turns.decode(kept, limits(j, earlier))?, done: take done))
+}
+
+/// The turn as it goes to disk.
+pub fn kept(t: Turn) -> Bytes {
+    result.unwrap(llm.turns.encode(t.state))
+}
+
+/// What the record allows for the paid request. `Prepare` means: keep the turn, then send.
+pub fn send(
+    j: job.Job,
+    earlier: List[Turn],
+    mut t: Turn,
+    body: Bytes,
+    generation: u64,
+) -> Result[llm.turns.Recovery, llm.turns.Error] {
+    let paid = key(j, earlier, body)
+    // The endpoint can be asked about an ID it gave, not about a request that got none.
+    let known = match llm.turns.attempt(t.state, paid) {
+        Ok(a) => option.is_some(a.lookup),
+        Error(_) => false,
+    }
+    let today = llm.turns.Current(
+        repeat: false,
+        authorized: true,
+        input_digest: inputs(j),
+        request: Some(prepared(j, earlier, body)),
+        lookup: known,
+    )
+    let plan = llm.turns.recover(t.state, paid, today)?
+    if plan == Prepare {
+        llm.turns.apply_at(mut t.state, generation, Started(take paid))?
+    }
+    Ok(take plan)
+}
+
+/// True when this very body was sent for the turn.
+pub fn sent(j: job.Job, earlier: List[Turn], t: Turn, body: Bytes) -> bool {
+    result.is_ok(llm.turns.attempt(t.state, key(j, earlier, body)))
+}
+
+/// Accepts the whole reply before any call of it may run.
+pub fn heard(
+    mut t: Turn,
+    generation: u64,
+    reply: llm.Reply,
+    raw: Bytes,
+) -> Result[(), llm.turns.Error] {
+    let whole = llm.turns.from_reply(reply, blob(raw))
+    llm.turns.apply_at(mut t.state, generation, ReplyComplete(take whole))
+}
+
+/// The endpoint took the request and will answer under this ID.
+pub fn accepted(
+    j: job.Job,
+    earlier: List[Turn],
+    mut t: Turn,
+    body: Bytes,
+    generation: u64,
+    id: String,
+) -> Result[(), llm.turns.Error] {
+    llm.turns.apply_at(
+        mut t.state,
+        generation,
+        Unknown(key(j, earlier, body), Some(string.from(id))),
+    )
+}
+
+/// Ends the turn on a reply that stopped early: keeps its beginning, and its bill if it has one.
+pub fn interrupted(
+    mut t: Turn,
+    generation: u64,
+    raw: Bytes,
+    paid: Option[llm.turns.Receipt],
+) -> Result[(), llm.turns.Error] {
+    let mut start: Bytes = list.new()
+    list.append(mut start, list.slice(raw, 0, std.order.min(list.len(raw), 65536)))
+    llm.turns.apply_at(mut t.state, generation, Interrupted(take start))?
+    match paid {
+        Some(known) => billed(mut t, generation, generation, known),
+        None => Ok(()),
+    }
+}
+
+/// Ends the turn on a whole reply that `heard` refused, or that nobody can read.
+pub fn unusable(
+    mut t: Turn,
+    generation: u64,
+    raw: Bytes,
+    why: llm.turns.Error,
+    paid: Option[llm.turns.Receipt],
+) -> Result[(), llm.turns.Error] {
+    llm.turns.apply_at(mut t.state, generation, Unusable(blob(raw), clone(why), clone(paid)))
+}
+
+/// Takes the bill, and nothing else, of a reply that came after the turn had ended. `asked` is
+/// the generation that waited for it: the one that sent the request, or a later one that polled.
+pub fn billed(
+    mut t: Turn,
+    generation: u64,
+    asked: u64,
+    paid: llm.turns.Receipt,
+) -> Result[(), llm.turns.Error] {
+    let mut sender = 0u64
+    for b in bills(t) {
+        if b.generation <= asked {
+            sender = b.generation
+        }
+    }
+    llm.turns.apply_at(mut t.state, generation, Charged(sender, clone(paid)))
+}
+
+/// Nothing is sent, read or accepted for the turn from now on.
+pub fn cancel(mut t: Turn, generation: u64) -> Result[(), llm.turns.Error] {
+    llm.turns.apply_at(mut t.state, generation, Cancel)
+}
+
+/// One for each time the turn's request was sent.
+pub fn bills(t: Turn) -> List[llm.turns.Bill] {
+    llm.turns.bills(t.state)
+}
+
+pub fn phase(t: Turn) -> Phase {
+    let all = llm.turns.next(t.state)
+    match all[0] {
+        Ask(_, _) => Answered,
+        Done(_) => Last,
+        Cancelled => Ended,
+        Decide(_) => Open,
+        Run(_, _) => Open,
+        Settle(Tool(_, _, _, _, _)) => Open,
+        _ => Waiting,
+    }
+}
+
+/// The calls of the reply in the model's order; an exact repetition is one call.
+pub fn calls(t: Turn) -> List[llm.Call] {
+    let mut out: List[llm.Call] = list.new()
+    let Some(whole) = llm.turns.record(t.state) else {
+        return out
+    }
+    for block in whole.message.blocks {
+        if let ToolCall(call) = block {
+            if !std.list.any(
+                out,
+                fn(seen: llm.Call) -> bool {
+                    seen.id == call.id
+                },
+            ) {
+                list.push(mut out, clone(call))
+            }
+        }
+    }
+    out
+}
+
+pub fn pending(t: Turn) -> List[String] {
+    let mut out: List[String] = list.new()
+    for call in llm.turns.pending(t.state) {
+        list.push(mut out, string.from(call.id))
+    }
+    out
+}
+
+fn encoded_bytes(n: u64) -> u64 {
+    (n + 2) / 3 * 4
+}
+
+/// The text a model gets with an answer.
+pub fn text(d: Done) -> String {
+    match d.answer {
+        Refused(why) => tools.refusal_text(why),
+        Block(found) => {
+            let Some(Read(file: file, ..)) = d.ask else {
+                fail("a block answers a cells call")
+            }
+            cells.text(file, found)
+        },
+        Picture(_) => {
+            let Some(Render(file: file, page: page, ..)) = d.ask else {
+                fail("a picture answers a render call")
+            }
+            let mut out = std.json.builder()
+            std.json.begin_object(mut out)
+            std.json.builder_field_str(mut out, "file", file)
+            std.json.builder_field_u64(mut out, "page", int.widen(page))
+            std.json.builder_field_str(mut out, "mediaType", "image/jpeg")
+            std.json.end_object(mut out)
+            std.json.finish_builder(take out)
+        },
+    }
+}
+
+fn reply_bytes(d: Done) -> u64 {
+    let image = match d.answer {
+        Picture(shot) => encoded_bytes(list.len(shot.jpeg)),
+        _ => 0,
+    }
+    image + string.byte_len(text(d))
+}
+
+fn spent(earlier: List[Turn], t: Turn) -> Spent {
+    let mut total = Spent(cells: 0, pixels: 0, reply_bytes: 0)
+    let add = fn(mut total: Spent, d: Done) {
+        match d.answer {
+            Picture(shot) => {
+                let wide: u64 = int.widen(shot.width)
+                total.pixels += wide * int.widen(shot.height)
+            },
+            Block(found) => {
+                total.cells += cells.count(found.found.region)
+            },
+            Refused(_) => {},
+        }
+        total.reply_bytes += reply_bytes(d)
+    }
+    for past in earlier {
+        for d in past.done {
+            add(mut total, d)
+        }
+    }
+    for d in t.done {
+        add(mut total, d)
+    }
+    total
+}
+
+fn over(name: String, allowed: u64, used: u64, asked: u64) -> Option[tools.Refusal] {
+    let left = if used < allowed {
+        allowed - used
+    } else {
+        0
+    }
+    if asked > left {
+        Some(OverBudget(name: string.from(name), allowed: left, asked))
+    } else {
+        None
+    }
+}
+
+fn full_size(f: job.Facts, page: u32, scale: u32) -> readers.Size {
+    match f {
+        Pages(pages) => {
+            let p = view pages[int.widen(page) - 1]
+            let by: f64 = float.from_int(scale)
+            readers.Size(width: pixels(p.width_pt * by), height: pixels(p.height_pt * by))
+        },
+        Picture(size) => size,
+        Sheets(..) => fail("checked: a workbook has no pages"),
+    }
+}
+
+fn pixels(x: f64) -> u32 {
+    result.unwrap(float.to_int(float.ceil(x)))
+}
+
+/// An answer and the reader that gave it.
+type Got {
+    by: Option[String],
+    answer: Answer
+}
+
+fn unread(take why: tools.Refusal) -> Got {
+    Got(by: None, answer: Refused(take why))
+}
+
+/// An answer that isn't what was asked for stops the job.
+fn answered(take by: String, fits: bool, take answer: Answer) -> Result[Got, Stop] {
+    if !fits {
+        return Error(ReaderDisagrees)
+    }
+    Ok(Got(by: Some(take by), answer: take answer))
+}
+
+fn render[C](
+    j: job.Job,
+    mut r: readers.Readers[C],
+    used: Spent,
+    source: job.Source,
+    page: u32,
+    crop: readers.Crop,
+) -> Result[Got, Stop] waits {
+    let want = readers.cropped(full_size(source.facts, page, j.output.scale), crop)
+    let area: u64 = int.widen(want.width)
+    let asked = area * int.widen(want.height)
+    if let Some(take why) = over("pixels-per-render", j.limits.pixels_per_render, 0, asked) {
+        return Ok(unread(take why))
+    }
+    if let Some(take why) = over("pixels", j.limits.pixels, used.pixels, asked) {
+        return Ok(unread(take why))
+    }
+    let got = match source.facts {
+        Pages(_) => (r.render_page)(mut r.context, source.content, page, crop, j.output),
+        _ => (r.render_photo)(mut r.context, source.content, crop, j.output),
+    }
+    let readers.Answer(by: take by, got: take got) = take got ?=> Reader
+    match take got {
+        Error(take why) => answered(take by, true, Refused(Unreadable(take why))),
+        Ok(take shot) => {
+            let fits = shot.width == want.width && shot.height == want.height
+            answered(take by, fits, Picture(take shot))
+        },
+    }
+}
+
+fn read[C](
+    j: job.Job,
+    mut r: readers.Readers[C],
+    used: Spent,
+    source: job.Source,
+    area: workbook.Region,
+) -> Result[Got, Stop] waits {
+    let asked = cells.count(area)
+    if let Some(take why) = over("cells-per-read", j.limits.cells_per_read, 0, asked) {
+        return Ok(unread(take why))
+    }
+    if let Some(take why) = over("cells", j.limits.cells, used.cells, asked) {
+        return Ok(unread(take why))
+    }
+    let Sheets(selected: selected, ..) = source.facts else {
+        fail("checked: only a workbook has cells")
+    }
+    let got = (r.read_cells)(mut r.context, source.content, selected, area)
+    let readers.Answer(by: take by, got: take got) = take got ?=> Reader
+    match take got {
+        Error(take why) => answered(take by, true, Refused(Unreadable(take why))),
+        Ok(take block) => {
+            let found = view block.found
+            let fits = found.region == area
+                && found.grid.sheet.name == selected
+                && list.len(found.cells) == asked
+            answered(take by, fits, Block(take block))
+        },
+    }
+}
+
+fn capped(j: job.Job, used: Spent, take done: Done) -> Done {
+    let size = reply_bytes(done)
+    match over("reply-bytes", j.limits.reply_bytes, used.reply_bytes, size) {
+        Some(take why) => {
+            let Done(ask: take ask, by: take by, ..) = take done
+            Done(ask: take ask, by: take by, answer: Refused(take why))
+        },
+        None => take done,
+    }
+}
+
+fn first_open(t: Turn) -> Option[llm.turns.Action] {
+    if phase(t) == Open {
+        Some(clone(llm.turns.next(t.state)[0]))
+    } else {
+        None
+    }
+}
+
+/// Decides the first open call: refuses it for good, or claims it for `run`. Keep the turn
+/// before running anything. True when there is something to run.
+pub fn decide(
+    j: job.Job,
+    earlier: List[Turn],
+    mut t: Turn,
+    generation: u64,
+    approve: fn(String, tools.Ask) -> Decision,
+) -> Result[bool, Stop] {
+    let Some(take open) = first_open(t) else {
+        return Ok(false)
+    }
+    let paid = match take open {
+        Decide(take call) => {
+            let mut ask: Option[tools.Ask] = None
+            let why: Option[tools.Refusal] = match tools.check(j, call.name, call.args) {
+                Error(take why) => Some(take why),
+                Ok(take wanted) => {
+                    let said = approve(call.id, wanted)
+                    ask = Some(take wanted)
+                    match take said {
+                        Decline(take why) => Some(Declined(take why)),
+                        Approve => None,
+                    }
+                },
+            }
+            if let Some(take why) = take why {
+                let no = capped(
+                    j,
+                    spent(earlier, t),
+                    Done(ask: take ask, by: None, answer: Refused(take why)),
+                )
+                let told: llm.turns.Decision = Decline(text(no))
+                llm.turns.apply_at(mut t.state, generation, Decided(clone(call.id), take told))
+                    ?=> Record
+                list.push(mut t.done, take no)
+                return Ok(false)
+            }
+            let policy = llm.turns.Policy(repeat: true, input_digest: inputs(j), kind: Read)
+            let yes: llm.turns.Decision = Approve(hex(string.as_bytes(call.args)), take policy)
+            llm.turns.apply_at(mut t.state, generation, Decided(clone(call.id), take yes))
+                ?=> Record
+            claimed(first_open(t))
+        },
+        take other => claimed(Some(take other)),
+    }
+    let today = llm.turns.Current(
+        repeat: true,
+        authorized: true,
+        input_digest: inputs(j),
+        request: None,
+        lookup: false,
+    )
+    match llm.turns.recover(t.state, paid, today) ?=> Record {
+        Prepare => {
+            llm.turns.apply_at(mut t.state, generation, Started(take paid)) ?=> Record
+        },
+        RepeatRead => {},
+        take no => return Error(Blocked(take no)),
+    }
+    Ok(true)
+}
+
+fn claimed(take open: Option[llm.turns.Action]) -> llm.turns.Key {
+    match take open {
+        Some(Run(_, take key)) => take key,
+        Some(Settle(take key)) => take key,
+        _ => fail("a decided call has a key"),
+    }
+}
+
+/// Runs the call that `decide` claimed and records its answer, or records nothing.
+pub fn run[C](
+    j: job.Job,
+    mut r: readers.Readers[C],
+    earlier: List[Turn],
+    mut t: Turn,
+    generation: u64,
+) -> Result[(), Stop] waits {
+    let call = clone(calls(t)[list.len(t.done)])
+    let used = spent(earlier, t)
+    let ask = result.unwrap(tools.check(j, call.name, call.args))
+    let got = match ask {
+        Render(file: file, page: page, crop: crop) => {
+            let source = option.unwrap(job.find(j, file))
+            render(j, mut r, used, source, page, crop)?
+        },
+        Read(file: file, area: area) => {
+            let source = option.unwrap(job.find(j, file))
+            read(j, mut r, used, source, area)?
+        },
+    }
+    let Got(by: take by, answer: take answer) = take got
+    let done = capped(j, used, Done(ask: Some(take ask), by: take by, answer: take answer))
+    let mut images: List[llm.turns.ImageRef] = list.new()
+    if let Picture(shot) = done.answer {
+        list.push(mut images, llm.turns.ImageRef(mime: "image/jpeg", blob: blob(shot.jpeg)))
+    }
+    let failed = match done.answer {
+        Refused(_) => true,
+        _ => false,
+    }
+    let told = llm.turns.Outcome(
+        call_id: clone(call.id),
+        name: clone(call.name),
+        text: text(done),
+        images: take images,
+        failed,
+    )
+    let which = claimed(first_open(t))
+    llm.turns.apply_at(mut t.state, generation, Finished(take which, take told)) ?=> Record
+    list.push(mut t.done, take done)
+    Ok(())
+}
+
+/// The model's own words, without its calls and thinking.
+pub fn words(t: Turn) -> String {
+    let mut out = ""
+    let Some(whole) = llm.turns.record(t.state) else {
+        return out
+    }
+    for block in whole.message.blocks {
+        if let Text(said) = block {
+            string.push(mut out, said)
+        }
+    }
+    out
+}
+
+/// The recorded outcomes with the pictures they name.
+fn results(t: Turn, outcomes: List[llm.turns.Outcome]) -> llm.Message {
+    let mut blocks: List[llm.Block] = list.new()
+    for i in 0u64 .. list.len(outcomes) {
+        let o = view outcomes[i]
+        let mut images: List[llm.Media] = list.new()
+        for image in o.images {
+            let Picture(shot) = t.done[i].answer else {
+                fail("a recorded picture is not an answer")
+            }
+            assert(blob(shot.jpeg) == image.blob, "a picture differs from its record")
+            list.push(mut images, llm.Media(mime: clone(image.mime), data: clone(shot.jpeg)))
+        }
+        list.push(
+            mut blocks,
+            ToolResult(llm.Outcome(
+                call_id: clone(o.call_id),
+                name: clone(o.name),
+                text: clone(o.text),
+                images: take images,
+                failed: o.failed,
+            )),
+        )
+    }
+    llm.Message(role: User, blocks: take blocks)
+}
+
+/// None while a call is still open.
+pub fn request(prompt: String, turns: List[Turn], max_output: u64) -> Option[llm.Request] {
+    let mut out = llm.request("", max_output)
+    out.tools = tools.declared()
+    list.push(mut out.messages, llm.user(prompt))
+    for t in turns {
+        let all = llm.turns.next(t.state)
+        let Ask(said, outcomes) = all[0] else {
+            return None
+        }
+        list.push(mut out.messages, clone(said))
+        list.push(mut out.messages, results(t, outcomes))
+    }
+    Some(take out)
+}

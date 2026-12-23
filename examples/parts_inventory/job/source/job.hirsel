@@ -1,0 +1,184 @@
+//! One job: its files under names of its own, and the limits on them.
+
+pub type Kind: key + codec + send = Document | Photo | Workbook
+
+pub type Handle: key + codec + send {
+    kind: Kind,
+    number: u32
+}
+
+pub type Facts: codec + send =
+    Pages(List[readers.Page])
+    | Picture(readers.Size)
+    | Sheets(names: List[String], selected: String)
+
+pub type Source: send {
+    handle: Handle,
+    digest: Inline[u8, 32],
+    content: Bytes,
+    facts: Facts,
+    read_by: String
+}
+
+pub type Limits: codec + send {
+    files: u64,
+    file_bytes: u64,
+    job_bytes: u64,
+    pages: u64,
+    calls: u64,
+    cells_per_read: u64,
+    cells: u64,
+    pixels_per_render: u64,
+    pixels: u64,
+    reply_bytes: u64
+}
+
+pub type Job: send {
+    sources: List[Source],
+    limits: Limits,
+    output: readers.Output
+}
+
+pub type IntakeError: key + send =
+    TooManyFiles
+    | FileTooLarge
+    | JobTooLarge
+    | TooManyPages
+    | UnknownFormat
+    | UnknownSheet
+    | Unreadable(readers.Final)
+    | Reader(readers.Passing)
+
+pub fn limits() -> Limits {
+    Limits(
+        files: 6,
+        file_bytes: 26214400,
+        job_bytes: 157286400,
+        pages: 40,
+        calls: 16,
+        cells_per_read: 2000,
+        cells: 10000,
+        pixels_per_render: 8000000,
+        pixels: 40000000,
+        reply_bytes: 8388608,
+    )
+}
+
+pub fn new(limits: Limits, output: readers.Output) -> Job {
+    Job(sources: list.new(), limits: clone(limits), output)
+}
+
+fn letter(k: Kind) -> String {
+    string.from(
+        match k {
+            Document => "F",
+            Photo => "P",
+            Workbook => "W",
+        },
+    )
+}
+
+pub fn show(h: Handle) -> String {
+    "\(letter(h.kind))\(h.number)"
+}
+
+/// The one spelling `show` gives. `F01` and `f1` name nothing.
+pub fn find(j: Job, name: String) -> Option[View[Source]] in j {
+    std.list.find(
+        j.sources,
+        fn(s: Source) -> bool {
+            show(s.handle) == name
+        },
+    )
+}
+
+fn kind(content: Bytes) -> Option[Kind] {
+    if std.list.starts_with(content, b"%PDF-") {
+        Some(Document)
+    } else if std.list.starts_with(content, b"\xff\xd8\xff") || photos.heif(content) {
+        Some(Photo)
+    } else if std.list.starts_with(content, b"PK\x03\x04") {
+        Some(Workbook)
+    } else {
+        None
+    }
+}
+
+fn page_count(f: Facts) -> u64 {
+    match f {
+        Pages(pages) => list.len(pages),
+        _ => 1,
+    }
+}
+
+fn told[T](
+    take got: Result[readers.Answer[T], readers.Passing],
+    mut read_by: String,
+) -> Result[T, IntakeError] {
+    let readers.Answer(by: take by, got: take got) = take got ?=> Reader
+    read_by = take by
+    Ok(take got ?=> Unreadable)
+}
+
+/// Counts the file before any reader sees it, and its pages before it gets a name.
+pub fn bind[C](
+    mut j: Job,
+    mut r: readers.Readers[C],
+    take content: Bytes,
+    sheet: Option[String],
+) -> Result[Handle, IntakeError] waits {
+    if list.len(j.sources) >= j.limits.files {
+        return Error(TooManyFiles)
+    }
+    if list.len(content) > j.limits.file_bytes {
+        return Error(FileTooLarge)
+    }
+    let mut total = list.len(content)
+    let mut pages = 0u64
+    for s in j.sources {
+        total += list.len(s.content)
+        pages += page_count(s.facts)
+    }
+    if total > j.limits.job_bytes {
+        return Error(JobTooLarge)
+    }
+    let Some(found) = kind(content) else {
+        return Error(UnknownFormat)
+    }
+    let mut read_by = ""
+    let facts = match found {
+        Document => Pages(told((r.pages)(mut r.context, content), mut read_by)?),
+        Photo => Picture(told((r.picture)(mut r.context, content), mut read_by)?),
+        Workbook => {
+            let names = told((r.sheets)(mut r.context, content), mut read_by)?
+            let selected = match sheet {
+                Some(name) => string.from(name),
+                None => if list.len(names) == 1 {
+                    string.from(names[0])
+                } else {
+                    return Error(UnknownSheet)
+                },
+            }
+            if !std.list.contains(names, selected) {
+                return Error(UnknownSheet)
+            }
+            Sheets(names: take names, selected: take selected)
+        },
+    }
+    if pages + page_count(facts) > j.limits.pages {
+        return Error(TooManyPages)
+    }
+    let mut number = 1u32
+    for s in j.sources {
+        if s.handle.kind == found {
+            number += 1
+        }
+    }
+    let handle = Handle(kind: found, number)
+    let digest = std.sha256.hash(content)
+    list.push(
+        mut j.sources,
+        Source(handle, digest, content: take content, facts: take facts, read_by: take read_by),
+    )
+    Ok(handle)
+}

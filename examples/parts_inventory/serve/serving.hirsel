@@ -1,0 +1,346 @@
+//! Holds one job and does one kept step per command, so that a watcher can end the process
+//! between any two. It has no network: whatever else it needs, it asks the watcher.
+
+/// The way to the watcher.
+pub type Line: send {
+    input: Stdin,
+    out: Stdout,
+    buf: Bytes
+}
+
+pub fn line(input: Stdin, out: Stdout) -> Line {
+    Line(input, out, buf: list.new())
+}
+
+/// None when the watcher is gone.
+pub fn next(mut l: Line) -> Option[wire.Down] waits {
+    loop {
+        let short = wire.lacking(l.buf)
+        if short == 0 {
+            return wire.unframe(mut l.buf)
+        }
+        list.reserve(mut l.buf, short)
+        match stdin.read(l.input, mut l.buf, Never) {
+            Ok(n) => if n == 0 {
+                return None
+            },
+            Error(_) => return None,
+        }
+    }
+}
+
+pub fn say(l: Line, take up: wire.Up) waits {
+    result.unwrap(stdout.write_bytes(l.out, wire.frame(up)))
+}
+
+/// None when nobody answered.
+pub fn call[T: codec](mut l: Line, name: String, take input: Bytes) -> Option[T] waits {
+    say(l, Call(name: string.from(name), input: take input))
+    match next(mut l) {
+        Some(Answer(b)) => wire.value(b),
+        _ => None,
+    }
+}
+
+fn asked[T: codec](
+    mut l: Line,
+    name: String,
+    take input: Bytes,
+) -> Result[parts.readers.Answer[T], parts.readers.Passing] waits {
+    let got: Option[(String, Result[T, parts.readers.Final])] = call(mut l, name, take input)
+    match take got {
+        Some((take by, take got)) => Ok(parts.readers.Answer(by: take by, got: take got)),
+        None => Error(Passing("no answer")),
+    }
+}
+
+/// What the readers hold: the way to the watcher and whatever opens the files.
+pub type Desk[E] {
+    line: Line,
+    eyes: E
+}
+
+pub fn desk[E](input: Stdin, out: Stdout, take eyes: E) -> Desk[E] {
+    Desk(line: line(input, out), eyes: take eyes)
+}
+
+/// The calls that open a PDF or a photo are the program's own; the watcher answers the others.
+pub fn readers[E](
+    take context: Desk[E],
+    pages: fn(
+        mut Desk[E],
+        Bytes,
+    ) -> Result[parts.readers.Answer[List[parts.readers.Page]], parts.readers.Passing] waits,
+    picture: fn(
+        mut Desk[E],
+        Bytes,
+    ) -> Result[parts.readers.Answer[parts.readers.Size], parts.readers.Passing] waits,
+    render_page: fn(
+        mut Desk[E],
+        Bytes,
+        u32,
+        parts.readers.Crop,
+        parts.readers.Output,
+    ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] waits,
+    render_photo: fn(
+        mut Desk[E],
+        Bytes,
+        parts.readers.Crop,
+        parts.readers.Output,
+    ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] waits,
+) -> parts.readers.Readers[Desk[E]] {
+    parts.readers.Readers(
+        context: take context,
+        pages,
+        picture,
+        sheets: fn(
+            mut d: Desk[E],
+            b: Bytes,
+        ) -> Result[parts.readers.Answer[List[String]], parts.readers.Passing] waits {
+            asked(mut d.line, "sheets", wire.encoded(std.sha256.hash(b)))
+        },
+        render_page,
+        render_photo,
+        read_cells: fn(
+            mut d: Desk[E],
+            b: Bytes,
+            sheet: String,
+            area: workbook.Region,
+        ) -> Result[parts.readers.Answer[parts.cells.Block], parts.readers.Passing] waits {
+            asked(mut d.line, "cells", wire.encoded((std.sha256.hash(b), clone(sheet), area)))
+        },
+    )
+}
+
+fn always(_: String, _: parts.tools.Ask) -> parts.turn.Decision {
+    Approve
+}
+
+/// The reply that these events make, or what is left of one: its bill, if it names one.
+fn assembled(
+    take read: Result[(), llm.Error],
+    events: List[llm.Event],
+    whole: bool,
+) -> Result[llm.Reply, parts.turn.Unread] {
+    let mut a = llm.assembler(llm.bounds())
+    let mut good = result.is_ok(read)
+    let mut used: Option[llm.Usage] = None
+    let mut said: Option[llm.Receipt] = None
+    for e in events {
+        match e {
+            Usage(n) => {
+                used = Some(clone(n))
+            },
+            Receipt(r) => {
+                said = Some(clone(r))
+            },
+            _ => {},
+        }
+        good = good && result.is_ok(llm.push(mut a, e))
+    }
+    if good {
+        if let Ok(take reply) = llm.finish(take a) {
+            return Ok(take reply)
+        }
+    }
+    let paid = match (take said, take used) {
+        (
+            Some(take provider),
+            Some(take usage),
+        ) => if option.is_some(usage.input) || option.is_some(usage.output) {
+            Some(llm.turns.Receipt(provider: take provider, usage: take usage))
+        } else {
+            None
+        },
+        _ => None,
+    }
+    Error(parts.turn.Unread(whole, paid: take paid))
+}
+
+/// Reads a whole body as the job's own endpoint sends it.
+fn whole(body: Bytes) -> Result[llm.Reply, parts.turn.Unread] {
+    let target = result.unwrap(llm.route.target(parts.endpoint.route()))
+    let mut events: List[llm.Event] = list.new()
+    let read = llm.wire.whole(target, body, llm.bounds(), mut events)
+    assembled(take read, events, true)
+}
+
+/// The same for a stream.
+fn streamed(body: Bytes) -> Result[llm.Reply, parts.turn.Unread] {
+    let target = result.unwrap(llm.route.target(parts.endpoint.route()))
+    let mut events: List[llm.Event] = list.new()
+    let mut d = llm.wire.decoder(target, llm.bounds())
+    let mut read = llm.wire.feed(mut d, body, mut events)
+    if result.is_ok(read) {
+        read = llm.wire.finish(mut d, mut events)
+    }
+    if result.is_err(read) {
+        llm.wire.release(mut d, mut events)
+    }
+    assembled(take read, events, false)
+}
+
+fn blocked(p: llm.turns.Recovery) -> String {
+    match p {
+        UnknownDelivery => "reconcile",
+        Reconcile(_) => "reconcile",
+        ShowPartial => "interrupted",
+        Unusable => "unusable",
+        _ => "blocked",
+    }
+}
+
+fn received(
+    mut d: parts.state.Disk,
+    mut s: parts.state.State,
+    generation: u64,
+    got: wire.Model,
+) -> String waits {
+    let told = match got {
+        Later(id) => return if result.unwrap(parts.state.accepted(mut d, mut s, generation, id)) {
+            "accepted \(id)"
+        } else {
+            "stale"
+        },
+        Whole(b) => parts.state.heard(mut d, mut s, generation, whole(b), b),
+        Cut(b) => parts.state.heard(mut d, mut s, generation, streamed(b), b),
+    }
+    match result.unwrap(take told) {
+        Opened => "reply",
+        Final => "last reply",
+        Rejected(_) => "unusable",
+        Interrupted => "interrupted",
+        Billed => "billed",
+        Stale => "stale",
+    }
+}
+
+fn paid(
+    mut d: parts.state.Disk,
+    mut s: parts.state.State,
+    mut l: Line,
+    name: String,
+    take input: Bytes,
+) -> String waits {
+    let got: Option[wire.Model] = call(mut l, name, take input)
+    match got {
+        Some(m) => {
+            let generation = s.generation
+            received(mut d, mut s, generation, m)
+        },
+        None => "unknown",
+    }
+}
+
+fn step[E](
+    mut d: parts.state.Disk,
+    mut s: parts.state.State,
+    mut r: parts.readers.Readers[Desk[E]],
+) -> String waits {
+    match parts.state.work(mut d, mut s, mut r, always) {
+        Ok(Some(id)) => return "answered \(id)",
+        Ok(None) => {},
+        Error(Turn(Blocked(plan))) => return blocked(plan),
+        Error(Turn(Reader(Passing(why)))) => return "failed: \(why)",
+        Error(Turn(_)) => return "failed",
+        Error(Kept(_)) => fail("the answer was not kept"),
+    }
+    match result.unwrap(parts.state.ask(mut d, mut s)) {
+        Send(take body) => paid(mut d, mut s, mut r.context.line, "model", take body),
+        Poll(take id) => paid(mut d, mut s, mut r.context.line, "poll", string.into_bytes(take id)),
+        Blocked(plan, bills) => "\(blocked(plan)), \(parts.report.bill(bills))",
+        Differs(_) => "the request differs from the one sent",
+        Unfit(_) => fail("the route can't take the request"),
+        CallsOpen => fail("no call was open"),
+        Cancelled(bills) => "cancelled, \(parts.report.bill(bills))",
+        Finished => finished(s),
+    }
+}
+
+fn finished(s: parts.state.State) -> String {
+    let Some(last) = s.last else {
+        return "unfinished"
+    }
+    parts.report.text(s.job, s.done, last)
+}
+
+/// The name of the reader's failure that ended it.
+fn intake[E](
+    mut d: parts.state.Disk,
+    mut r: parts.readers.Readers[Desk[E]],
+) -> Result[(), String] waits {
+    let output = parts.readers.Output(scale: 3, quality: 90)
+    let mut j = parts.job.new(parts.job.limits(), output)
+    let files: Option[List[(Bytes, Option[String])]] = call(mut r.context.line, "files", list.new())
+    for (content, sheet) in option.unwrap(files) {
+        match parts.job.bind(mut j, mut r, clone(content), clone(sheet)) {
+            Ok(_) => {},
+            Error(Reader(Passing(why))) => return Error(clone(why)),
+            Error(_) => fail("a file was refused"),
+        }
+    }
+    let prompt: Option[String] = call(mut r.context.line, "prompt", list.new())
+    result.unwrap(parts.state.create(mut d, j, option.unwrap(prompt), 1024))
+    Ok(())
+}
+
+/// The job's own directory, opened for writing.
+pub fn disk(
+    root: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    name: String,
+    fresh: bool,
+) -> parts.state.Disk waits {
+    let home = result.unwrap(std.dir.create_dir_all(root, name))
+    let mut options = store.writer_opening(Directory, 268435456, store.default_settings())
+    options.settings.create = Some(fresh)
+    let db = result.unwrap(store.open(tasks, home, clock, random, options))
+    result.unwrap(parts.state.attach(take db))
+}
+
+/// `NAME new` or `NAME old`: serves the job in this directory until the watcher is gone.
+pub fn serve[E](
+    root: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    argv: Args,
+    take r: parts.readers.Readers[Desk[E]],
+) -> Result[(), Exit] waits {
+    let fresh = option.unwrap(args.get(argv, 1)) == "new"
+    let mut d = disk(root, clock, random, tasks, option.unwrap(args.get(argv, 0)), fresh)
+    let mut r = take r
+    if fresh {
+        if let Error(why) = intake(mut d, mut r) {
+            say(r.context.line, Said("failed: \(why)"))
+            result.unwrap(parts.state.close(take d))
+            return Error(Exit(status: 5))
+        }
+    }
+    let mut s = result.unwrap(parts.state.load(mut d, true))
+    say(r.context.line, Said("open \(s.generation)"))
+    while let Some(Do(words)) = next(mut r.context.line) {
+        let said = if words == "step" {
+            step(mut d, mut s, mut r)
+        } else if words == "cancel" {
+            result.unwrap(parts.state.cancel(mut d, mut s))
+            step(mut d, mut s, mut r)
+        } else if words == "prepare" {
+            let Some(Ok(body)) = parts.state.body(s, s.done) else {
+                fail("no next request")
+            }
+            "next \(std.hex.encode(bytebuf.view_inline(std.sha256.hash(body), 0, 32)))"
+        } else if let Some(of) = std.string.strip_prefix(words, "late ") {
+            let generation = result.unwrap(std.int.parse_uint(of, 10))
+            let got: Option[wire.Model] = call(mut r.context.line, "late", list.new())
+            received(mut d, mut s, generation, option.unwrap(got))
+        } else {
+            fail("unknown command")
+        }
+        say(r.context.line, Said(take said))
+    }
+    result.unwrap(parts.state.close(take d))
+    Ok(())
+}

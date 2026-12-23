@@ -1,0 +1,109 @@
+/// Asks for the first amount on P1 as call `p`.
+const ASKS_PHOTO: String =
+    "{\"id\":\"r\",\"choices\":[{\"index\":0,\"finish_reason\":\"tool_calls\",\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"p\",\"type\":\"function\",\"function\":{\"name\":\"render\",\"arguments\":\"{\\\"file\\\":\\\"P1\\\",\\\"page\\\":1,\\\"crop\\\":[70,30,94,45]}\"}}]}}]}"
+
+pub fn asks_photo() -> wire.Model {
+    Whole(clone(string.as_bytes(ASKS_PHOTO)))
+}
+
+/// bug: the crop is cut from the stored picture and not from the upright one, or at another place.
+/// oracle: Pillow's `exif_transpose` and crop of the same file: the dark pixels of one amount lie in
+/// columns 25 to 157 and rows 24 to 57.
+@test
+fn photo_crop_shows_the_upright_photo(d: Dir, x: Exec, random: Random) waits {
+    let mut w = world(d, [asks_photo(), Whole(reply(d, "reply-2.json"))])
+    w.program = "deployed"
+    upright_crop(take w, x, fresh(random, "photo"), "image_core/1.1.3")
+}
+
+pub fn upright_crop(take w: World, x: Exec, name: String, by: String) waits {
+    let mut w = take w
+    let (take p, _) = begin(mut w, x, name)
+    let mut p = take p
+    for want in ["reply", "answered p", "last reply"] {
+        let said = told(mut w, mut p, "step")
+        assert(said == want, said)
+    }
+    let said = told(mut w, mut p, "step")
+    assert(std.string.contains(said, "\np answered by \(by)\n"), said)
+    kill(take p)
+    wipe(x, name)
+    let jpeg = shown_in(w.bodies[1])
+    let raster = result.unwrap(image_core.image.decode_jpeg(jpeg, parts.photos.limits()))
+    assert(raster.width == 192 && raster.height == 72, "size")
+    let (mut left, mut top, mut right, mut bottom) = (192u64, 72u64, 0u64, 0u64)
+    for y in 0u64 .. 72 {
+        for x in 0u64 .. 192 {
+            let at = (y * 192 + x) * 4
+            let mut light = 0u64
+            for k in 0u64 .. 3 {
+                light += int.widen(raster.rgba[at + k])
+            }
+            if light < 384 {
+                left = std.order.min(left, x)
+                right = std.order.max(right, x)
+                top = std.order.min(top, y)
+                bottom = std.order.max(bottom, y)
+            }
+        }
+    }
+    let near = fn(got: u64, want: u64) -> bool {
+        got <= want + 1 && want <= got + 1
+    }
+    assert(
+        near(left, 25)
+            && near(right, 157)
+            && near(top, 24)
+            && near(bottom, 57), "dark from \(left),\(top) to \(right),\(bottom)",
+    )
+}
+
+/// bug: a photo whose colors nobody can convert is taken as sRGB and shown wrong.
+/// oracle: ICC.1, 7.2.6: the profile's colors are CMYK, and the picture has three components.
+@test
+fn photo_of_unknown_color_is_refused_at_intake(
+    d: Dir,
+    tasks: Tasks,
+    clock: Clock,
+    programs: Exec,
+) waits {
+    let all = inputs(d)
+    let mut r = wired(shelf(d, Rig(tasks, clock, programs)))
+    let mut file = b"\xff\xd8\xff\xe2\x00\x94ICC_PROFILE\x00\x01\x01"
+    list.append(mut file, b"\x00\x00\x00\x84\x00\x00\x00\x00\x02\x10\x00\x00prtrCMYKXYZ ")
+    list.append(mut file, b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00acsp")
+    for _ in 0u64 .. 92 {
+        list.push(mut file, 0)
+    }
+    // The photo from its first table on, behind its JFIF and EXIF segments.
+    let mut at = 0u64
+    while all.photo[at] != 0xff || all.photo[at + 1] != 0xdb {
+        at += 1
+    }
+    list.append(mut file, list.slice(all.photo, at, list.len(all.photo)))
+    let mut j = new_job(parts.job.limits())
+    let got = parts.job.bind(mut j, mut r, take file, None)
+    assert(got == Error(Unreadable(Unsupported("color profile"))), "refused by its color")
+    assert(list.len(j.sources) == 0, "a refused photo gets no name")
+}
+
+/// bug: a deployment without a HEIC reader calls the photo damaged for good, or crashes.
+/// oracle: ISO 23008-12, B.4.1: the brand `heic`.
+@test
+fn heic_without_its_reader_can_be_tried_again(
+    d: Dir,
+    tasks: Tasks,
+    clock: Clock,
+    programs: Exec,
+) waits {
+    let mut r = wired(shelf(d, Rig(tasks, clock, programs)))
+    r.context.eyes.settings.heic = None
+    let mut j = new_job(parts.job.limits())
+    let got = parts.job.bind(
+        mut j,
+        mut r,
+        b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic",
+        None,
+    )
+    assert(got == Error(Reader(Passing("no HEIC reader is installed"))), "named, and not the file")
+}

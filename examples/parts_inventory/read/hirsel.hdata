@@ -1,0 +1,264 @@
+pkg_v1.Package(
+    name: "local/parts_reading",
+    version: "1.0.0",
+    min_hirsel: "0.6.0",
+    charge: ChargeV1,
+    sources: [
+        ("settings.hirsel", "settings"),
+        ("attempt.hirsel", "attempt"),
+        ("documents.hirsel", "documents"),
+        ("pictures.hirsel", "pictures"),
+    ],
+    dependencies: [
+        (
+            "image_core",
+            Published(
+                package: "hirsel.ai/image_core",
+                major: 1,
+                root: "sha256:3bf0593c3167abc57e1f656da7172df495362736b1f5bdef6c468262ad1a59d6",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/codecs",
+                    rev: "f4b483dfd35ed71b38d447f06bb429c2a06ee085",
+                    dir: Some("image_core"),
+                ),
+                authority: [],
+            ),
+        ),
+        (
+            "image_heif",
+            Published(
+                package: "hirsel.ai/image_heif",
+                major: 1,
+                root: "sha256:f23f57c447b67fca60f93bd24f6fc40cd8d75270fa08d7dad3f63047cbe97f1b",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/codecs",
+                    rev: "f4b483dfd35ed71b38d447f06bb429c2a06ee085",
+                    dir: Some("image_heif"),
+                ),
+                authority: [Exec, Tasks, Clock, Net],
+            ),
+        ),
+        (
+            "parts",
+            Path(
+                package: "local/parts_inventory",
+                major: 1,
+                path: "../job",
+                authority: [Dir, Clock, Tasks, Random, Telemetry],
+            ),
+        ),
+        (
+            "pdf",
+            Path(package: "hirsel.ai/pdf", major: 1, path: "../../../packages/pdf", authority: []),
+        ),
+        (
+            "pdf_host",
+            Path(
+                package: "hirsel.ai/pdf_host",
+                major: 1,
+                path: "../../../packages/pdf_host",
+                authority: [Exec, Tasks, Clock, Net],
+            ),
+        ),
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+    ],
+    tests: Some(Tests(
+        sources: [
+            ("laws/recorded.hirsel", "laws"),
+            ("laws/observer.hirsel", "laws"),
+            ("laws/conversation.hirsel", "laws"),
+            ("laws/stock_laws.hirsel", "laws"),
+            ("laws/tool_laws.hirsel", "laws"),
+            ("laws/photo_laws.hirsel", "laws"),
+            ("laws/restart.hirsel", "laws"),
+            ("laws/heic_laws.hirsel", "heic_laws"),
+        ],
+        dependencies: Some([
+            (
+                "llm",
+                Published(
+                    package: "hirsel.ai/llm",
+                    major: 2,
+                    root: "sha256:9322c67c6850e656791d05155397f781d449ba1994f3deb4ed7777c6ebd90689",
+                    locator: Git(
+                        url: "https://github.com/hirsel-lang/llm",
+                        rev: "a869b4e12cbcfb159d46b743e8ce314c2f94fa37",
+                    ),
+                    authority: [Net, Clock, Secret],
+                ),
+            ),
+            (
+                "workbook",
+                Path(
+                    package: "hirsel.ai/workbook",
+                    major: 1,
+                    path: "../../../packages/workbook",
+                    authority: [],
+                ),
+            ),
+            (
+                "xlsx",
+                Path(
+                    package: "hirsel.ai/xlsx",
+                    major: 1,
+                    path: "../../../packages/xlsx",
+                    authority: [],
+                ),
+            ),
+            ("wire", Path(package: "local/parts_wire", major: 1, path: "../wire", authority: [])),
+        ]),
+        root_limit: Some(134217728),
+        grants: [
+            ReadOnlyDir("examples/parts_inventory"),
+            Tasks,
+            Clock,
+            Exec(policy: "examples/parts_inventory/target/exec.hdata", profiles: ["pdf"]),
+        ],
+        runs: [
+            (
+                "local/parts_reading@1/laws/broken_reader_ends_the_attempt_by_name",
+                TestRun(
+                    grant_change: Some(ReplaceNonDir([
+                        Exec(
+                            policy: "examples/parts_inventory/target/exec.hdata",
+                            profiles: ["door", "replay", "resume", "step"],
+                        ),
+                        Random,
+                    ])),
+                ),
+            ),
+            (
+                "local/parts_reading@1/laws/cancelled_halfway",
+                TestRun(
+                    grant_change: Some(ReplaceNonDir([
+                        Exec(
+                            policy: "examples/parts_inventory/target/exec.hdata",
+                            profiles: ["door", "replay", "resume", "step"],
+                        ),
+                        Random,
+                    ])),
+                ),
+            ),
+            (
+                "local/parts_reading@1/laws/effect_cuts_ask_for_nothing_twice",
+                TestRun(
+                    grant_change: Some(ReplaceNonDir([
+                        Exec(
+                            policy: "examples/parts_inventory/target/exec.hdata",
+                            profiles: ["door", "errand", "resume", "step"],
+                        ),
+                        Random,
+                    ])),
+                ),
+            ),
+            (
+                "local/parts_reading@1/laws/missing_isolation_sends_nothing_and_keeps_the_job",
+                TestRun(
+                    grant_change: Some(ReplaceNonDir([
+                        Exec(
+                            policy: "examples/parts_inventory/target/exec.hdata",
+                            profiles: ["door", "step"],
+                        ),
+                        Random,
+                    ])),
+                ),
+            ),
+            (
+                "local/parts_reading@1/laws/no_reader_outlives_its_attempt",
+                TestRun(
+                    grant_change: Some(ReplaceNonDir([
+                        Exec(
+                            policy: "examples/parts_inventory/target/exec.hdata",
+                            profiles: ["door", "step"],
+                        ),
+                        Random,
+                    ])),
+                ),
+            ),
+            (
+                "local/parts_reading@1/laws/photo_crop_shows_the_upright_photo",
+                TestRun(
+                    grant_change: Some(ReplaceNonDir([
+                        Exec(
+                            policy: "examples/parts_inventory/target/exec.hdata",
+                            profiles: ["deployed", "door"],
+                        ),
+                        Random,
+                    ])),
+                ),
+            ),
+            (
+                "local/parts_reading@1/laws/restart_after_crop",
+                TestRun(
+                    grant_change: Some(ReplaceNonDir([
+                        Exec(
+                            policy: "examples/parts_inventory/target/exec.hdata",
+                            profiles: ["door", "replay", "resume", "step"],
+                        ),
+                        Random,
+                    ])),
+                ),
+            ),
+            (
+                "local/parts_reading@1/laws/restart_runs_only_open_calls",
+                TestRun(
+                    grant_change: Some(ReplaceNonDir([
+                        Exec(
+                            policy: "examples/parts_inventory/target/exec.hdata",
+                            profiles: ["door", "replay", "resume", "step"],
+                        ),
+                        Random,
+                    ])),
+                ),
+            ),
+            (
+                "local/parts_reading@1/laws/useless_replies_keep_their_bill",
+                TestRun(
+                    grant_change: Some(ReplaceNonDir([
+                        Exec(
+                            policy: "examples/parts_inventory/target/exec.hdata",
+                            profiles: ["door", "errand", "resume", "step"],
+                        ),
+                        Random,
+                    ])),
+                ),
+            ),
+            (
+                "local/parts_reading@1/heic_laws/heic_crop_shows_the_upright_photo",
+                TestRun(
+                    grant_change: Some(ReplaceNonDir([
+                        Exec(
+                            policy: "examples/parts_inventory/target/exec.hdata",
+                            profiles: ["deployed", "door"],
+                        ),
+                        Random,
+                    ])),
+                ),
+            ),
+            (
+                "local/parts_reading@1/heic_laws/heic_missing_isolation_sends_nothing",
+                TestRun(
+                    grant_change: Some(ReplaceNonDir([
+                        Exec(
+                            policy: "examples/parts_inventory/target/exec.hdata",
+                            profiles: ["door", "step"],
+                        ),
+                        Random,
+                    ])),
+                ),
+            ),
+            (
+                "local/parts_reading@1/heic_laws/no_heic_reader_outlives_its_attempt",
+                TestRun(
+                    grant_change: Some(ReplaceNonDir([
+                        Exec(
+                            policy: "examples/parts_inventory/target/exec.hdata",
+                            profiles: ["door", "step"],
+                        ),
+                        Random,
+                    ])),
+                ),
+            ),
+        ],
+    )),
+)

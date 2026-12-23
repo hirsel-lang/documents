@@ -1,0 +1,84 @@
+//! How this deployment starts the readers' programs: always through the launcher that isolates
+//! them. The policy approves the same launcher and arguments; a start that differs is refused.
+
+pub type Helper: codec {
+    mode: String,
+    path: String,
+    sha256: String,
+    memory_bytes: u64,
+    cpu_seconds: u64,
+    files: u32
+}
+
+/// A reader that loads libraries of its own, in the policy's order.
+type Loading: codec {
+    helper: Helper,
+    read: List[String]
+}
+
+type File: codec {
+    pdf: Helper,
+    heic: Option[Loading]
+}
+
+pub type Settings {
+    pdf: pdf_host.pdf.Launcher,
+    /// None where no HEIC reader is installed.
+    heic: Option[image_heif.heic.Launcher]
+}
+
+fn digest(h: Helper) -> Result[Bytes, String] {
+    let raw = std.hex.decode_string(h.sha256) ?=> |_| "sha256 of \(h.path) is not hex"
+    Ok(take raw)
+}
+
+fn mode[M](h: Helper, take run: M, take verify: M) -> Result[M, String] {
+    if h.mode == "run" {
+        Ok(take run)
+    } else if h.mode == "verify" {
+        Ok(take verify)
+    } else {
+        Error("mode of \(h.path) is neither run nor verify")
+    }
+}
+
+fn parsed(text: String) -> Result[Settings, String] {
+    let format: std.json.Format[
+        File,
+    ] = std.json.interop(RejectUnknown) ?=> |_| string.from("no format")
+    let f = std.json.from_string(format, text, 1048576) ?=> |_| string.from("not these settings")
+    let heic = match f.heic {
+        Some(
+            l,
+        ) => Some(image_heif.heic.Launcher(
+            mode: mode(l.helper, Run, Verify)?,
+            helper: clone(l.helper.path),
+            sha256: digest(l.helper)?,
+            memory_bytes: l.helper.memory_bytes,
+            cpu_seconds: l.helper.cpu_seconds,
+            files: l.helper.files,
+            read: clone(l.read),
+        )),
+        None => None,
+    }
+    Ok(Settings(
+        pdf: pdf_host.pdf.Launcher(
+            mode: mode(f.pdf, Run, Verify)?,
+            helper: clone(f.pdf.path),
+            sha256: digest(f.pdf)?,
+            memory_bytes: f.pdf.memory_bytes,
+            cpu_seconds: f.pdf.cpu_seconds,
+            files: f.pdf.files,
+        ),
+        heic: take heic,
+    ))
+}
+
+/// The settings in this file, or what is wrong with them.
+pub fn read(d: Dir, name: String) -> Result[Settings, String] waits {
+    let mut raw: Bytes = list.new()
+    std.file.read(d, mut raw, name) ?=> |_| "\(name) cannot be read"
+    let text = string.from_utf8(take raw) ?=> |_| "\(name) is not UTF-8"
+    let settings = parsed(text) ?=> |why| "\(name): \(why)"
+    Ok(take settings)
+}

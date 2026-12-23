@@ -1,0 +1,221 @@
+fn reply(d: Dir, path: String) -> Bytes waits {
+    content_bytes(d, path)
+}
+
+/// Reads a reply as the job's endpoint sends it.
+fn decoded(raw: Bytes) -> llm.Reply {
+    let target = result.unwrap(llm.route.target(parts.endpoint.route()))
+    let mut events: List[llm.Event] = list.new()
+    result.unwrap(llm.wire.whole(target, raw, llm.bounds(), mut events))
+    let mut whole = llm.assembler(llm.bounds())
+    for event in events {
+        result.unwrap(llm.push(mut whole, event))
+    }
+    result.unwrap(llm.finish(take whole))
+}
+
+fn body(earlier: List[parts.turn.Turn]) -> Bytes {
+    let next = option.unwrap(parts.turn.request(PROMPT, earlier, 1024))
+    let whole = result.unwrap(llm.route.prepare(parts.endpoint.route(), next, Whole, None))
+    clone(whole.body)
+}
+
+/// A turn whose request was sent and answered.
+fn heard(
+    j: parts.job.Job,
+    earlier: List[parts.turn.Turn],
+    said: llm.Reply,
+    raw: Bytes,
+) -> Result[parts.turn.Turn, llm.turns.Error] {
+    let asked = body(earlier)
+    let mut t = parts.turn.begin(j, earlier, asked, 1)
+    assert(parts.turn.send(j, earlier, mut t, asked, 1) == Ok(Prepare), "the request goes out once")
+    parts.turn.heard(mut t, 1, said, raw)?
+    Ok(take t)
+}
+
+fn opened(j: parts.job.Job, earlier: List[parts.turn.Turn], raw: Bytes) -> parts.turn.Turn {
+    result.unwrap(heard(j, earlier, decoded(raw), raw))
+}
+
+/// A reply with these blocks, whatever a decoder would say to them.
+fn proposing(take blocks: List[llm.Block]) -> llm.Reply {
+    let mut whole = decoded(
+        b"{\"id\":\"x\",\"object\":\"chat.completion\",\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"x\"}}]}",
+    )
+    whole.message.blocks = take blocks
+    whole.stop = ToolUse
+    whole
+}
+
+/// Answers the first open call, as a job without a disk does it.
+fn advance(
+    j: parts.job.Job,
+    mut r: parts.readers.Readers[Shelf],
+    earlier: List[parts.turn.Turn],
+    mut t: parts.turn.Turn,
+    approve: fn(String, parts.tools.Ask) -> parts.turn.Decision,
+) -> Result[(), parts.turn.Stop] waits {
+    if parts.turn.decide(j, earlier, mut t, 1, approve)? {
+        parts.turn.run(j, mut r, earlier, mut t, 1)?
+    }
+    Ok(())
+}
+
+fn run(
+    j: parts.job.Job,
+    mut r: parts.readers.Readers[Shelf],
+    raw: Bytes,
+    approve: fn(String, parts.tools.Ask) -> parts.turn.Decision,
+) -> parts.turn.Turn waits {
+    let mut t = opened(j, [], raw)
+    while list.len(parts.turn.pending(t)) != 0 {
+        result.unwrap(advance(j, mut r, [], mut t, approve))
+    }
+    t
+}
+
+fn verdict(j: parts.job.Job, turns: List[parts.turn.Turn], m: parts.stock.Stock) -> String {
+    match parts.stock.judge(j, turns, m) {
+        Ok(_) => "accept",
+        Error(no) => parts.stock.word(no.why),
+    }
+}
+
+fn one(name: String, amount: u64, evidence: List[String]) -> parts.stock.Stock {
+    parts.stock.Stock(
+        unit: "kg",
+        parts: [
+            parts.stock.Part(
+                name: string.from(name),
+                amount_hundredths: amount,
+                evidence: clone(evidence),
+            ),
+        ],
+    )
+}
+
+/// Of the first reply's three calls the job itself refuses the last one. PDFium's version is the
+/// one that the reader's program was built from.
+fn read_by() -> String {
+    let sheet = xlsx.revision()
+    let document = "hirsel.ai/pdf_host@1.0.0 PDFium 161.0.8216.0"
+    "F1 read by \(document)\nP1 read by image_core/1.1.3\nW1 read by \(sheet)\nc1 answered by \(document), image_core/1.1.3\nc2 answered by \(sheet)\nc3 refused as missing-page by the job\n"
+}
+
+/// A last reply with these words.
+fn saying(words: String) -> llm.Reply {
+    let mut whole = proposing([Text(string.from(words))])
+    whole.stop = Stop
+    whole
+}
+
+/// bug: an amount passes on evidence that shows another amount, part, cell, page, file or unit, or
+/// on a part of the page that nobody rendered; a refusal doesn't say whose reading it rests on.
+/// oracle: what the inputs were made with: F42 holds 18.60 kg of the hinge, G42 a share, H42 a code,
+/// I42 a computed value, row 43 the bracket, F90 and sheet Returns the hinge outside the range read.
+@test
+fn evidence_is_checked_against_what_was_read(
+    d: Dir,
+    tasks: Tasks,
+    clock: Clock,
+    programs: Exec,
+) waits {
+    let all = inputs(d)
+    let mut r = wired(shelf(d, Rig(tasks, clock, programs)))
+    let j = bound(parts.job.limits(), mut r, all)
+    let turns: List[parts.turn.Turn] = [run(j, mut r, reply(d, "reply-1.json"), always)]
+    let hinge = "Brass hinge"
+    let cases: List[
+        (parts.stock.Stock, String),
+    ] = [
+        (one(hinge, 1860, ["F1:p3", "W1:Count!F42"]), "accept"),
+        (one(hinge, 725, ["W1:Count!F42", "F1:p3"]), "amount-mismatch"),
+        (one(hinge, 725, ["F1:p3", "W1:Count!F42"]), "amount-mismatch"),
+        (one("Steel bracket", 1860, ["W1:Count!F42", "F1:p3"]), "wrong-cell"),
+        (one(hinge, 35, ["W1:Count!G42", "F1:p3"]), "wrong-cell"),
+        (one(hinge, 1200, ["W1:Count!H42", "F1:p3"]), "wrong-cell"),
+        (one(hinge, 3720, ["W1:Count!I42", "F1:p3"]), "wrong-cell"),
+        (one(hinge, 1860, ["W1:Count!C42", "F1:p3"]), "wrong-cell"),
+        (one(hinge, 1860, ["W1:Count!F90", "F1:p3"]), "not-observed"),
+        (one(hinge, 1860, ["W1:Returns!F42", "F1:p3"]), "not-observed"),
+        (one(hinge, 1860, ["W1:Shelves!F42", "F1:p3"]), "unknown-sheet"),
+        (one(hinge, 1860, ["W1:Count!F42", "F1:p1"]), "not-on-page"),
+        (one(hinge, 1860, ["W1:Count!F42", "F1:p2"]), "not-observed"),
+        (one(hinge, 1860, ["W1:Count!F42", "F1:p4"]), "missing-page"),
+        (one(hinge, 1860, ["W1:Count!F42", "F2:p3"]), "unknown-source"),
+        (one(hinge, 1860, ["W1:Count!F42", "P1:p1"]), "not-observed"),
+        (one(hinge, 1860, ["W1:Count!F42", "F1:p03"]), "malformed-reference"),
+        (one(hinge, 1860, ["F1:p3"]), "missing-sheet-evidence"),
+        (one(hinge, 1860, ["W1:Count!F42"]), "missing-page-evidence"),
+        (one(hinge, 1860, ["W1:Count!F42", "F1:p3@55,10,100,50"]), "accept"),
+        (one(hinge, 1860, ["W1:Count!F42", "F1:p3@60,15,90,40"]), "accept"),
+        (one(hinge, 1860, ["W1:Count!F42", "F1:p3@54,10,100,50"]), "region-not-shown"),
+        (one(hinge, 1860, ["W1:Count!F42", "F1:p3@55,10,100,51"]), "region-not-shown"),
+        (one(hinge, 1860, ["W1:Count!F42", "F1:p3@0,50,50,100"]), "region-not-shown"),
+        (one(hinge, 1860, ["W1:Count!F42", "F1:p3@60,15,60,40"]), "malformed-reference"),
+        (one(hinge, 1860, ["W1:Count!F42", "F1:p3@55,10,101,50"]), "malformed-reference"),
+    ]
+    for (stock, want) in cases {
+        let mut evidence = ""
+        std.string.join(mut evidence, stock.parts[0].evidence, " ")
+        let got = verdict(j, turns, stock)
+        assert(got == want, "\(evidence): \(got)")
+    }
+    let seen = one(hinge, 1860, ["W1:Count!F42", "F1:p3"])
+    assert(verdict(j, [], seen) == "not-observed", "nothing was read in this job")
+    let mut pounds = clone(seen)
+    pounds.unit = "lb"
+    assert(verdict(j, turns, pounds) == "unit-mismatch", "another unit")
+
+    let sheet = "\"W1:Count!F42\""
+    for (
+        amount,
+        evidence,
+        start,
+    ) in [
+        (1860, "\(sheet),\"F1:p3\"", "Brass hinge: 1860 hundredths of a kg; c2 "),
+        (725, "\(sheet),\"F1:p3\"", "refused: part 0: amount-mismatch\n"),
+        (1860, "\"F1:p3\"", "refused: part 0: missing-sheet-evidence\n"),
+    ] {
+        let words = "{\"unit\":\"kg\",\"parts\":[{\"name\":\"Brass hinge\",\"amountHundredths\":\(amount),\"evidence\":[\(evidence)]}]}"
+        let last = result.unwrap(heard(j, turns, saying(words), b"x"))
+        let said = parts.report.text(j, turns, last)
+        assert(std.string.starts_with(said, start), said)
+        assert(std.string.contains(said, read_by()), said)
+    }
+}
+
+/// bug: a decimal is rounded, scaled wrongly or wraps.
+@test
+fn amounts_are_exact_or_refused() {
+    let good: List[
+        (String, u64),
+    ] = [
+        ("18.6", 1860),
+        ("18.60", 1860),
+        ("18.600", 1860),
+        ("1.86E1", 1860),
+        ("1860e-2", 1860),
+        ("0", 0),
+        ("0.07", 7),
+    ]
+    for (s, want) in good {
+        assert(parts.amounts.hundredths(s) == Ok(want), "\(s)")
+    }
+    let bad: List[
+        (String, parts.amounts.Bad),
+    ] = [
+        ("18.605", NotExact),
+        ("-1", Negative),
+        ("", NotANumber),
+        ("1.2.3", NotANumber),
+        ("1e", NotANumber),
+        ("99999999999999999999", NotExact),
+        ("1e18", TooLarge),
+        ("1e400", TooLarge),
+    ]
+    for (s, want) in bad {
+        assert(parts.amounts.hundredths(s) == Error(want), "\(s)")
+    }
+}

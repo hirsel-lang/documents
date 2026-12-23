@@ -1,0 +1,31 @@
+//! The one endpoint this job may ask.
+
+/// Changes when the same reply could be read differently.
+pub const PARSER: String = "llm 2.0.0 a869b4e1"
+
+/// Holds the name of a credential, never the credential.
+pub fn route() -> llm.route.Route {
+    let keywords = [
+        "additionalProperties",
+        "maxItems",
+        "maximum",
+        "minItems",
+        "minimum",
+        "pattern",
+        "maxLength",
+        "minLength",
+    ]
+    let mut allows: List[llm.route.Need] = [Tools, ToolImages, ToolErrors, Replay]
+    for keyword in keywords {
+        list.push(mut allows, Schema(string.from(keyword)))
+    }
+    llm.route.Route(
+        origin: "https://models.example",
+        credential: "models",
+        target: llm.chat_target("example/vision", "/v1"),
+        allows: take allows,
+        context: 128000,
+        max_output: 8192,
+        gateway: None,
+    )
+}

@@ -1,0 +1,198 @@
+//! What the model sees of one read block of a worksheet.
+
+pub type Block: codec + send {
+    sheets: List[String],
+    found: workbook.Selection
+}
+
+pub fn count(a: workbook.Region) -> u64 {
+    result.unwrap(workbook.cell_count(a, 18446744073709551615))
+}
+
+pub fn name(a: workbook.Address) -> String {
+    result.unwrap(workbook.a1(a))
+}
+
+/// The file's own format code. A number format that is known by its number alone stays a number.
+pub fn format(c: workbook.Cell) -> String {
+    if let Some(code) = c.style.format_code {
+        return string.from(code)
+    }
+    match c.style.format_id {
+        Some(id) => if id == 0 {
+            "General"
+        } else {
+            "builtin-\(id)"
+        },
+        None => "General",
+    }
+}
+
+fn anchor(b: workbook.Selection, at: workbook.Address) -> Option[workbook.Address] {
+    for m in b.merges {
+        if at.row >= m.first.row
+            && at.row <= m.last.row
+            && at.column >= m.first.column
+            && at.column <= m.last.column {
+            return Some(m.first)
+        }
+    }
+    None
+}
+
+fn put_value(mut out: std.json.Builder, key: String, v: workbook.Value) {
+    std.json.builder_key(mut out, key)
+    match v {
+        Text(s) => std.json.builder_string(mut out, s),
+        // A file may spell a number in a way that JSON doesn't have.
+        Numeric(Lexeme(digits)) => if result.is_err(std.json.builder_raw(mut out, digits)) {
+            std.json.builder_string(mut out, digits)
+        },
+        Boolean(b) => std.json.builder_bool(mut out, b),
+        ErrorValue(code) => std.json.builder_string(mut out, code),
+        DateTime(s) => std.json.builder_string(mut out, s),
+        Duration(Lexeme(digits)) => std.json.builder_string(mut out, digits),
+        Numeric(Encoded(format, _)) => std.json.builder_string(mut out, "undecoded \(format)"),
+        Duration(Encoded(format, _)) => std.json.builder_string(mut out, "undecoded \(format)"),
+    }
+}
+
+fn put_kind(mut out: std.json.Builder, kind: String) {
+    std.json.builder_field_str(mut out, "kind", kind)
+}
+
+/// The text a sheet shows for a value without a format of its own.
+fn plain(v: workbook.Value) -> Option[String] {
+    match v {
+        Text(s) => Some(string.from(s)),
+        Numeric(Lexeme(digits)) => Some(string.from(digits)),
+        Boolean(b) => Some(
+            if b {
+                "TRUE"
+            } else {
+                "FALSE"
+            },
+        ),
+        ErrorValue(code) => Some(string.from(code)),
+        _ => None,
+    }
+}
+
+/// Says only what the value doesn't: another text, or null when the reader can't apply the
+/// cell's own format. General is no such format.
+fn put_display(mut out: std.json.Builder, c: workbook.Cell) {
+    let shown = match c.display {
+        Unformatted => return,
+        Unsupported(_) => {
+            if format(c) != "General" {
+                std.json.builder_key(mut out, "display")
+                std.json.builder_null(mut out)
+            }
+            return
+        },
+        Exact(shown) => view shown,
+        Approximate(shown) => view shown,
+    }
+    let same = match c.content {
+        Literal(v) => plain(v),
+        Calculated(f) => match f.cache {
+            Cached(v) => plain(v),
+            _ => None,
+        },
+        _ => None,
+    }
+    if same == Some(string.from(shown)) {
+        return
+    }
+    std.json.builder_field_str(mut out, "display", shown)
+    if let Approximate(_) = c.display {
+        std.json.builder_field_bool(mut out, "approximate", true)
+    }
+}
+
+fn put_cell(mut out: std.json.Builder, b: workbook.Selection, c: workbook.Cell) {
+    std.json.begin_object(mut out)
+    match c.content {
+        Blank | Absent => put_kind(mut out, "blank"),
+        Follower => {
+            put_kind(mut out, "merged")
+            if let Some(first) = anchor(b, c.address) {
+                std.json.builder_field_str(mut out, "into", name(first))
+            }
+        },
+        Literal(v) => {
+            put_kind(
+                mut out,
+                match v {
+                    Text(_) => "text",
+                    Numeric(_) => "number",
+                    Boolean(_) => "boolean",
+                    ErrorValue(_) => "error",
+                    DateTime(_) => "date",
+                    Duration(_) => "duration",
+                },
+            )
+            put_value(mut out, "value", v)
+        },
+        Calculated(f) => {
+            put_kind(mut out, "formula")
+            if let Some(source) = f.text {
+                std.json.builder_field_str(mut out, "formula", "=\(source)")
+            }
+            match f.cache {
+                Cached(v) => put_value(mut out, "cached", v),
+                CachedBlank => {
+                    std.json.builder_key(mut out, "cached")
+                    std.json.builder_null(mut out)
+                },
+                Missing => {},
+            }
+        },
+    }
+    let code = format(c)
+    if code != "General" {
+        std.json.builder_field_str(mut out, "format", code)
+    }
+    put_display(mut out, c)
+    std.json.end_object(mut out)
+}
+
+/// A cell that the file leaves out isn't listed.
+pub fn text(file: String, block: Block) -> String {
+    let b = view block.found
+    let mut out = std.json.builder()
+    std.json.begin_object(mut out)
+    std.json.builder_field_str(mut out, "file", file)
+    std.json.builder_field_str(mut out, "sheet", b.grid.sheet.name)
+    std.json.builder_key(mut out, "sheets")
+    std.json.begin_array(mut out)
+    for sheet in block.sheets {
+        std.json.builder_string(mut out, sheet)
+    }
+    std.json.end_array(mut out)
+    std.json.builder_field_str(mut out, "range", result.unwrap(workbook.area_a1(b.region)))
+    std.json.builder_key(mut out, "hiddenRows")
+    std.json.begin_array(mut out)
+    for row in b.hidden_rows {
+        std.json.builder_u64(mut out, row)
+    }
+    std.json.end_array(mut out)
+    std.json.builder_key(mut out, "merged")
+    std.json.begin_array(mut out)
+    for merge in b.merges {
+        std.json.builder_string(mut out, result.unwrap(workbook.area_a1(merge)))
+    }
+    std.json.end_array(mut out)
+    std.json.builder_key(mut out, "cells")
+    std.json.begin_object(mut out)
+    for c in b.cells {
+        if let Absent = c.content {
+            continue
+        }
+        std.json.builder_key(mut out, name(c.address))
+        put_cell(mut out, b, c)
+    }
+    std.json.end_object(mut out)
+    std.json.end_object(mut out)
+    std.json.finish_builder(take out)
+}

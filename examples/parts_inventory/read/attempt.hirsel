@@ -1,0 +1,82 @@
+//! The readers that are processes of their own, one process for each call. A failure that says
+//! nothing about the file ends the attempt: from then on no process is started, and every call
+//! gives the same reason. Only a new job process may try again.
+
+const BUDGET_MS: u64 = 15000
+
+pub type Reader {
+    tasks: Tasks,
+    programs: Exec,
+    clock: Clock,
+    settings: settings.Settings,
+    ended: Option[String]
+}
+
+/// What went wrong: the file is to blame, or the attempt has failed for this reason.
+pub type Fault = File(parts.readers.Final) | Attempt(String)
+
+/// What the launcher or the helper's first answer says about the isolation.
+pub type Isolation = BadArguments | Unavailable | NoStart | Unconfined
+
+pub fn reader(
+    tasks: Tasks,
+    programs: Exec,
+    clock: Clock,
+    take settings: settings.Settings,
+) -> Reader {
+    Reader(tasks, programs, clock, settings: take settings, ended: None)
+}
+
+pub fn deadline(r: Reader) -> u64 {
+    std.clock.deadline_after_ms(host.mono_ns(r.clock), BUDGET_MS)
+}
+
+pub fn isolation(who: String, why: Isolation) -> Fault {
+    match why {
+        BadArguments => Attempt("the isolation launcher refused its arguments for the \(who)"),
+        Unavailable => Attempt("isolation for the \(who) is not available"),
+        NoStart => Attempt("the isolation launcher could not start the \(who)"),
+        Unconfined => Attempt("the \(who) runs without isolation"),
+    }
+}
+
+pub fn session(who: String, e: std.exec.SessionError) -> Fault {
+    match e {
+        Process(_) => Attempt("the isolation launcher of the \(who) did not start"),
+        TimedOut => Attempt("the \(who) ran out of time"),
+        Ended(Exited(code)) => Attempt("the \(who) ended with \(code)"),
+        Ended(Signalled(n)) => Attempt("the \(who) was ended by signal \(n)"),
+        Truncated => Attempt("the \(who) stopped inside an answer"),
+        RequestTooLarge | ReplyTooLarge(_) | Unexpected => Attempt("the \(who) broke its protocol"),
+        Pipe(_) | Closed => Attempt("the \(who) was cut off"),
+    }
+}
+
+pub fn going(r: Reader) -> Result[(), parts.readers.Passing] {
+    match r.ended {
+        Some(why) => Error(Passing(clone(why))),
+        None => Ok(()),
+    }
+}
+
+/// A checked answer counts even if the process ends badly after it.
+pub fn closed(mut r: Reader, take end: Result[(), Fault]) {
+    if let Error(Attempt(take why)) = take end {
+        r.ended = Some(take why)
+    }
+}
+
+pub fn answered[T](
+    mut r: Reader,
+    take by: String,
+    take got: Result[T, Fault],
+) -> Result[parts.readers.Answer[T], parts.readers.Passing] {
+    match take got {
+        Ok(take got) => Ok(parts.readers.Answer(by: take by, got: Ok(take got))),
+        Error(File(take why)) => Ok(parts.readers.Answer(by: take by, got: Error(take why))),
+        Error(Attempt(take why)) => {
+            r.ended = Some(clone(why))
+            Error(Passing(take why))
+        },
+    }
+}

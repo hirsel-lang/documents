@@ -1,0 +1,83 @@
+//! Exact hundredths from a decimal text. No value passes through a float.
+
+pub type Bad: key = NotANumber | Negative | NotExact | TooLarge
+
+const MOST_DIGITS: u64 = 15
+
+/// Hundredths in a decimal such as `12.4`, `12.40` or `1.24E1`.
+pub fn hundredths(s: String) -> Result[u64, Bad] {
+    let raw = string.as_bytes(s)
+    let mut at = 0u64
+    if list.len(raw) > 0 && raw[0] == b'-' {
+        return Error(Negative)
+    }
+    let mut digits = 0u64
+    let mut value = 0u64
+    let mut places = 0i64
+    let mut point = false
+    while at < list.len(raw) {
+        let b = raw[at]
+        if std.int.is_ascii_digit(b) {
+            if value != 0 || b != b'0' {
+                digits += 1
+            }
+            if digits > MOST_DIGITS {
+                return Error(NotExact)
+            }
+            value = value * 10 + int.widen(b - b'0')
+            if point {
+                places += 1
+            }
+        } else if b == b'.'
+            && !point
+            && at > 0
+            && at + 1 < list.len(raw)
+            && std.int.is_ascii_digit(raw[at + 1]) {
+            point = true
+        } else {
+            break
+        }
+        at += 1
+    }
+    if at == 0 {
+        return Error(NotANumber)
+    }
+    if at < list.len(raw) {
+        if raw[at] != b'e' && raw[at] != b'E' {
+            return Error(NotANumber)
+        }
+        let tail = string.slice(s, at + 1, string.byte_len(s))
+        let bare = match std.string.strip_prefix(tail, "+") {
+            Some(rest) => rest,
+            None => tail,
+        }
+        let Ok(power) = std.int.parse_int(bare, 10) else {
+            return Error(NotANumber)
+        }
+        if value == 0 {
+            return Ok(0)
+        }
+        if power > 18 {
+            return Error(TooLarge)
+        }
+        if power < -18 {
+            return Error(NotExact)
+        }
+        places -= power
+    }
+    while places > 2 {
+        if value % 10 != 0 {
+            return Error(NotExact)
+        }
+        value /= 10
+        places -= 1
+    }
+    while places < 2 {
+        if value > 100000000000000000 {
+            return Error(TooLarge)
+        }
+        value *= 10
+        places += 1
+    }
+    Ok(value)
+}

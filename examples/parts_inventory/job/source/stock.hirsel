@@ -1,0 +1,450 @@
+//! The answer, and what has to stand behind each amount in it.
+
+pub const SCHEMA: String =
+    "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"unit\":{\"type\":\"string\",\"enum\":[\"kg\"]},\"parts\":{\"type\":\"array\",\"minItems\":1,\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"name\":{\"type\":\"string\",\"minLength\":1},\"amountHundredths\":{\"type\":\"integer\",\"minimum\":0},\"evidence\":{\"type\":\"array\",\"minItems\":1,\"items\":{\"type\":\"string\"}}},\"required\":[\"name\",\"amountHundredths\",\"evidence\"]}}},\"required\":[\"unit\",\"parts\"]}"
+
+pub type Part: codec + send {
+    name: String,
+    amount_hundredths: u64,
+    evidence: List[String]
+}
+
+pub type Stock: codec + send {
+    unit: String,
+    parts: List[Part]
+}
+
+pub type Why: key + codec + send =
+    MalformedReference(String)
+    | UnknownSource
+    | MissingPage
+    | UnknownSheet
+    | NotObserved
+    | RegionNotShown
+    | MissingSheetEvidence
+    | MissingPageEvidence
+    | WrongCell
+    | AmountNotExact
+    | AmountMismatch
+    | NotOnPage
+    | UnitMismatch
+
+/// The stable word for a refusal.
+pub fn word(w: Why) -> String {
+    match w {
+        MalformedReference(_) => "malformed-reference",
+        UnknownSource => "unknown-source",
+        MissingPage => "missing-page",
+        UnknownSheet => "unknown-sheet",
+        NotObserved => "not-observed",
+        RegionNotShown => "region-not-shown",
+        MissingSheetEvidence => "missing-sheet-evidence",
+        MissingPageEvidence => "missing-page-evidence",
+        WrongCell => "wrong-cell",
+        AmountNotExact => "amount-not-exact",
+        AmountMismatch => "amount-mismatch",
+        NotOnPage => "not-on-page",
+        UnitMismatch => "unit-mismatch",
+    }
+}
+
+pub type Rejected: key + codec + send {
+    part: u64,
+    why: Why
+}
+
+pub type CellProof: codec + send {
+    source: Inline[u8, 32],
+    call: String,
+    sheet: String,
+    label: workbook.Address,
+    amount: workbook.Address,
+    number: String,
+    format: String,
+    hidden: bool
+}
+
+/// The model was shown `crop` of this page, and `cited` lies inside it. That is all it proves:
+/// nobody checked that the amount can be seen in those pixels. `confirmed` is a second, separate
+/// fact: the text of the whole page, not of the region, gives this amount for this name.
+pub type PageProof: codec + send {
+    source: Inline[u8, 32],
+    call: String,
+    page: u32,
+    crop: readers.Crop,
+    cited: Option[readers.Crop],
+    output: readers.Output,
+    jpeg: Inline[u8, 32],
+    confirmed: bool
+}
+
+pub type Proof: codec + send {
+    name: String,
+    amount_hundredths: u64,
+    cell: CellProof,
+    pages: List[PageProof]
+}
+
+pub fn parse(text: String) -> Result[Stock, tools.Refusal] {
+    tools.strict(SCHEMA, text, 1048576)
+}
+
+type Reference = Page(String, u32, Option[readers.Crop]) | Cell(String, String, workbook.Address)
+
+fn percent(s: String) -> Option[u8] {
+    if s == "" || string.byte_len(s) > 1 && std.string.starts_with(s, "0") {
+        return None
+    }
+    match std.int.parse_uint(s, 10) {
+        Ok(n) => if n <= 100 {
+            Some(int.narrow(n))
+        } else {
+            None
+        },
+        Error(_) => None,
+    }
+}
+
+/// `left,top,right,bottom`, not empty.
+fn region_of(s: String) -> Option[readers.Crop] {
+    let (left, rest) = std.string.split_once(s, ",")?
+    let (top, rest) = std.string.split_once(rest, ",")?
+    let (right, bottom) = std.string.split_once(rest, ",")?
+    let c = readers.Crop(
+        left: percent(left)?,
+        top: percent(top)?,
+        right: percent(right)?,
+        bottom: percent(bottom)?,
+    )
+    if c.left < c.right && c.top < c.bottom {
+        Some(c)
+    } else {
+        None
+    }
+}
+
+fn inside(c: readers.Crop, shown: readers.Crop) -> bool {
+    c.left >= shown.left && c.top >= shown.top && c.right <= shown.right && c.bottom <= shown.bottom
+}
+
+/// `F1:p3`, `F1:p3@55,10,100,50` or `W1:Count!F42`.
+fn reference(s: String) -> Option[Reference] {
+    let (file, place) = std.string.split_once(s, ":")?
+    if let Some((sheet, at)) = std.string.rsplit_once(place, "!") {
+        return Some(Cell(string.from(file), string.from(sheet), result.ok(workbook.parse_a1(at))?))
+    }
+    let rest = std.string.strip_prefix(place, "p")?
+    let (digits, cited) = match std.string.split_once(rest, "@") {
+        Some((digits, part)) => (digits, Some(region_of(part)?)),
+        None => (rest, None),
+    }
+    if digits == "" || std.string.starts_with(digits, "0") {
+        return None
+    }
+    match std.int.parse_uint(digits, 10) {
+        Ok(page) => if page <= 0xffffffff {
+            Some(Page(string.from(file), int.narrow(page), cited))
+        } else {
+            None
+        },
+        Error(_) => None,
+    }
+}
+
+const UNITS: Inline[String, 4] = ["kg", "g", "lb", "oz"]
+
+/// The unit in `kg` or `18.60kg`.
+fn unit_of(word: String) -> Option[View[String]] in word {
+    let raw = string.as_bytes(word)
+    let mut at = 0u64
+    while at < list.len(raw)
+        && (std.int.is_ascii_digit(raw[at]) || raw[at] == b'.' || raw[at] == b',') {
+        at += 1
+    }
+    let rest = string.slice(word, at, string.byte_len(word))
+    for unit in UNITS {
+        if rest == unit {
+            return Some(rest)
+        }
+    }
+    None
+}
+
+/// A page that names no unit says nothing against the answer's.
+fn unit_agrees(text: String, unit: String) -> bool {
+    let mut others = false
+    let words = std.string.split_words(
+        text,
+        fn(c: char) -> bool {
+            std.char.is_whitespace(c)
+        },
+    )
+    for i in 0u64 .. std.string.piece_count(words) {
+        if let Some(named) = unit_of(option.unwrap(std.string.piece(words, i))) {
+            if named == unit {
+                return true
+            }
+            others = true
+        }
+    }
+    !others
+}
+
+type Said: key = Agrees | Differs | Silent | Unnamed
+
+/// What the page's text says about one name: `NAME AMOUNT` on a line of its own.
+fn said(text: String, name: String, amount: u64) -> Said {
+    let mut found = Unnamed
+    let lines = std.string.split_lines(text)
+    for i in 0u64 .. std.string.piece_count(lines) {
+        let bare = std.string.trim(option.unwrap(std.string.piece(lines, i)))
+        let Some(rest) = std.string.strip_prefix(bare, name) else {
+            continue
+        }
+        match amounts.hundredths(std.string.trim(rest)) {
+            Ok(other) => if other == amount {
+                return Agrees
+            } else {
+                found = Differs
+            },
+            Error(_) => if found == Unnamed {
+                found = Silent
+            },
+        }
+    }
+    found
+}
+
+/// A number shown with exactly two decimals. A share, a code or a computed value is no amount.
+fn amount_text(c: workbook.Cell) -> Option[View[String]] in c {
+    let Literal(Numeric(Lexeme(digits))) = c.content else {
+        return None
+    }
+    let format = cells.format(c)
+    let at = std.string.find(format, 0, "0.00")?
+    let raw = string.as_bytes(format)
+    if at + 4 < list.len(raw) && raw[at + 4] == b'0'
+        || std.list.contains(raw, b'%')
+        || std.list.contains(raw, b'E') {
+        return None
+    }
+    Some(digits)
+}
+
+fn label(b: workbook.Selection, row: u64, name: String) -> Option[workbook.Address] {
+    for c in b.cells {
+        if c.address.row != row {
+            continue
+        }
+        if let Literal(Text(said)) = c.content {
+            if said == name {
+                return Some(c.address)
+            }
+        }
+    }
+    None
+}
+
+fn cell_proof(
+    j: job.Job,
+    turns: List[turn.Turn],
+    name: String,
+    amount: u64,
+    file: String,
+    sheet: String,
+    at: workbook.Address,
+) -> Result[Option[CellProof], Why] {
+    let Some(source) = job.find(j, file) else {
+        return Error(UnknownSource)
+    }
+    let Sheets(names: names, ..) = source.facts else {
+        return Error(UnknownSource)
+    }
+    if !std.list.contains(names, sheet) {
+        return Error(UnknownSheet)
+    }
+    for t in turns {
+        let calls = turn.calls(t)
+        for i in 0u64 .. list.len(t.done) {
+            let Some(Read(file: seen, ..)) = t.done[i].ask else {
+                continue
+            }
+            let Block(b) = t.done[i].answer else {
+                continue
+            }
+            let b = view b.found
+            if seen != file || b.grid.sheet.name != sheet {
+                continue
+            }
+            let Some(c) = workbook.cell_at(b, at) else {
+                continue
+            }
+            let Some(named) = label(b, at.row, name) else {
+                return Error(WrongCell)
+            }
+            if named == at {
+                return Ok(None)
+            }
+            let Some(digits) = amount_text(c) else {
+                return Error(WrongCell)
+            }
+            let written = amounts.hundredths(digits) ?=> |_| AmountNotExact
+            if written != amount {
+                return Error(AmountMismatch)
+            }
+            return Ok(Some(CellProof(
+                source: source.digest,
+                call: string.from(calls[i].id),
+                sheet: string.from(sheet),
+                label: named,
+                amount: at,
+                number: string.from(digits),
+                format: cells.format(c),
+                hidden: std.list.contains(b.hidden_rows, at.row),
+            )))
+        }
+    }
+    Error(NotObserved)
+}
+
+fn page_proof(
+    j: job.Job,
+    turns: List[turn.Turn],
+    m: Stock,
+    part: Part,
+    file: String,
+    page: u32,
+    cited: Option[readers.Crop],
+) -> Result[PageProof, Why] {
+    let Some(source) = job.find(j, file) else {
+        return Error(UnknownSource)
+    }
+    let mut confirmed = false
+    match source.facts {
+        Sheets(..) => return Error(UnknownSource),
+        Picture(_) => if page != 1 {
+            return Error(MissingPage)
+        },
+        Pages(pages) => {
+            if int.widen(page) > list.len(pages) {
+                return Error(MissingPage)
+            }
+            if let Found(text) = pages[int.widen(page) - 1].text {
+                if !unit_agrees(text, m.unit) {
+                    return Error(UnitMismatch)
+                }
+                match said(text, part.name, part.amount_hundredths) {
+                    Agrees => {
+                        confirmed = true
+                    },
+                    Differs => return Error(AmountMismatch),
+                    Unnamed => return Error(NotOnPage),
+                    Silent => {},
+                }
+            }
+        },
+    }
+    let mut why: Why = NotObserved
+    for t in turns {
+        let calls = turn.calls(t)
+        for i in 0u64 .. list.len(t.done) {
+            let Some(Render(file: seen, page: shown, crop: crop)) = t.done[i].ask else {
+                continue
+            }
+            let Picture(shot) = t.done[i].answer else {
+                continue
+            }
+            if seen == file && shown == page {
+                if let Some(c) = cited {
+                    if !inside(c, crop) {
+                        why = RegionNotShown
+                        continue
+                    }
+                }
+                return Ok(PageProof(
+                    source: source.digest,
+                    call: string.from(calls[i].id),
+                    page,
+                    crop,
+                    cited,
+                    output: j.output,
+                    jpeg: std.sha256.hash(shot.jpeg),
+                    confirmed,
+                ))
+            }
+        }
+    }
+    Error(take why)
+}
+
+fn prove(j: job.Job, turns: List[turn.Turn], m: Stock, part: Part) -> Result[Proof, Why] {
+    let mut references: List[Reference] = list.new()
+    let mut on_page = false
+    let mut on_sheet = false
+    for s in part.evidence {
+        let Some(take found) = reference(s) else {
+            return Error(MalformedReference(string.from(s)))
+        }
+        match found {
+            Page(..) => {
+                on_page = true
+            },
+            Cell(..) => {
+                on_sheet = true
+            },
+        }
+        list.push(mut references, take found)
+    }
+    if !on_sheet {
+        return Error(MissingSheetEvidence)
+    }
+    if !on_page {
+        return Error(MissingPageEvidence)
+    }
+    let mut pages: List[PageProof] = list.new()
+    let mut cell: Option[CellProof] = None
+    for found in references {
+        match found {
+            Page(
+                file,
+                page,
+                cited,
+            ) => list.push(mut pages, page_proof(j, turns, m, part, file, page, cited)?),
+            Cell(file, sheet, at) => {
+                let proof = cell_proof(
+                    j,
+                    turns,
+                    part.name,
+                    part.amount_hundredths,
+                    file,
+                    sheet,
+                    at,
+                )?
+                if option.is_some(proof) {
+                    cell = take proof
+                }
+            },
+        }
+    }
+    let Some(take cell) = take cell else {
+        return Error(WrongCell)
+    }
+    Ok(Proof(
+        name: string.from(part.name),
+        amount_hundredths: part.amount_hundredths,
+        cell: take cell,
+        pages: take pages,
+    ))
+}
+
+/// Accepts all parts or names the first one that fails.
+pub fn judge(j: job.Job, turns: List[turn.Turn], m: Stock) -> Result[List[Proof], Rejected] {
+    let mut out: List[Proof] = list.new()
+    for part in 0u64 .. list.len(m.parts) {
+        list.push(
+            mut out,
+            prove(j, turns, m, m.parts[part]) ?=> |why| Rejected(part, why: take why),
+        )
+    }
+    Ok(take out)
+}

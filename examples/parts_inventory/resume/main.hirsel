@@ -1,0 +1,50 @@
+//! Goes on with a job whose files were all shown before. It can open none: it holds no decoder
+//! and no right to start a program.
+
+fn blind() -> parts.readers.Passing {
+    Passing("no reader in this process")
+}
+
+pub fn main(
+    root: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    argv: Args,
+    input: Stdin,
+    out: Stdout,
+) -> Result[(), Exit] waits {
+    let r = serving.readers(
+        serving.desk(input, out, ()),
+        fn(
+            mut _: serving.Desk[()],
+            _: Bytes,
+        ) -> Result[parts.readers.Answer[List[parts.readers.Page]], parts.readers.Passing] waits {
+            Error(blind())
+        },
+        fn(
+            mut _: serving.Desk[()],
+            _: Bytes,
+        ) -> Result[parts.readers.Answer[parts.readers.Size], parts.readers.Passing] waits {
+            Error(blind())
+        },
+        fn(
+            mut _: serving.Desk[()],
+            _: Bytes,
+            _: u32,
+            _: parts.readers.Crop,
+            _: parts.readers.Output,
+        ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] waits {
+            Error(blind())
+        },
+        fn(
+            mut _: serving.Desk[()],
+            _: Bytes,
+            _: parts.readers.Crop,
+            _: parts.readers.Output,
+        ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] waits {
+            Error(blind())
+        },
+    )
+    serving.serve(root, clock, random, tasks, argv, take r)
+}

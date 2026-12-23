@@ -1,0 +1,134 @@
+type Patch: codec {
+    note: Option[String]
+}
+
+/// The decoder has one None for a member left out and for null, so the parsed text tells them apart.
+fn patched(schema: String, input: String) -> String {
+    let p: Patch = result.unwrap(parts.tools.strict(schema, input, 65536))
+    if option.is_some(p.note) {
+        return "set"
+    }
+    region r {
+        let x = result.unwrap(std.json.parse(r, input))
+        if option.is_some(std.json.field(x, "note")) {
+            "clear"
+        } else {
+            "omit"
+        }
+    }
+}
+
+/// bug: an argument outside the schema or the job's sources reaches a reader, or a member left
+/// out is taken for one set to null.
+/// oracle: the declared schemas; ECMA-376's last cell, XFD1048576; the files as they were made.
+@test
+fn arguments_are_checked_before_a_reader_starts(
+    d: Dir,
+    tasks: Tasks,
+    clock: Clock,
+    programs: Exec,
+) waits {
+    let all = inputs(d)
+    let mut r = wired(shelf(d, Rig(tasks, clock, programs)))
+    let j = bound(parts.job.limits(), mut r, all)
+    // A path stands for a refusal by the schema, at this place.
+    let calls: List[
+        (String, String, String),
+    ] = [
+        ("render", "{\"file\":\"F1\",\"page\":3,\"crop\":[55,10,100,50]}", "ok"),
+        ("render", "{\"file\":\"F1\",\"page\":0,\"crop\":[0,0,100,100]}", "/page"),
+        ("render", "{\"file\":\"F1\",\"page\":4,\"crop\":[0,0,100,100]}", "missing-page"),
+        ("render", "{\"file\":\"P1\",\"page\":2,\"crop\":[0,0,100,100]}", "missing-page"),
+        ("render", "{\"file\":\"F1\",\"page\":3,\"crop\":[80,0,20,20]}", "empty-crop"),
+        ("render", "{\"file\":\"F1\",\"page\":3,\"crop\":[0,0,101,20]}", "/crop/2"),
+        ("render", "{\"file\":\"F1\",\"page\":3,\"crop\":[0,0,9,9],\"extra\":1}", "/extra"),
+        ("render", "{\"file\":\"W1\",\"page\":1,\"crop\":[0,0,100,100]}", "wrong-source"),
+        ("cells", "{\"file\":\"W1\",\"range\":\"C41:M43\"}", "ok"),
+        ("cells", "{\"file\":\"W1\",\"range\":\"A1:XFD1048576\"}", "over-budget"),
+        ("cells", "{\"file\":\"W1\",\"range\":\"A0:A1\"}", "/range"),
+        ("cells", "{\"file\":\"F1\",\"range\":\"A1:A1\"}", "wrong-source"),
+        ("cells", "{\"file\":\"W2\",\"range\":\"A1:A1\"}", "unknown-source"),
+    ]
+    for (name, input, want) in calls {
+        r.context.reads = 0
+        let mut t = result.unwrap(heard(j, [], proposing([call("c", name, input)]), b"x"))
+        result.unwrap(advance(j, mut r, [], mut t, always))
+        let got = match t.done[0].answer {
+            Refused(why) => named(why),
+            _ => "ok",
+        }
+        assert(got == want, "\(name) \(input): \(got)")
+        assert((r.context.reads == 1) == (want == "ok"), "\(name) \(input): readers started")
+    }
+
+    let answers: List[
+        (String, String, String),
+    ] = [
+        ("kg", "1860,\"evidence\":[\"F1:p3\"]", "ok"),
+        ("lb", "1860,\"evidence\":[\"F1:p3\"]", "/unit"),
+        ("kg", "18.6,\"evidence\":[\"F1:p3\"]", "/parts/0/amountHundredths"),
+        ("kg", "1860,\"evidence\":[]", "/parts/0/evidence"),
+        ("kg", "1860,\"evidence\":[\"F1:p3\"],\"extra\":1", "/parts/0/extra"),
+    ]
+    for (unit, rest, want) in answers {
+        let input = "{\"unit\":\"\(unit)\",\"parts\":[{\"name\":\"Brass hinge\",\"amountHundredths\":\(rest)}]}"
+        let got = match parts.stock.parse(input) {
+            Ok(_) => "ok",
+            Error(why) => named(why),
+        }
+        assert(got == want, "\(unit) \(rest): \(got)")
+    }
+
+    let note =
+        "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"note\":{\"type\":[\"string\",\"null\"]}}}"
+    for (
+        input,
+        want,
+    ) in [("{}", "omit"), ("{\"note\":null}", "clear"), ("{\"note\":\"x\"}", "set")] {
+        assert(patched(note, input) == want, input)
+    }
+}
+
+fn named(why: parts.tools.Refusal) -> String {
+    match why {
+        Arguments(path: path, ..) => string.from(path),
+        _ => parts.tools.code(why),
+    }
+}
+
+/// bug: the last of two equal members wins, so the checked value is not the shown one.
+@test
+fn repeated_member_is_refused(d: Dir, tasks: Tasks, clock: Clock, programs: Exec) waits {
+    let all = inputs(d)
+    let mut r = wired(shelf(d, Rig(tasks, clock, programs)))
+    let j = bound(parts.job.limits(), mut r, all)
+    let twice = "{\"file\":\"W1\",\"file\":\"W1\",\"range\":\"C41:M43\"}"
+    assert(result.is_err(parts.tools.check(j, "cells", twice)), "a repeated member passed")
+}
+
+/// bug: a limit is off by one, or is checked per file and not per job.
+@test
+fn intake_stops_at_its_limits(d: Dir, tasks: Tasks, clock: Clock, programs: Exec) waits {
+    let all = inputs(d)
+    let mut r = wired(shelf(d, Rig(tasks, clock, programs)))
+    let mut j = new_job(parts.job.limits())
+    for _ in 0u64 .. 6 {
+        let _ = result.unwrap(parts.job.bind(mut j, mut r, clone(all.document), None))
+    }
+    let seventh = parts.job.bind(mut j, mut r, clone(all.document), None)
+    assert(seventh == Error(TooManyFiles), "seventh file")
+
+    let mut tight = parts.job.limits()
+    tight.pages = 5
+    let mut by_pages = new_job(take tight)
+    let _ = result.unwrap(parts.job.bind(mut by_pages, mut r, clone(all.document), None))
+    let sixth = parts.job.bind(mut by_pages, mut r, clone(all.document), None)
+    assert(sixth == Error(TooManyPages), "sixth page")
+
+    let mut narrow = parts.job.limits()
+    narrow.job_bytes = list.len(all.document) * 2 - 1
+    let mut by_bytes = new_job(take narrow)
+    let _ = result.unwrap(parts.job.bind(mut by_bytes, mut r, clone(all.document), None))
+    let over = parts.job.bind(mut by_bytes, mut r, clone(all.document), None)
+    assert(over == Error(JobTooLarge), "job bytes")
+}
