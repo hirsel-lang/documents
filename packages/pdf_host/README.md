@@ -1,18 +1,31 @@
 # PDF worker sessions
 
-**Trusted fixtures only while isolation is being qualified.** This package
-requires worker sessions in `std.exec`. A grant named `pdf` selects the image.
-An Exec grant alone gives no confinement.
+This package requires worker sessions in `std.exec`. A grant named `pdf`
+selects the image. An Exec grant alone gives no confinement.
 
 ## Linux launch
 
-Use `pdf.launcher(Run, helper_path, digest)` for the supplied launcher or
-`pdf.launcher(Verify, helper_path, digest)` inside operator-provided isolation.
+Use Linux x86-64 with kernel 6.2 or newer for untrusted PDFs. Refuse them
+on macOS and older Linux. ARM64 qualification is still open. On Linux
+x86-64 both modes passed page, text and render checks. An external observer
+confirmed that cancellation, deadline expiry and host death stopped the
+worker and launcher and left the work directory empty.
+
+Use `pdf.launcher(Run, helper_path, digest)` with Landlock enabled.
+Use `pdf.launcher(Verify, helper_path, digest)` when the operator supplies
+the isolation. The operator must start the launcher inside the container
+with the session pipes connected. Changing the mode alone provides no
+isolation. The tested container ran the launcher as PID 1 in a new session
+with no capabilities, a system call filter and a read-only root containing
+only the execute-only launcher and the static helper.
+
 Pass the absolute path and 32 raw SHA-256 bytes of the read-only
 [static helper](../../pdf/PDFIUM.md). Pin the launcher as the profile image
 and fix the arguments to the same literals at build and execution. For example,
 with the trusted digest in `$digest` as 64 lowercase hex characters, generate
-the host policy as follows. Replace `run` with `verify` for the second mode.
+the host policy for `run` as follows. For `verify`, pin the operator's
+container entry point, use the literal `verify` and name the helper by its
+absolute path inside the container.
 
 ```bash
 printf 'exec_v1.Policy(profiles: [("pdf", Profile(image: "/opt/pdf/hirsel-confine", argv0: "hirsel-confine", args: [[Lit("run"), Lit("--memory=268435456"), Lit("--cpu=10"), Lit("--files=16"), Lit("--sha256=%s"), Lit("--"), Lit("/opt/pdf/pdf")]], env: [], dirs: [("work", "/opt/pdf")]))])\n' "$digest" > target/launcher.hdata

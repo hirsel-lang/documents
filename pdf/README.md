@@ -1,7 +1,7 @@
 # PDFium page, text and rendering helper
 
-For trusted test inputs only. The [session host](../packages/pdf_host/README.md)
-requires a launcher for normal use. This single-threaded helper uses stdin
+For untrusted PDFs use the [isolated session host](../packages/pdf_host/README.md#linux-launch).
+Direct invocation is for trusted inputs only. This single-threaded helper uses stdin
 and stdout only for framed data, disables default font paths and does not
 initialize a form environment. See [PDFIUM.md](PDFIUM.md) for static linking.
 The shared-library replay below is a local, unconfined test.
