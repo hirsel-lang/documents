@@ -328,6 +328,11 @@ fn formula(
             biff.skip(stream, mut whole, common.skip) ?=> Records
         }
     }
+    let mut rest = whole
+    let stated: u16 = biff.take_word(stream, mut rest) ?=> Records
+    if int.widen(stated) > rest.total {
+        return Error(Records(Short(at: whole.start)))
+    }
     charge(mut out, whole.total)?
     let count = whole.total
     let tokens = biff.take_bytes(stream, mut whole, count) ?=> Records

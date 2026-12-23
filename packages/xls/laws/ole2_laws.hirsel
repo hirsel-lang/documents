@@ -200,6 +200,22 @@ fn the_table_continues_beyond_the_header() -> Result[(), ole2.Error] {
 }
 
 @test
+fn an_unallocated_entry_hides_only_itself() -> Result[(), ole2.Error] {
+    let laid = container(3, four_streams())
+    let mut input = clone(laid.bytes)
+    input[sector_at(laid, 1) + 2 * 128 + 66] = 0
+    for (name, data) in four_streams() {
+        let expected: Result[Bytes, ole2.Error] = if name == "Notes" {
+            Error(NotAStream)
+        } else {
+            Ok(clone(data))
+        }
+        assert(read_named(input, name) == expected)
+    }
+    Ok(())
+}
+
+@test
 fn a_looping_directory_is_refused() -> Result[(), ole2.Error] {
     let laid = container(3, four_streams())
     let entries = sector_at(laid, 1)
@@ -237,5 +253,77 @@ fn limits_admit_the_exact_size_and_refuse_one_less() -> Result[(), ole2.Error] {
     less = exact
     less.stream_bytes = 4999
     assert(ole2.read(c, laid.bytes, 1, less) == Error(Limit(what: Stream, allowed: 4999)))
+    Ok(())
+}
+
+/// MS-CFB 2.5: entry n of the list describes the n-th stretch of the file, so an entry behind the
+/// end of the file matters only while part of the file is still undescribed.
+@test
+fn a_surplus_table_entry_outside_the_file_changes_nothing() -> Result[(), ole2.Error] {
+    let laid = container(3, four_streams())
+    let mut surplus = clone(laid.bytes)
+    put32(mut surplus, 80, 0xffffffea)
+    for (name, data) in four_streams() {
+        assert(read_named(surplus, name)? == data)
+    }
+    let mut needed = clone(laid.bytes)
+    put32(mut needed, 76, 0xffffffea)
+    assert(read_named(needed, "Workbook") == Error(SectorRange(sector: 0xffffffea)))
+    let mut inside = clone(laid.bytes)
+    put32(mut inside, 80, 0)
+    assert(read_named(inside, "Workbook") == Error(SharedSector(sector: 0)))
+    Ok(())
+}
+
+/// Counts in the header and the filling behind the last link are statements that nothing needs.
+@test
+fn stated_counts_and_table_filling_are_not_believed() -> Result[(), ole2.Error] {
+    let laid = container(3, four_streams())
+    let mut input = clone(laid.bytes)
+    for at in ([40, 44, 64, 72] : List[u64]) {
+        put32(mut input, at, 0xffffffff)
+    }
+    for i in laid.links .. 128 {
+        put32(mut input, 512 + i * 4, END)
+    }
+    for (name, data) in four_streams() {
+        assert(read_named(input, name)? == data)
+    }
+    Ok(())
+}
+
+/// Every stream length up to past the file's end is refused or gives a beginning of the sectors
+/// that belong to the stream.
+@test
+fn a_stream_length_that_lies_never_reaches_other_bytes() -> Result[(), ole2.Error] {
+    let laid = container(3, four_streams())
+    let entries = sector_at(laid, 1)
+    let mut longest = 0u64
+    for size in 4096u64 .. 6200 {
+        let mut input = clone(laid.bytes)
+        put32(mut input, entries + 128 + 120, int.narrow(size))
+        match read_named(input, "Workbook") {
+            Ok(got) => {
+                longest = size
+                let shared = std.order.min(size, 5000)
+                assert(list.len(got) == size)
+                assert(list.slice(got, 0, shared) == list.slice(pattern(1, 5000), 0, shared))
+                for byte in list.slice(got, shared, size) {
+                    assert(byte == 0)
+                }
+            },
+            Error(ChainEnds(..)) => assert(size > 5120),
+            Error(_) => fail("a wrong length was reported as something else"),
+        }
+        assert(read_named(input, "Notes")? == pattern(2, 4608))
+    }
+    assert(longest == 5120)
+    for size in ([0x7fffffff, 0xffffffff] : List[u32]) {
+        let mut input = clone(laid.bytes)
+        put32(mut input, entries + 128 + 120, size)
+        assert(result.is_err(read_named(input, "Workbook")))
+        put32(mut input, entries + 120, size)
+        assert(result.is_err(read_named(input, "Tiny")))
+    }
     Ok(())
 }

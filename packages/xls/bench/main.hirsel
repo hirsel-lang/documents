@@ -1,6 +1,10 @@
 //! Reads a workbook from standard input and writes one line per value: sheet, row and column
 //! from 1, then `n` with the bits of the double, `t` with a JSON string, `b` or `e`. A formula
-//! gives its cached result. Sheets are read 256 rows at a time.
+//! gives its cached result.
+//!
+//! `open` lists the sheets, `whole` reads all of them 256 rows at a time, `region SHEET AREA` reads
+//! one area, and `again SHEET AREA` reads it twice and shows the second read. One line on standard
+//! error states the work done for what was shown.
 
 const ROWS: u64 = 256
 
@@ -38,26 +42,41 @@ fn emit(mut out: String, sheet: u64, cell: workbook.Cell) {
     string.push_char(mut out, '\n')
 }
 
-pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
-    let caps = xls.limits()
-    let mut data: Bytes = list.new()
-    let mut buf: Bytes = list.with_capacity(65536)
-    loop {
-        list.clear(mut buf)
-        let n = stdin.read(input, mut buf, Never) ?=> |_| Exit(status: 1)
-        if n == 0 {
-            break
-        }
-        list.append(mut data, buf)
+type Work {
+    started: u64,
+    first: Option[u64],
+    visited: u64,
+    returned: u64
+}
+
+fn write(out: Stdout, clock: Clock, mut work: Work, mut text: String) -> Result[(), Exit] waits {
+    if string.is_empty(text) {
+        return Ok(())
     }
-    let mut book = xls.open(data, caps) ?=> |_| Exit(status: 3)
-    let mut text = string.new()
+    stdout.write(out, text) ?=> |_| Exit(status: 4)
+    if work.first == None {
+        work.first = Some(core.host.mono_ns(clock) - work.started)
+    }
+    work.returned += string.byte_len(text)
+    string.clear(mut text)
+    Ok(())
+}
+
+fn whole(
+    mut book: xls.Workbook,
+    out: Stdout,
+    clock: Clock,
+    mut work: Work,
+    mut text: String,
+) -> Result[(), Exit] waits {
+    let caps = xls.limits()
     for sheet in 0u64 .. list.len(xls.sheets(book)) {
         let extent = match xls.extent(mut book, sheet) {
             Error(NoCells(..)) => continue,
             Error(_) => return Error(Exit(status: 3)),
             Ok(e) => e,
         }
+        work.visited += extent.visited
         let Some(used) = extent.region else {
             continue
         }
@@ -69,13 +88,76 @@ pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
                 last: workbook.Address(row: bottom, column: used.last.column),
             )
             let found = xls.read(mut book, sheet, part, caps) ?=> |_| Exit(status: 3)
+            work.visited += found.visited
             for cell in found.cells {
                 emit(mut text, sheet, cell)
             }
-            stdout.write(out, text) ?=> |_| Exit(status: 4)
-            string.clear(mut text)
+            write(out, clock, mut work, mut text)?
             top = bottom + 1
         }
     }
+    Ok(())
+}
+
+fn word(argv: Args, index: u64) -> String {
+    match args.get(argv, index) {
+        Some(text) => clone(text),
+        None => string.new(),
+    }
+}
+
+pub fn main(
+    argv: Args,
+    input: Stdin,
+    out: Stdout,
+    err: Stderr,
+    clock: Clock,
+) -> Result[(), Exit] waits {
+    let caps = xls.limits()
+    let mode = word(argv, 0)
+    let mut work = Work(started: core.host.mono_ns(clock), first: None, visited: 0, returned: 0)
+    let mut data: Bytes = list.new()
+    let mut buf: Bytes = list.with_capacity(65536)
+    loop {
+        list.clear(mut buf)
+        let n = stdin.read(input, mut buf, Never) ?=> |_| Exit(status: 1)
+        if n == 0 {
+            break
+        }
+        list.append(mut data, buf)
+    }
+    let mut book = xls.open(data, caps) ?=> |_| Exit(status: 3)
+    work.visited = xls.opened_bytes(book)
+    let mut text = string.new()
+    let mut prior = 0u64
+    if mode == "open" {
+        for s in xls.sheets(book) {
+            string.push(mut text, "\(s.sheet.index)\t\(std.json.quote(s.sheet.name))\n")
+        }
+    } else if mode == "whole" {
+        whole(mut book, out, clock, mut work, mut text)?
+    } else {
+        let sheet: u64 = int.parse(word(argv, 1)) ?=> |_| Exit(status: 2)
+        let area = workbook.area(word(argv, 2)) ?=> |_| Exit(status: 2)
+        if mode == "again" {
+            let _ = xls.read(mut book, sheet, area, caps) ?=> |_| Exit(status: 3)
+            prior = 1
+            work = Work(started: core.host.mono_ns(clock), first: None, visited: 0, returned: 0)
+        } else if mode != "region" {
+            return Error(Exit(status: 2))
+        }
+        let found = xls.read(mut book, sheet, area, caps) ?=> |_| Exit(status: 3)
+        work.visited += found.visited
+        for cell in found.cells {
+            emit(mut text, sheet, cell)
+        }
+    }
+    write(out, clock, mut work, mut text)?
+    let elapsed = core.host.mono_ns(clock) - work.started
+    let first = option.unwrap_or(work.first, elapsed)
+    let mut line = "hirsel-perf {\"helpers\":[],\"cache_hit\":false,\"prior_ops\":\(prior)"
+    string.push(mut line, ",\"visited_bytes\":\(work.visited),\"returned_bytes\":\(work.returned)")
+    string.push(mut line, ",\"first_ns\":\(first),\"elapsed_ns\":\(elapsed)}\n")
+    stderr.write(err, line) ?=> |_| Exit(status: 4)
     Ok(())
 }

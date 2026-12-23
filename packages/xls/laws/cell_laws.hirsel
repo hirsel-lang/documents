@@ -363,21 +363,28 @@ fn styles_lead_to_formats_and_the_workbook_to_its_date_system() -> Result[(), xl
     let mut globals: Bytes = list.new()
     record(mut globals, 0x0022, x"0100")
     record(mut globals, 0x041e, x"a400 0400 00 30303030")
-    for id in ([0, 14, 0xa4] : List[u16]) {
+    record(mut globals, 0x041e, x"0f00 0300 00 642f6d")
+    for id in ([0, 14, 0xa4, 15] : List[u16]) {
         let mut style = words([0, id])
         list.fill(mut style, 16, 0)
         record(mut globals, 0x00e0, style)
     }
     let mut cells: Bytes = list.new()
-    for style in 0u16 .. 4 {
+    for style in 0u16 .. 5 {
         cell(mut cells, 0x027e, 0, style, style, x"1e000000")
     }
-    let s = select(one_sheet(globals, cells), "A1:D1")?
+    let s = select(one_sheet(globals, cells), "A1:E1")?
     assert(s.date_system == Some(Excel1904))
     let expected: List[
         (Option[u64], Option[String]),
-    ] = [(Some(0), None), (Some(14), None), (Some(164), Some("0000")), (None, None)]
-    for i in 0u64 .. 4 {
+    ] = [
+        (Some(0), None),
+        (Some(14), None),
+        (Some(164), Some("0000")),
+        (Some(15), Some("d/m")),
+        (None, None),
+    ]
+    for i in 0u64 .. 5 {
         let style = view s.cells[i].style
         assert(style.index == Some(i))
         assert((style.format_id, clone(style.format_code)) == expected[i])
@@ -461,6 +468,134 @@ fn damaged_strings_and_cells_are_refused_where_they_are_used() -> Result[(), xls
     record(mut wrong, 0x00be, x"0000 0000 0000 0000 0200")
     let Error(BadCell(at: _)) = select(one_sheet(list.new(), wrong), "A1:A1") else {
         fail("a row with a wrong last column was accepted")
+    }
+    Ok(())
+}
+
+/// A cached text is cut at every place of its String record, and the rest follows in a Continue
+/// record with either character width.
+@test
+fn a_cached_text_reads_the_same_wherever_its_record_continues() -> Result[(), xls.Error] {
+    let mut pieces: List[Piece] = list.new()
+    raw(mut pieces, x"0500 01")
+    units(mut pieces, 0, true, [0x3a9, 0xd83d, 0xdd27, 0x62, 0xfc])
+    let mut read = 0u64
+    for cut in 0u64 .. list.len(pieces) + 1 {
+        for change in [false, true] {
+            let Some(table) = broken_table(pieces, cut, change) else {
+                continue
+            }
+            let mut cells: Bytes = list.new()
+            formula_cell(mut cells, 0, 0, x"000000000000ffff", x"0300 1e 0100")
+            let at = list.len(cells)
+            list.append(mut cells, table)
+            put16(mut cells, at, 0x0207)
+            let s = select(one_sheet(list.new(), cells), "A1:A1")?
+            let Calculated(f) = content(s, "A1") else {
+                fail("the formula is missing")
+            }
+            assert(same_cache(f.cache, Cached(Text("\u{3a9}\u{1f527}b\u{fc}"))))
+            read += 1
+        }
+    }
+    assert(read > list.len(pieces))
+    Ok(())
+}
+
+/// A formula's tokens may continue in the next record at any byte. Without that record the
+/// formula is refused, and so is a pointer to a shared formula that lacks its position.
+@test
+fn formula_tokens_join_across_records_or_are_refused() -> Result[(), xls.Error] {
+    let tokens: Bytes = x"0700 1e 0100 1e 0200 03"
+    let mut whole: Bytes = list.new()
+    formula_cell(mut whole, 0, 0, x"0000000000000000", tokens)
+    let data: Bytes = clone(list.slice(whole, 4, list.len(whole)))
+    for cut in 6u64 .. list.len(data) + 1 {
+        let mut cells: Bytes = list.new()
+        record(mut cells, 0x0006, list.slice(data, 0, cut))
+        if cut < list.len(data) {
+            assert(result.is_err(select(one_sheet(list.new(), cells), "A1:A1")))
+        }
+        record(mut cells, 0x003c, list.slice(data, cut, list.len(data)))
+        let s = select(one_sheet(list.new(), cells), "A1:A1")?
+        let Calculated(f) = content(s, "A1") else {
+            fail("the formula is missing")
+        }
+        assert(f.tokens == Some(clone(tokens)))
+    }
+    for size in 0u64 .. 4 {
+        let mut cells: Bytes = list.new()
+        let mut pointer: Bytes = x"0500 01"
+        list.append(mut pointer, pattern(1, size))
+        formula_cell(mut cells, 0, 0, x"0000000000000000", pointer)
+        let Error(Records(Short(at: _))) = select(one_sheet(list.new(), cells), "A1:A1") else {
+            fail("a cut pointer was accepted")
+        }
+    }
+    Ok(())
+}
+
+/// Sizes, counts and positions that the file states about itself. Those with a second source are
+/// not needed, and the others are refused before anything is reserved for them.
+@test
+fn statements_that_lie_change_no_cell() -> Result[(), xls.Error] {
+    let mut cells: Bytes = list.new()
+    record(mut cells, 0x0200, x"00000000 ffffffff 0000 ffff 0000")
+    shared_cell(mut cells, 1, 1, 0)
+    for counts in ([x"00000000 00000000", x"ffffffff ffffffff"] : List[Bytes]) {
+        let mut globals: Bytes = list.new()
+        let mut table = clone(counts)
+        list.append(mut table, x"0100 00 61")
+        record(mut globals, 0x00fc, table)
+        let mut book = xls.open(one_sheet(globals, cells), xls.limits())?
+        assert(xls.extent(mut book, 0)?.region == Some(area_of("B2:B2")))
+        let s = xls.read(mut book, 0, area_of("A1:B2"), xls.limits())?
+        assert(text_at(s, "B2") == "a" && same(content(s, "A1"), Absent))
+    }
+    // A string longer than its table, with runs or phonetic data that no file could hold.
+    for lie in (
+        [
+            x"ffff 00 61",
+            x"0100 08 ffff 61",
+            x"0100 04 ffffffff 61",
+            x"0100 0c ffff ffffffff 61",
+        ] : List[Bytes]
+    ) {
+        let mut globals: Bytes = list.new()
+        let mut table: Bytes = x"01000000 01000000"
+        list.append(mut table, lie)
+        record(mut globals, 0x00fc, table)
+        assert(refused(select(one_sheet(globals, cells), "B2:B2")) == NoString(index: 0))
+    }
+    let mut merged: Bytes = list.new()
+    record(mut merged, 0x00e5, x"ffff 0100 0200 0100 0200")
+    let Error(Records(Short(at: _))) = select(one_sheet(list.new(), merged), "A1:A1") else {
+        fail("a merge count beyond the record was accepted")
+    }
+    Ok(())
+}
+
+/// A sheet position must lead to the start of a sheet. One that misses it by a few bytes or lies
+/// outside the stream spoils that sheet only.
+@test
+fn a_sheet_position_that_misses_spoils_only_that_sheet() -> Result[(), xls.Error] {
+    let missing: List[u32] = [1, 18, 19, 21, 5000, 0x7fffffff, 0xffffffff]
+    for at in missing {
+        let mut stream: Bytes = list.new()
+        start_of(mut stream, 5)
+        let good = list.len(stream) + 2 * 13 + 4
+        named_sheet(mut stream, at, 0, 0, 1, 0, b"X")
+        named_sheet(mut stream, int.narrow(good), 0, 0, 1, 0, b"S")
+        end_of(mut stream)
+        assert(list.len(stream) == good)
+        start_of(mut stream, 0x10)
+        cell(mut stream, 0x0203, 0, 0, 0, x"000000000000f03f")
+        end_of(mut stream)
+        let mut book = xls.open(workbook_file("Workbook", stream), xls.limits())?
+        let bad = refused(xls.read(mut book, 0, area_of("A1:A1"), xls.limits()))
+        assert(bad == Records(NoStart(at: int.widen(at))))
+        let s = xls.read(mut book, 1, area_of("A1:A1"), xls.limits())?
+        assert(float.eq(number_at(s, "A1"), 1.0))
     }
     Ok(())
 }

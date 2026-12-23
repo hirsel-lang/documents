@@ -26,7 +26,7 @@ let part = xls.read(mut book, 0, area, xls.limits())?
 
 ## Layers
 
-- `ole2` reads the compound file: allocation tables, the directory, and large and small streams. A stream is read only when its chain has the stated length and no sector of it belongs to another chain. Damage to one stream doesn't prevent reading the others.
+- `ole2` reads the compound file: allocation tables, the directory, and large and small streams. A stream is read only when its chain has the stated length and no sector of it belongs to another chain. Damage to one stream doesn't prevent reading the others. Sector counts stated in the header are not used, and a surplus table entry that leads outside the file is ignored once the table describes the whole file. A directory entry marked unallocated names nothing, but the entries linked from it are still reached.
 - `biff` reads the records of one substream. It joins continued records, passes over embedded charts and reports a substream that has no end.
 - `strings` and `utf16` read text, including strings that continue in the next record.
 - `layout` scans one sheet and remembers where its rows, merges and shared formulas are.
@@ -41,7 +41,8 @@ let part = xls.read(mut book, 0, area, xls.limits())?
 | Password-protected workbooks | `Encrypted` |
 | A compound file without a workbook | `NoWorkbook` |
 | Looping, short, shared or out-of-range chains | `Container` with the sector |
-| Cut or oversized records | `Records` with the offset |
+| Cut or oversized records, and formulas shorter than they state | `Records` with the offset |
+| A sheet position that doesn't lead to a sheet | `Records(NoStart)`, for that sheet only |
 | Chart and Visual Basic sheets | `NoCells` |
 | A cell with a missing or damaged shared string | `NoString` with its index |
 | A cell outside the grid or with a wrong last column | `BadCell` with the offset |

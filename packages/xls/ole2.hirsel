@@ -352,6 +352,11 @@ fn add_table_sector(
     if sector == FREE || sector == END_OF_CHAIN {
         return Ok(())
     }
+    // Each table sector describes the next stretch of the file. Once all of it is described, an
+    // entry that leads outside the file has nothing left to say.
+    if list.len(table) >= list.len(uses) && int.widen(sector) >= list.len(uses) {
+        return Ok(())
+    }
     claim(mut uses, sector)?
     let from = offset(sector, shift)
     let to = from + (1u64 << shift)
@@ -464,6 +469,12 @@ fn read_entries(
         }
         seen[index] = 1
         let kind = match slot.kind {
+            // An unallocated entry names no object; its siblings are still reached through it.
+            0 => {
+                list.push(mut waiting, (slot.right, parent))
+                list.push(mut waiting, (slot.left, parent))
+                continue
+            },
             1 => Storage,
             2 => Stream,
             _ => return Error(BadEntry(entry: id)),
