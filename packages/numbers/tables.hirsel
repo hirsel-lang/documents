@@ -20,6 +20,8 @@ type Index: send {
 }
 
 pub type Book: send {
+    version: String,
+    version_verified: bool,
     sheets: List[workbook.Sheet],
     tables: List[TableInfo],
     visited: u64,
@@ -52,17 +54,25 @@ fn bytes_cost(mut m: Meter, caps: Limits, n: u64) -> Result[(), Error] {
     charge(mut m.bytes, n, caps.value_bytes, ValueBytes)
 }
 
-fn locate(o: Objects, id: u64, kind: u32, mut m: Meter) -> Result[Location, Error] {
+fn position(o: Objects, id: u64) -> Result[Location, Error] {
     let Some(loc) = map.get(o.ids, id) else {
         return Error(MissingReference(id))
     }
+    Ok(loc)
+}
+
+fn locate(o: Objects, id: u64, kind: u32, mut m: Meter) -> Result[Location, Error] {
+    let loc = position(o, id)?
     let rec = o.file.members[loc.member].records[loc.record]
     if rec.merge || list.len(rec.messages) != 1 {
         return Error(InvalidTable)
     }
     let msg = rec.messages[0]
-    if kind != 0 && msg.kind != kind {
-        return Error(InvalidTable)
+    if msg.kind != kind {
+        if msg.kind == 1 || msg.kind == 2 || msg.kind == 6000 {
+            return Error(InvalidTable)
+        }
+        return Error(UnsupportedRecord(msg.kind))
     }
     spend(mut m, o.caps, list.len(msg.fields))?
     Ok(loc)
@@ -170,6 +180,10 @@ fn table_model(
 }
 
 fn sheet_index(o: Objects, id: u64, mut book: Book) -> Result[(), Error] {
+    // A data-entry form is a view onto a table, not a second worksheet.
+    if message(o, position(o, id)?).kind == 3 {
+        return Ok(())
+    }
     let loc = locate(o, id, 2, mut book.meter)?
     let fs = message(o, loc).fields
     let raw = o.file.members[loc.member].raw
@@ -191,14 +205,14 @@ fn sheet_index(o: Objects, id: u64, mut book: Book) -> Result[(), Error] {
             continue
         }
         let drawable = reference(raw, f.value, o.caps, mut book.meter)?
-        let pos = locate(o, drawable, 0, mut book.meter)?
-        let msg = message(o, pos)
-        if msg.kind == 1 || msg.kind == 2 {
-            return Error(InvalidTable)
-        }
-        if msg.kind != 6000 {
+        // A chart can include a base message and updates. Only table
+        // drawables have a model reference to follow.
+        let kind = message(o, position(o, drawable)?).kind
+        if kind == 2011 || kind == 3005 || kind == 5021 {
             continue
         }
+        let pos = locate(o, drawable, 6000, mut book.meter)?
+        let msg = message(o, pos)
         let model = reference(
             o.file.members[pos.member].raw,
             required(msg.fields, 2)?,
@@ -241,6 +255,8 @@ pub fn tables(take source: Source, caps: Limits) -> Result[Book, Error] waits {
         return Error(MissingDocument)
     }
     let mut book = Book(
+        version: string.from(file.version),
+        version_verified: file.version_verified,
         sheets: list.new(),
         tables: list.new(),
         visited: file.usage.visited,
@@ -315,6 +331,24 @@ fn overlay(
     take merges
 }
 
+fn selected_cell(at: workbook.Address, stored: Stored) -> workbook.Cell {
+    let reason = match stored {
+        Unknown(
+            version,
+            kind,
+            flags,
+        ) => "Unreadable Numbers cell (version \(version), kind \(kind), flags \(flags))",
+        MissingText(id, true) => "Missing Numbers rich text #\(id)",
+        MissingText(id, false) => "Missing Numbers string #\(id)",
+        Known(cell, _) => return clone(cell),
+    }
+    let mut cell = empty_cell(at, Literal(ErrorValue(string.from(reason))))
+    cell.display = Unsupported(take reason)
+    take cell
+}
+
+/// A reader-created ErrorValue is paired with Unsupported of the same reason.
+/// An error stored by the workbook retains its own formula-error label.
 /// One-based, inclusive table coordinates. Refusals leave all counters unchanged.
 /// Dates are civil times without a time zone. No formula is executed.
 pub fn read(
@@ -363,11 +397,8 @@ pub fn read(
             let at = workbook.Address(row: row, column: column)
             if let Some(stored) = map.get(index.cells, at) {
                 match stored {
-                    Unknown(
-                        version,
-                        kind,
-                        flags,
-                    ) => return Error(UnknownCell(at, version, kind, flags)),
+                    // Reserve both copies of a bounded diagnostic before rendering it.
+                    Unknown(_, _, _) | MissingText(_, _) => bytes_cost(mut m, book.caps, 160)?,
                     Known(_, cost) => bytes_cost(mut m, book.caps, cost)?,
                 }
             }
@@ -377,8 +408,8 @@ pub fn read(
     for row in a.row .. b.row + 1 {
         for column in a.column .. b.column + 1 {
             let at = workbook.Address(row: row, column: column)
-            if let Some(Known(cell, _)) = map.get(index.cells, at) {
-                list.push(mut cells, clone(cell))
+            if let Some(stored) = map.get(index.cells, at) {
+                list.push(mut cells, selected_cell(at, stored))
             } else {
                 list.push(mut cells, empty_cell(at, Absent))
             }

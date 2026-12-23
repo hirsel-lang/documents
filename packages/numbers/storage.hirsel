@@ -1,17 +1,48 @@
+type Strings {
+    plain: Map[u64, String],
+    rich: Map[u64, String],
+}
+
+// The list key selects a payload, then a text storage object. Its text
+// fragments are consecutive runs. Paragraph breaks are already in the text.
+// Link targets and list decoration live in separate attribute tables.
+fn rich_text(o: Objects, data: Bytes, value: Value, mut m: Meter) -> Result[String, Error] {
+    let payload = locate(o, reference(data, value, o.caps, mut m)?, 6218, mut m)?
+    let storage = required(message(o, payload).fields, 1)?
+    let id = reference(o.file.members[payload.member].raw, storage, o.caps, mut m)?
+    let loc = locate(o, id, 2001, mut m)?
+    let raw = o.file.members[loc.member].raw
+    if uint(message(o, loc).fields, 1, 5)? != 5 {
+        return Error(UnsupportedField(2001, 1))
+    }
+    let mut content: Bytes = list.new()
+    for part in message(o, loc).fields {
+        if part.number == 3 {
+            let Span(first, end) = part.value else {
+                return Error(InvalidTable)
+            }
+            bytes_cost(mut m, o.caps, end - first)?
+            list.append(mut content, list.slice(raw, first, end))
+        }
+    }
+    Ok(string.from_utf8(take content) ?=> |_| InvalidTable)
+}
+
 fn strings(
     o: Objects,
     raw: Bytes,
     store: List[Field],
+    slot: u32,
     mut m: Meter,
 ) -> Result[Map[u64, String], Error] {
     let mut out: Map[u64, String] = map.new()
-    if let Some(v) = field(store, 4)? {
+    if let Some(v) = field(store, slot)? {
         let id = reference(raw, v, o.caps, mut m)?
         let loc = locate(o, id, 6005, mut m)?
         let data = o.file.members[loc.member].raw
         for f in message(o, loc).fields {
             if f.number == 4 {
-                return Error(InvalidTable)
+                return Error(UnsupportedField(6005, 4))
             }
             if f.number == 3 {
                 let fs = nested(data, f.value, o.caps, mut m)?
@@ -20,7 +51,11 @@ fn strings(
                     return Error(InvalidTable)
                 }
                 entry(mut m, o.caps)?
-                let s = text(data, required(fs, 3)?, o.caps, mut m)?
+                let s = if slot == 17 {
+                    rich_text(o, data, required(fs, 9)?, mut m)?
+                } else {
+                    text(data, required(fs, 3)?, o.caps, mut m)?
+                }
                 map.insert(mut out, key, take s)
             }
         }
@@ -212,11 +247,18 @@ fn tile_row(
     fs: List[Field],
     row: u64,
     columns: u64,
-    pool: Map[u64, String],
+    pool: Strings,
     caps: Limits,
     mut index: Index,
     mut m: Meter,
 ) -> Result[(), Error] {
+    let version = uint(fs, 5, 5)?
+    if version < 5 {
+        return Error(LegacyTile)
+    }
+    if version > 5 {
+        return Error(UnsupportedField(6002, 5))
+    }
     let Span(first, end) = required(fs, 6)? else {
         return Error(InvalidTable)
     }
@@ -227,10 +269,10 @@ fn tile_row(
     if (stop - start) % 2 != 0 {
         return Error(InvalidTable)
     }
-    let scale = if uint(fs, 8, 0)? == 0 {
-        1u64
-    } else {
-        4u64
+    let scale = match uint(fs, 8, 0)? {
+        0 => 1u64,
+        1 => 4u64,
+        _ => return Error(UnsupportedField(6002, 8)),
     }
     spend(mut m, caps, n)?
     let mut next = end
@@ -266,7 +308,7 @@ fn tiles(
     raw: Bytes,
     store: List[Field],
     info: TableInfo,
-    pool: Map[u64, String],
+    pool: Strings,
     mut index: Index,
     mut m: Meter,
 ) -> Result[(), Error] {
@@ -294,8 +336,10 @@ fn tiles(
         map.insert(mut positions, slot, true)
         map.insert(mut objects, id, true)
         let fields = message(o, loc).fields
-        if uint(fields, 7, 1)? != 1 {
-            return Error(InvalidTable)
+        match uint(fields, 7, 1)? {
+            0 => return Error(LegacyTile),
+            1 => (),
+            _ => return Error(UnsupportedField(6002, 7)),
         }
         let mut rows = 0u64
         let mut cells = 0u64
@@ -370,7 +414,10 @@ fn storage(
         let id = reference(raw, v, o.caps, mut m)?
         index.merges = regions(o, id, info, mut m)?
     }
-    let pool = strings(o, raw, store, mut m)?
+    let pool = Strings(
+        plain: strings(o, raw, store, 4, mut m)?,
+        rich: strings(o, raw, store, 17, mut m)?,
+    )
     tiles(o, raw, store, info, pool, mut index, mut m)?
     Ok(take index)
 }

@@ -5,17 +5,28 @@ from bytes. It needs no grants. It returns an owned container only after all
 selected members pass ZIP, Snappy and wire validation. Use `PackageFolder`
 when the source is a directory. The reader never follows paths.
 
-The reader accepts these exact `fileFormatVersion` values.
+Both the container and the book carry the original `version` and a
+`version_verified` flag. The following file versions have been checked.
 
 * 11.0.3, 11.1.2, 11.2.9, 12.0.8, 12.1.1, 12.2.8
 * 13.0.2, 13.1.2, 13.2.1, 14.1.1, 14.2.2, 14.4.1
 * 26.0.0, 26.1.0, 26.3.1, 26.4.0, 27.0.1
 
-Other versions return
-`UnknownVersion(value)`. Missing metadata, a missing document, iWork
-protection markers and package folders (including nested `Index.zip`)
-have distinct errors. ZIP and property list errors retain their library
-categories. This layer exposes records and does no calculation or rendering.
+Other modern versions report `version_verified == false` (not verified).
+The reader checks the records it uses. `UnsupportedRecord(kind)` and
+`UnsupportedField(kind, field)` identify unsupported structures that
+affect the selection. Unrelated metadata is ignored. File versions before
+5 and invalid major numbers return `UnknownVersion(value)`. Pre-BNC
+tiles return `LegacyTile`.
+
+Missing metadata, a missing document, iWork protection markers and
+package folders have distinct errors. A single embedded `Index.zip` is
+supported with outer metadata. Both directories spend the same entry
+and expanded-byte caps, and nesting consumes one depth level. When the
+input contains the name `Index.zip`, half the step allowance is reserved
+for the inner directory. Mixed inline and embedded indexes are refused.
+No other nested ZIP is opened. ZIP and property list errors retain their
+library categories.
 
 Members appear in ZIP order. Each chunk has its original offset at the
 four-byte header, compressed size excluding the header, and decoded range.
@@ -59,11 +70,18 @@ must be unique and agree with any populated row tree. The row count
 counts stored rows. A nonzero tile cell total must match their sum.
 Merges come from the packed region map or the table merge owner, using
 absolute ranges or pairs of absolute endpoints. No expression is run.
-Missing objects, broken offsets and invalid
-tables fail at open. An unsupported cell (including rich text) refuses
-only a selection containing it, with its address, storage version, kind
-and flags. Malformed coordinates, a missing table and a rectangle past
-the table edge are distinct errors.
+A form view does not add another worksheet. Charts are skipped, including
+charts with updates. Missing structural objects, broken offsets and
+invalid tables fail at open. Malformed coordinates, a missing table and
+a rectangle past the table edge are distinct errors.
+
+Formatted strings return plain text, including line breaks, link labels
+and list items in order. Decorations and link destinations are omitted.
+Unknown cell layouts and missing string keys produce a local
+`Literal(ErrorValue(reason))` paired with `Unsupported(reason)` at the
+cell address. The reason includes the storage version, kind and flags
+or the missing key. Workbook errors retain their own formula-error label.
+A read reserves 160 value bytes for both copies of each diagnostic.
 
 Numeric and currency cells preserve their original 16 bytes as
 `Encoded("numbers.decimal128", data)`. Use `numbers.decimal(number)`
@@ -117,5 +135,5 @@ second answer. It measures the second read and encoding separately.
 The index is reused. There is no result cache. Selected runs write a
 single work record to stderr.
 
-Credit for IWA framing, package metadata, table objects and cell layout
-facts goes to Jon Connell's MIT-licensed format research.
+Credit for IWA framing, package metadata, table objects, cell layout
+and rich text facts goes to Jon Connell's MIT-licensed format research.

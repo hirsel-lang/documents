@@ -29,6 +29,9 @@ pub type Error: key =
     Protected
     | UnsupportedPackageFolder
     | UnknownVersion(String)
+    | LegacyTile
+    | UnsupportedRecord(u32)
+    | UnsupportedField(u32, u32)
     | Archive(archive.limits.Error)
     | Metadata(plist.Error)
     | MissingVersion
@@ -71,12 +74,13 @@ pub type Usage: send {
 
 pub type Container: send {
     version: String,
+    version_verified: bool,
     members: List[Member],
     usage: Usage,
 }
 
 pub fn revision() -> String {
-    "numbers-tables/1.1.0"
+    "numbers-tables/1.2.0"
 }
 
 pub fn defaults() -> Limits {
@@ -165,26 +169,54 @@ fn format_version(
     let Some(Text(version)) = map.get(items, "fileFormatVersion") else {
         return Error(MissingVersion)
     }
-    if version != "11.0.3"
-        && version != "11.1.2"
-        && version != "11.2.9"
-        && version != "12.0.8"
-        && version != "12.1.1"
-        && version != "12.2.8"
-        && version != "13.0.2"
-        && version != "13.1.2"
-        && version != "13.2.1"
-        && version != "14.1.1"
-        && version != "14.2.2"
-        && version != "14.4.1"
-        && version != "26.0.0"
-        && version != "26.1.0"
-        && version != "26.3.1"
-        && version != "26.4.0"
-        && version != "27.0.1" {
+    // File format 4 and earlier predate the supported cell store.
+    let mut major = 0u64
+    let mut digits = false
+    for byte in string.as_bytes(version) {
+        if byte == b'.' {
+            break
+        }
+        if byte < b'0' || byte > b'9' {
+            return Error(UnknownVersion(string.from(version)))
+        }
+        digits = true
+        if major < 5 {
+            major = major * 10 + int.widen(byte - b'0')
+        }
+    }
+    if !digits || major < 5 {
         return Error(UnknownVersion(string.from(version)))
     }
     Ok(string.from(version))
+}
+
+fn verified(version: String) -> bool {
+    version == "11.0.3"
+        || version == "11.1.2"
+        || version == "11.2.9"
+        || version == "12.0.8"
+        || version == "12.1.1"
+        || version == "12.2.8"
+        || version == "13.0.2"
+        || version == "13.1.2"
+        || version == "13.2.1"
+        || version == "14.1.1"
+        || version == "14.2.2"
+        || version == "14.4.1"
+        || version == "26.0.0"
+        || version == "26.1.0"
+        || version == "26.3.1"
+        || version == "26.4.0"
+        || version == "27.0.1"
+}
+
+fn protection(entries: List[archive.zip.Member]) -> Result[(), Error] {
+    for entry in entries {
+        if entry.name == b".iwpv2" || entry.name == b".iwph" || entry.name == b".iwpv" {
+            return Error(Protected)
+        }
+    }
+    Ok(())
 }
 
 /// Validates the ZIP before reading the property list and Index/*.iwa.
@@ -193,21 +225,47 @@ pub fn open(take source: Source, caps: Limits) -> Result[Container, Error] waits
     let Single(take input) = take source else {
         return Error(UnsupportedPackageFolder)
     }
-    let mut dir = archive.zip.directory(take input, caps.zip, 0) ?=> |e| Archive(e)
-    let entries = archive.zip.members(dir)
-    for entry in entries {
-        if entry.name == b".iwpv2" || entry.name == b".iwph" || entry.name == b".iwpv" {
-            return Error(Protected)
-        }
+    // An embedded index gets at most half the ZIP steps. Only the validated
+    // directory can select it. No arbitrary ZIP member is traversed.
+    let mut outer = clone(caps.zip)
+    if list.len(input) > outer.input_bytes {
+        return Error(Archive(InputLimit))
     }
-    if let Some(_) = archive.zip.lookup(dir, b"Index.zip") {
-        return Error(UnsupportedPackageFolder)
+    if list.find_slice(input, b"Index.zip") != None {
+        outer.steps -= outer.steps / 2
     }
-    if let None = archive.zip.lookup(dir, b"Index/Document.iwa") {
+    let mut dir = archive.zip.directory(take input, outer, 0) ?=> |e| Archive(e)
+    let mut entries = archive.zip.members(dir)
+    protection(entries)?
+    let nested = option.is_some(archive.zip.lookup(dir, b"Index.zip"))
+    if !nested && !option.is_some(archive.zip.lookup(dir, b"Index/Document.iwa")) {
         return Error(MissingDocument)
     }
     let mut used = Usage(visited: 0, chunks: 0, raw_bytes: 0, messages: 0, fields: 0)
+    if nested && !option.is_some(archive.zip.lookup(dir, b"Metadata/Properties.plist")) {
+        return Error(UnsupportedPackageFolder)
+    }
     let version = format_version(mut dir, caps, mut used)?
+    if nested {
+        let mut inner = clone(caps.zip)
+        inner.steps -= outer.steps
+        inner.entries -= list.len(entries)
+        for e in entries {
+            if list.starts_with(e.name, b"Index/") && list.ends_with(e.name, b".iwa") {
+                return Error(InvalidTable)
+            }
+            inner.total_bytes -= e.size
+        }
+        let embedded = archive.zip.part(mut dir, b"Index.zip") ?=> |e| Archive(e)
+        used.visited += list.len(embedded)
+        dir = archive.zip.directory(take embedded, inner, 1) ?=> |e| Archive(e)
+        entries = archive.zip.members(dir)
+        protection(entries)?
+        if !option.is_some(archive.zip.lookup(dir, b"Index/Document.iwa")) {
+            return Error(MissingDocument)
+        }
+    }
+    let version_verified = verified(version)
     let mut members: List[Member] = list.new()
     let mut ids: Map[u64, bool] = map.new()
     for entry in entries {
@@ -218,5 +276,10 @@ pub fn open(take source: Source, caps: Limits) -> Result[Container, Error] waits
             list.push(mut members, take member)
         }
     }
-    Ok(Container(version: take version, members: take members, usage: used))
+    Ok(Container(
+        version: take version,
+        version_verified: version_verified,
+        members: take members,
+        usage: used,
+    ))
 }

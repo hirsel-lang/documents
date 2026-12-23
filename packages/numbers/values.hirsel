@@ -1,4 +1,4 @@
-type Stored: send = Known(workbook.Cell, u64) | Unknown(u8, u8, u32)
+type Stored: send = Known(workbook.Cell, u64) | Unknown(u8, u8, u32) | MissingText(u64, bool)
 
 /// Exact, non-exponential text of a finite Numbers decimal, including its scale.
 /// Other encodings and invalid decimal payloads return None.
@@ -131,7 +131,7 @@ fn shown(value: workbook.Value, style: workbook.Style) -> workbook.Display {
 fn decode_cell(
     data: Bytes,
     at: workbook.Address,
-    pool: Map[u64, String],
+    pool: Strings,
     caps: Limits,
     mut m: Meter,
 ) -> Result[Stored, Error] {
@@ -148,12 +148,12 @@ fn decode_cell(
     }
     let flags: u32 = list.word_le(data, 8)
     let unknown = Unknown(version, kind, flags)
-    if version != 5 || flags >> 21 != 0 || flags & 16 != 0 {
+    if version != 5 || flags >> 21 != 0 {
         return Ok(take unknown)
     }
-    let payload = flags & 15
+    let payload = flags & 31
     let width: u64 = match payload {
-        0 | 8 => 0,
+        0 | 8 | 16 => 0,
         1 => 16,
         2 | 4 => 8,
         _ => return Ok(take unknown),
@@ -173,7 +173,7 @@ fn decode_cell(
         10 => 0x4000u32,
         5 => 0x8000u32,
         7 => 0x10000u32,
-        3 => 0x20000u32,
+        3 | 9 => 0x20000u32,
         6 => 0x40000u32,
         _ => 0u32,
     }
@@ -198,10 +198,17 @@ fn decode_cell(
     } else if payload == 1 && (kind == 2 || kind == 10) {
         bytes_cost(mut m, caps, 16)?
         Cached(Numeric(Encoded("numbers.decimal128", clone(list.slice(data, 12, 28)))))
+    } else if payload == 16 && kind == 9 {
+        let id = option.unwrap(attribute(data, base, flags, 16))
+        let Some(s) = map.get(pool.rich, id) else {
+            return Ok(MissingText(id, true))
+        }
+        bytes_cost(mut m, caps, string.byte_len(s))?
+        Cached(Text(string.from(s)))
     } else if payload == 8 && kind == 3 {
         let id = option.unwrap(attribute(data, base, flags, 8))
-        let Some(s) = map.get(pool, id) else {
-            return Error(MissingReference(id))
+        let Some(s) = map.get(pool.plain, id) else {
+            return Ok(MissingText(id, false))
         }
         bytes_cost(mut m, caps, list.len(string.as_bytes(s)))?
         Cached(Text(string.from(s)))

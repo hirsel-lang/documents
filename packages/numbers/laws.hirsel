@@ -240,9 +240,19 @@ fn refuse_before_inflating_index() -> Result[(), ()] waits {
         b"Metadata/Properties.plist",
         b"<plist version='1.0'><dict><key>fileFormatVersion</key><string>99.0</string></dict></plist>",
     )
+    let future = result
+        .unwrap(numbers.open(
+        pack([take other, entry(b"Index/Document.iwa", literal(record(1)))]),
+        caps,
+    ))
+    assert(!future.version_verified && future.version == "99.0")
+    let old = entry(
+        b"Metadata/Properties.plist",
+        b"<plist version='1.0'><dict><key>fileFormatVersion</key><string>4.2.3</string></dict></plist>",
+    )
     assert(
-        refusal(pack([take other, entry(b"Index/Document.iwa", b"x")]), caps)
-            == UnknownVersion("99.0"),
+        refusal(pack([take old, entry(b"Index/Document.iwa", b"x")]), caps)
+            == UnknownVersion("4.2.3"),
     )
     Ok(())
 }
@@ -266,5 +276,31 @@ fn selective_integrity_and_preflight() -> Result[(), ()] waits {
     assert(refusal(document(b"x"), caps) == Metadata(ByteLimit))
     caps.zip.input_bytes = list.len(packed) - 1
     assert(refusal(Single(clone(packed)), caps) == Archive(InputLimit))
+    Ok(())
+}
+
+@test
+fn embedded_index_shares_limits() -> Result[(), ()] waits {
+    let Single(inner) = pack([entry(b"Index/Document.iwa", literal(record(1)))]) else {
+        fail("embedded index")
+    }
+    let source = pack([properties(), entry(b"Index.zip", clone(inner))])
+    let mut caps = numbers.defaults()
+    let file = result.unwrap(numbers.open(clone(source), caps))
+    assert(file.version_verified && list.len(file.members) == 1)
+    caps.zip.entries = 2
+    assert(refusal(clone(source), caps) == Archive(CountLimit))
+    caps = numbers.defaults()
+    caps.zip.depth = 1
+    assert(refusal(clone(source), caps) == Archive(DepthLimit))
+    caps = numbers.defaults()
+    caps.zip.total_bytes = file.usage.visited - 1
+    assert(refusal(take source, caps) == Archive(TotalLimit))
+    let conflict = pack([
+        properties(),
+        entry(b"Index.zip", clone(inner)),
+        entry(b"Index/Document.iwa", literal(record(1))),
+    ])
+    assert(refusal(take conflict, numbers.defaults()) == InvalidTable)
     Ok(())
 }

@@ -176,6 +176,10 @@ fn fixture(second: u8, unknown: u8, cut: bool) -> numbers.Source waits {
 }
 
 fn framed(out: Bytes) -> numbers.Source waits {
+    document(frames(out))
+}
+
+fn frames(out: Bytes) -> Bytes {
     let mut chunks: Bytes = list.new()
     let mut p = 0u64
     while p < list.len(out) {
@@ -187,7 +191,7 @@ fn framed(out: Bytes) -> numbers.Source waits {
         list.append(mut chunks, literal(list.slice(out, p, q)))
         p = q
     }
-    document(take chunks)
+    take chunks
 }
 
 fn area(label: String) -> workbook.Region {
@@ -320,12 +324,18 @@ fn cache_types_and_binary_values() -> Result[(), ()] waits {
 @test
 fn refusal_is_local_and_transactional() -> Result[(), ()] waits {
     let mut other = result.unwrap(numbers.tables(fixture(6, 255, false), numbers.defaults()))
-    assert(denied(mut other, 0, area("D2")) == UnknownCell(area("D2").first, 5, 0, 0x80000000))
+    let pair = select(mut other, 0, "C2:D2")
+    let Literal(Duration(_)) = pair.cells[0].content else {
+        fail("neighbor")
+    }
+    check_unreadable(pair.cells[1], "Unreadable Numbers cell (version 5, kind 0, flags 2147483648)")
     let mut caps = numbers.defaults()
     caps.selected_cells = 3
     let mut book = result.unwrap(numbers.tables(fixture(6, 77, false), caps))
     assert(denied(mut book, 0, area("A1:D1")) == Limit(SelectedCells, 3, 4))
-    assert(denied(mut book, 0, area("C2:D2")) == UnknownCell(area("D2").first, 5, 77, 0))
+    let mut fresh = result.unwrap(numbers.tables(fixture(6, 77, false), caps))
+    let mixed = select(mut fresh, 0, "C2:D2")
+    check_unreadable(mixed.cells[1], "Unreadable Numbers cell (version 5, kind 77, flags 0)")
     assert(denied(mut book, 0, area("C1:E1")) == OutOfRange(area("E1").first, area("D2").first))
     assert(
         denied(mut book, 0, workbook.Region(first: area("C1").first, last: area("B1").first))
@@ -413,6 +423,7 @@ fn value_budget_counts_index_and_repeated_reads() -> Result[(), ()] waits {
     caps.value_bytes = 171
     let mut book = result.unwrap(numbers.tables(fixture(6, 77, false), caps))
     assert(denied(mut book, 0, area("A1")) == Limit(ValueBytes, 171, 175))
+    assert(denied(mut book, 0, area("D2")) == Limit(ValueBytes, 171, 329))
     for _ in 0u64 .. 2 {
         let block = select(mut book, 0, "C1")
         let Blank = block.cells[0].content else {
@@ -507,6 +518,12 @@ fn tile_counts_and_offset_padding() -> Result[(), ()] waits {
     let Blank = cells.cells[1].content else {
         fail("stored empty")
     }
+    let mut newer = clone(body)
+    newer[11] = 6
+    assert(
+        open_error(small_book(2, 1, one_tile(), tree_zero(), newer, []), caps)
+            == UnsupportedField(6002, 5),
+    )
     let counts: List[u64] = [1, 3, 9, 30]
     for at in counts {
         let mut damaged = clone(body)
@@ -622,5 +639,80 @@ fn format_slots_follow_the_stored_type() -> Result[(), ()] waits {
         fail("table format")
     }
     assert(reason == "Numbers format")
+    Ok(())
+}
+
+fn check_unreadable(cell: workbook.Cell, reason: String) {
+    let Literal(ErrorValue(label)) = cell.content else {
+        fail("unreadable content")
+    }
+    let Unsupported(detail) = cell.display else {
+        fail("unreadable display")
+    }
+    assert(label == reason && detail == reason)
+}
+
+fn formatted(drawable: u64, segmented: bool) -> numbers.Source waits {
+    let mut out: Bytes = list.new()
+    object(mut out, 1, 1, [10, 2, 8, 10, 10, 2, 8, 2])
+    object(mut out, 10, 3, [10, 3, 10, 1, 70])
+    object(mut out, 2, 2, [10, 1, 83, 18, 2, 8, 11, 18, 2, 8, 3])
+    object(mut out, 11, drawable, [])
+    object(mut out, 3, 6000, [18, 2, 8, 4])
+    let mut store: Bytes = [34, 2, 8, 6]
+    blob(mut store, 3, one_tile())
+    blob(mut store, 17, [8, 7])
+    let mut model: Bytes = [48, 1, 56, 3, 248, 7, 42]
+    blob(mut model, 4, store)
+    object(mut out, 4, 6001, model)
+    object(mut out, 6, 6005, [26, 5, 8, 1, 26, 1, 88])
+    let mut pool: Bytes = [26, 6, 8, 1, 74, 2, 8, 8]
+    if segmented {
+        blob(mut pool, 4, [8, 99])
+    }
+    object(mut out, 7, 6005, pool)
+    object(mut out, 8, 6218, [10, 2, 8, 9])
+    let mut runs: Bytes = [8, 5]
+    blob(mut runs, 3, b"Guide")
+    blob(mut runs, 3, b"\nBolt\nPin")
+    blob(mut runs, 7, [10, 2, 8, 0])
+    blob(mut runs, 11, [10, 2, 8, 0])
+    object(mut out, 9, 2001, runs)
+    let mut data: Bytes = [5, 9, 0, 0, 0, 0, 0, 0, 16, 2, 0, 0, 1, 0, 0, 0, 3, 0, 0, 0]
+    list.append(mut data, [5, 3, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0])
+    list.append(mut data, [5, 3, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 1, 0, 0, 0])
+    tile(mut out, 5, [0, 0, 20, 0, 36, 0], data, 3, 0)
+    pack([
+        entry(
+            b"Metadata/Properties.plist",
+            b"<plist version='1.0'><dict><key>fileFormatVersion</key><string>28.0.9</string></dict></plist>",
+        ),
+        entry(b"Index/Document.iwa", frames(out)),
+    ])
+}
+
+@test
+fn rich_text_and_unverified_versions() -> Result[(), ()] waits {
+    let caps = numbers.defaults()
+    let mut book = result.unwrap(numbers.tables(formatted(5021, false), caps))
+    assert(!book.version_verified && book.version == "28.0.9")
+    assert(list.len(book.sheets) == 1 && list.len(book.tables) == 1)
+    let cells = select(mut book, 0, "A1:C1")
+    let Calculated(formula) = cells.cells[0].content else {
+        fail("formula")
+    }
+    assert(formula.shared_index == Some(3))
+    let Cached(Text(label)) = formula.cache else {
+        fail("formatted cache")
+    }
+    assert(label == "Guide\nBolt\nPin")
+    check_unreadable(cells.cells[1], "Missing Numbers string #2")
+    let Literal(Text(plain)) = cells.cells[2].content else {
+        fail("plain string")
+    }
+    assert(plain == "X")
+    assert(open_error(formatted(9900, false), caps) == UnsupportedRecord(9900))
+    assert(open_error(formatted(5021, true), caps) == UnsupportedField(6005, 4))
+    assert(open_error(small_book(2, 1, one_tile(), [], [32, 0, 56, 0], []), caps) == LegacyTile)
     Ok(())
 }
