@@ -118,6 +118,16 @@ fn attribute(data: Bytes, base: u64, flags: u32, bit: u32) -> Option[u64] {
     Some(int.widen(id))
 }
 
+fn shown(value: workbook.Value, style: workbook.Style) -> workbook.Display {
+    let limits = workbook.DisplayLimits(format_bytes: 1024, result_bytes: 32767)
+    if let Numeric(n) = value {
+        if let Some(take raw) = decimal(n) {
+            return workbook.display(Numeric(Lexeme(take raw)), style, None, limits)
+        }
+    }
+    workbook.display(value, style, None, limits)
+}
+
 fn decode_cell(
     data: Bytes,
     at: workbook.Address,
@@ -158,8 +168,14 @@ fn decode_cell(
     }
     let formula = attribute(data, base, flags, 512)
     let formats = flags & 0x7e000
-    if int.count_ones(formats) > 1 {
-        return Ok(take unknown)
+    let active = match kind {
+        2 => 0x2000u32,
+        10 => 0x4000u32,
+        5 => 0x8000u32,
+        7 => 0x10000u32,
+        3 => 0x20000u32,
+        6 => 0x40000u32,
+        _ => 0u32,
     }
     let before = m.bytes
     let cache: workbook.Cache = if payload == 0 && kind == 0 {
@@ -221,8 +237,29 @@ fn decode_cell(
     let mut cell = empty_cell(at, take content)
     cell.style.index = attribute(data, base, flags, 32)
     if formats != 0 {
-        cell.style.format_id = attribute(data, base, flags, formats)
+        if int.count_ones(formats) == 1 {
+            cell.style.format_id = attribute(data, base, flags, formats)
+        } else if active != 0 {
+            cell.style.format_id = attribute(data, base, flags, active)
+        }
         cell.display = Unsupported("Numbers format")
+    } else {
+        match cell.content {
+            Literal(v) => {
+                cell.display = shown(v, cell.style)
+            },
+            Calculated(f) => {
+                if let Cached(v) = f.cache {
+                    cell.display = shown(v, cell.style)
+                }
+            },
+            _ => {},
+        }
     }
+    let size = match cell.display {
+        Unformatted => 0u64,
+        Exact(s) | Approximate(s) | Unsupported(s) => string.byte_len(s),
+    }
+    bytes_cost(mut m, caps, size)?
     Ok(Known(take cell, m.bytes - before))
 }

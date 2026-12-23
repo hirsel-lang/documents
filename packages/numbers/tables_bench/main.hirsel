@@ -1,4 +1,42 @@
-pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
+fn refusal(e: numbers.Error) -> Exit {
+    let code: u8 = match e {
+        Protected => 10,
+        UnsupportedPackageFolder => 11,
+        UnknownVersion(_) => 12,
+        Archive(_) => 13,
+        Metadata(_) => 14,
+        MissingVersion => 15,
+        MissingDocument => 16,
+        InvalidChunk => 17,
+        Snappy(_) => 18,
+        Wire(_) => 19,
+        InvalidHeader => 20,
+        InvalidBodyLength => 21,
+        DuplicateIdentifier(_) => 22,
+        MissingReference(_) => 23,
+        InvalidTable => 24,
+        UnknownCell(_, _, _, _) => 25,
+        Limit(_, _, _) => 26,
+        _ => 27,
+    }
+    Exit(status: code)
+}
+
+fn encode(block: workbook.Selection) -> Result[Bytes, Exit] {
+    let codec: std.codec.Codec[workbook.Selection] = std.codec.of()
+    let mut wire: Bytes = list.new()
+    std.codec.encode(codec, mut wire, block) ?=> |_| Exit(status: 5)
+    Ok(take wire)
+}
+
+pub fn main(
+    input: Stdin,
+    out: Stdout,
+    err: Stderr,
+    clock: Clock,
+    argv: Args,
+) -> Result[(), Exit] waits {
+    let mut start = core.host.mono_ns(clock)
     let mut data: Bytes = list.new()
     let mut buf: Bytes = list.with_capacity(65536)
     let caps = numbers.defaults()
@@ -13,8 +51,48 @@ pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
         }
         list.append(mut data, buf)
     }
-    let mut book = numbers.tables(Single(take data), caps) ?=> |_| Exit(status: 3)
-    let codec: std.codec.Codec[workbook.Selection] = std.codec.of()
+    let mut book = numbers.tables(Single(take data), caps) ?=> |e| refusal(e)
+    if args.len(argv) > 0 {
+        let mode = option.unwrap(args.get(argv, 0))
+        if list.len(book.tables) == 0 || args.len(argv) > 2 {
+            return Error(Exit(status: 7))
+        }
+        let info = book.tables[0]
+        let sheet = info.grid.sheet.index
+        let area = if mode == "whole" && args.len(argv) == 1 {
+            workbook.Region(
+                first: workbook.Address(row: 1, column: 1),
+                last: workbook.Address(row: info.rows, column: info.columns),
+            )
+        } else if (mode == "region" || mode == "repeat") && args.len(argv) == 2 {
+            workbook.area(option.unwrap(args.get(argv, 1))) ?=> |_| Exit(status: 7)
+        } else {
+            return Error(Exit(status: 7))
+        }
+        let mut visited = book.visited
+        let mut prior = 0u64
+        let mut previous: Bytes = list.new()
+        if mode == "repeat" {
+            previous = encode(numbers.read(mut book, sheet, 0, area) ?=> |e| refusal(e))?
+            prior = 1
+            visited = 0
+            start = core.host.mono_ns(clock)
+        }
+        let block = numbers.read(mut book, sheet, 0, area) ?=> |e| refusal(e)
+        visited += block.visited
+        let wire = encode(block)?
+        let elapsed = core.host.mono_ns(clock) - start
+        if prior > 0 && wire != previous {
+            return Error(Exit(status: 8))
+        }
+        stdout.write_bytes(out, wire) ?=> |_| Exit(status: 6)
+        let first = core.host.mono_ns(clock) - start
+        stderr.write_line(
+            err, "hirsel-perf {\"helpers\":[],\"cache_hit\":false,\"prior_ops\":\(prior),\"visited_bytes\":\(visited),\"returned_bytes\":\(list.len(wire)),\"first_ns\":\(first),\"elapsed_ns\":\(elapsed)}",
+        )
+            ?=> |_| Exit(status: 6)
+        return Ok(())
+    }
     for i in 0u64 .. list.len(book.tables) {
         let sheet = book.tables[i].grid.sheet.index
         let Some(t) = book.tables[i].grid.table else {
@@ -26,9 +104,8 @@ pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
             last: workbook.Address(row: book.tables[i].rows, column: book.tables[i].columns),
         )
         for _ in 0u64 .. 2 {
-            let block = numbers.read(mut book, sheet, table, area) ?=> |_| Exit(status: 4)
-            let mut wire: Bytes = list.new()
-            std.codec.encode(codec, mut wire, block) ?=> |_| Exit(status: 5)
+            let block = numbers.read(mut book, sheet, table, area) ?=> |e| refusal(e)
+            let wire = encode(block)?
             stdout.write_bytes(out, wire) ?=> |_| Exit(status: 6)
         }
     }

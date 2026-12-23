@@ -60,6 +60,125 @@ fn packed(raw: Bytes, v: Value, caps: Limits, mut m: Meter) -> Result[(u64, u64)
     Ok((int.widen(n & 65535), int.widen(n >> 16)))
 }
 
+fn add_region(
+    mut out: List[workbook.Region],
+    span: workbook.Region,
+    info: TableInfo,
+    caps: Limits,
+    mut m: Meter,
+) -> Result[(), Error] {
+    if span.last.row > info.rows
+        || span.last.column > info.columns
+        || span.first.row > span.last.row
+        || span.first.column > span.last.column {
+        return Error(InvalidTable)
+    }
+    spend(mut m, caps, list.len(out))?
+    for other in out {
+        if intersects(span, other) {
+            return Error(InvalidTable)
+        }
+    }
+    entry(mut m, caps)?
+    list.push(mut out, span)
+    Ok(())
+}
+
+fn axis(raw: Bytes, v: Value, caps: Limits, mut m: Meter) -> Result[(u64, u64), Error] {
+    let fs = nested(raw, v, caps, mut m)?
+    let first = uint(fs, 1, 0x100000000)?
+    Ok((first + 1, uint(fs, 2, first)? + 1))
+}
+
+fn absolute(raw: Bytes, v: Value, caps: Limits, mut m: Meter) -> Result[u64, Error] {
+    let fs = nested(raw, v, caps, mut m)?
+    let n = uint(fs, 1, 1)?
+    if n % 2 != 0 || uint(fs, 2, 0)? != 1 {
+        return Error(InvalidTable)
+    }
+    Ok(n / 2 + 1)
+}
+
+fn owner_region(
+    raw: Bytes,
+    v: Value,
+    caps: Limits,
+    mut m: Meter,
+) -> Result[workbook.Region, Error] {
+    let item = nested(raw, v, caps, mut m)?
+    let formula = nested(raw, required(item, 2)?, caps, mut m)?
+    let array = nested(raw, required(formula, 1)?, caps, mut m)?
+    let mut nodes: List[List[Field]] = list.new()
+    for part in array {
+        if part.number == 1 {
+            if list.len(nodes) == 4 {
+                return Error(InvalidTable)
+            }
+            list.push(mut nodes, nested(raw, part.value, caps, mut m)?)
+        }
+    }
+    let n = list.len(nodes)
+    if n != 2 && n != 4 {
+        return Error(InvalidTable)
+    }
+    let end = nodes[n - 1]
+    if uint(end, 1, 0)? != 16 || uint(end, 2, 0)? != 168 || uint(end, 3, 0)? != 1 {
+        return Error(InvalidTable)
+    }
+    if n == 2 && uint(nodes[0], 1, 0)? == 67 {
+        let tract = nested(raw, required(nodes[0], 40)?, caps, mut m)?
+        let (r1, r2) = axis(raw, required(tract, 4)?, caps, mut m)?
+        let (c1, c2) = axis(raw, required(tract, 3)?, caps, mut m)?
+        return Ok(workbook.Region(
+            first: workbook.Address(row: r1, column: c1),
+            last: workbook.Address(row: r2, column: c2),
+        ))
+    }
+    if n != 4
+        || uint(nodes[0], 1, 0)? != 36
+        || uint(nodes[1], 1, 0)? != 36
+        || uint(nodes[2], 1, 0)? != 29 {
+        return Error(InvalidTable)
+    }
+    let r1 = absolute(raw, required(nodes[0], 27)?, caps, mut m)?
+    let c1 = absolute(raw, required(nodes[0], 26)?, caps, mut m)?
+    let r2 = absolute(raw, required(nodes[1], 27)?, caps, mut m)?
+    let c2 = absolute(raw, required(nodes[1], 26)?, caps, mut m)?
+    Ok(workbook.Region(
+        first: workbook.Address(row: r1, column: c1),
+        last: workbook.Address(row: r2, column: c2),
+    ))
+}
+
+fn owner_regions(
+    raw: Bytes,
+    v: Value,
+    info: TableInfo,
+    caps: Limits,
+    mut m: Meter,
+    mut out: List[workbook.Region],
+) -> Result[(), Error] {
+    let owner = nested(raw, v, caps, mut m)?
+    let Some(store) = field(owner, 2)? else {
+        return Ok(())
+    }
+    let items = nested(raw, store, caps, mut m)?
+    let mut spans: List[workbook.Region] = list.new()
+    for item in items {
+        if item.number == 3 {
+            let span = owner_region(raw, item.value, caps, mut m)?
+            add_region(mut spans, span, info, caps, mut m)?
+        }
+    }
+    if list.len(spans) > 0 {
+        if list.len(out) > 0 && out != spans {
+            return Error(InvalidTable)
+        }
+        out = take spans
+    }
+    Ok(())
+}
+
 fn regions(
     o: Objects,
     id: u64,
@@ -83,14 +202,7 @@ fn regions(
             first: workbook.Address(row: r + 1, column: c + 1),
             last: workbook.Address(row: r + height, column: c + width),
         )
-        spend(mut m, o.caps, list.len(out))?
-        for other in out {
-            if intersects(span, other) {
-                return Error(InvalidTable)
-            }
-        }
-        entry(mut m, o.caps)?
-        list.push(mut out, span)
+        add_region(mut out, span, info, o.caps, mut m)?
     }
     Ok(take out)
 }
@@ -112,7 +224,7 @@ fn tile_row(
         return Error(InvalidTable)
     }
     let n = (stop - start) / 2
-    if n > columns || (stop - start) % 2 != 0 {
+    if (stop - start) % 2 != 0 {
         return Error(InvalidTable)
     }
     let scale = if uint(fs, 8, 0)? == 0 {
@@ -130,7 +242,7 @@ fn tile_row(
             continue
         }
         let pos = first + int.widen(offset) * scale
-        if pos >= next {
+        if col > columns || pos >= next {
             return Error(InvalidTable)
         }
         let address = workbook.Address(row: row, column: col)
@@ -143,7 +255,7 @@ fn tile_row(
         count += 1
         next = pos
     }
-    if next != first || count != uint(fs, 2, count)? {
+    if next != first || count != uint(fs, 2, 0x100000000)? {
         return Error(InvalidTable)
     }
     Ok(())
@@ -152,39 +264,77 @@ fn tile_row(
 fn tiles(
     o: Objects,
     raw: Bytes,
-    v: Value,
+    store: List[Field],
     info: TableInfo,
     pool: Map[u64, String],
     mut index: Index,
     mut m: Meter,
 ) -> Result[(), Error] {
-    let directory = nested(raw, v, o.caps, mut m)?
+    let directory = nested(raw, required(store, 3)?, o.caps, mut m)?
     let size = uint(directory, 2, 256)?
     if size == 0 {
         return Error(InvalidTable)
     }
     let mut seen: Map[u64, bool] = map.new()
+    let mut positions: Map[u64, bool] = map.new()
+    let mut objects: Map[u64, bool] = map.new()
     for f in directory {
         if f.number != 1 {
             continue
         }
         let fs = nested(raw, f.value, o.caps, mut m)?
-        let base = uint(fs, 1, 0)? * size
+        let slot = uint(fs, 1, 0x100000000)?
+        let base = slot * size
         let id = reference(raw, required(fs, 2)?, o.caps, mut m)?
+        if base >= info.rows || map.contains(positions, slot) || map.contains(objects, id) {
+            return Error(InvalidTable)
+        }
         let loc = locate(o, id, 6002, mut m)?
+        entry(mut m, o.caps)?
+        map.insert(mut positions, slot, true)
+        map.insert(mut objects, id, true)
+        let fields = message(o, loc).fields
+        if uint(fields, 7, 1)? != 1 {
+            return Error(InvalidTable)
+        }
+        let mut rows = 0u64
+        let mut cells = 0u64
         let data = o.file.members[loc.member].raw
-        for part in message(o, loc).fields {
+        for part in fields {
             if part.number != 5 {
                 continue
             }
             let row = nested(data, part.value, o.caps, mut m)?
-            let local = uint(row, 1, 0)?
+            let local = uint(row, 1, size)?
             if local >= size || base + local >= info.rows || map.contains(seen, base + local) {
                 return Error(InvalidTable)
             }
             entry(mut m, o.caps)?
             map.insert(mut seen, base + local, true)
+            rows += 1
+            cells += uint(row, 2, 0)?
             tile_row(data, row, base + local + 1, info.columns, pool, o.caps, mut index, mut m)?
+        }
+        let declared = uint(fields, 3, 0)?
+        if rows != uint(fields, 4, 0x100000000)? || (declared != 0 && declared != cells) {
+            return Error(InvalidTable)
+        }
+    }
+    if let Some(tree) = field(store, 9)? {
+        let nodes = nested(raw, tree, o.caps, mut m)?
+        for f in nodes {
+            if f.number != 1 {
+                continue
+            }
+            let node = nested(raw, f.value, o.caps, mut m)?
+            let slot = uint(node, 2, 0x100000000)?
+            if !map.contains(positions, slot) || uint(node, 1, info.rows)? != slot * size {
+                return Error(InvalidTable)
+            }
+            let _ = map.remove(mut positions, slot)
+        }
+        if list.len(nodes) != 0 && map.len(positions) != 0 {
+            return Error(InvalidTable)
         }
     }
     Ok(())
@@ -221,6 +371,6 @@ fn storage(
         index.merges = regions(o, id, info, mut m)?
     }
     let pool = strings(o, raw, store, mut m)?
-    tiles(o, raw, required(store, 3)?, info, pool, mut index, mut m)?
+    tiles(o, raw, store, info, pool, mut index, mut m)?
     Ok(take index)
 }

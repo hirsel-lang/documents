@@ -76,7 +76,7 @@ pub type Container: send {
 }
 
 pub fn revision() -> String {
-    "numbers-tables/1.0.0"
+    "numbers-tables/1.1.0"
 }
 
 pub fn defaults() -> Limits {
@@ -165,7 +165,23 @@ fn format_version(
     let Some(Text(version)) = map.get(items, "fileFormatVersion") else {
         return Error(MissingVersion)
     }
-    if version != "14.1.1" {
+    if version != "11.0.3"
+        && version != "11.1.2"
+        && version != "11.2.9"
+        && version != "12.0.8"
+        && version != "12.1.1"
+        && version != "12.2.8"
+        && version != "13.0.2"
+        && version != "13.1.2"
+        && version != "13.2.1"
+        && version != "14.1.1"
+        && version != "14.2.2"
+        && version != "14.4.1"
+        && version != "26.0.0"
+        && version != "26.1.0"
+        && version != "26.3.1"
+        && version != "26.4.0"
+        && version != "27.0.1" {
         return Error(UnknownVersion(string.from(version)))
     }
     Ok(string.from(version))

@@ -158,7 +158,10 @@ fn table_model(
     let grid = workbook.Grid(sheet: clone(sheet), table: Some(take table))
     let info = TableInfo(grid: take grid, rows: rows, columns: columns)
     let store = nested(raw, required(fs, 4)?, o.caps, mut m)?
-    let index = storage(o, raw, store, info, mut m)?
+    let mut index = storage(o, raw, store, info, mut m)?
+    if let Some(owner) = field(fs, 47)? {
+        owner_regions(raw, owner, info, o.caps, mut m, mut index.merges)?
+    }
     if uint(fs, 14, list.len(index.rows))? != list.len(index.rows)
         || uint(fs, 15, list.len(index.columns))? != list.len(index.columns) {
         return Error(InvalidTable)
@@ -190,6 +193,9 @@ fn sheet_index(o: Objects, id: u64, mut book: Book) -> Result[(), Error] {
         let drawable = reference(raw, f.value, o.caps, mut book.meter)?
         let pos = locate(o, drawable, 0, mut book.meter)?
         let msg = message(o, pos)
+        if msg.kind == 1 || msg.kind == 2 {
+            return Error(InvalidTable)
+        }
         if msg.kind != 6000 {
             continue
         }
@@ -301,6 +307,7 @@ fn overlay(
                 if row != span.first.row || column != span.first.column {
                     let i = (row - area.first.row) * width + (column - area.first.column)
                     cells[i].content = Follower
+                    cells[i].display = Unformatted
                 }
             }
         }

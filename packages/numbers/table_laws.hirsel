@@ -172,6 +172,10 @@ fn fixture(second: u8, unknown: u8, cut: bool) -> numbers.Source waits {
         ],
     )
     tile(mut out, 13, [0, 0, 5, 0, 9, 0, 13, 0, 18, 0], caches, 5, 1)
+    framed(out)
+}
+
+fn framed(out: Bytes) -> numbers.Source waits {
     let mut chunks: Bytes = list.new()
     let mut p = 0u64
     while p < list.len(out) {
@@ -218,6 +222,10 @@ fn local_coordinates_and_clipped_merge() -> Result[(), ()] waits {
         fail("text")
     }
     assert(s == "Pin")
+    let Exact(rendered) = first.cells[0].display else {
+        fail("text display")
+    }
+    assert(rendered == "Pin")
     let Literal(Boolean(true)) = second.cells[0].content else {
         fail("boolean")
     }
@@ -299,6 +307,13 @@ fn cache_types_and_binary_values() -> Result[(), ()] waits {
         fail("zero cache")
     }
     assert(numbers.decimal(zero) == Some("0"))
+    let Approximate(shown) = caches.cells[3].display else {
+        fail("decimal display")
+    }
+    assert(shown == "0")
+    let Unformatted = caches.cells[1].display else {
+        fail("missing display")
+    }
     Ok(())
 }
 
@@ -395,15 +410,217 @@ fn decimal_precision_and_scale() -> Result[(), ()] {
 @test
 fn value_budget_counts_index_and_repeated_reads() -> Result[(), ()] waits {
     let mut caps = numbers.defaults()
-    caps.value_bytes = 109
+    caps.value_bytes = 171
     let mut book = result.unwrap(numbers.tables(fixture(6, 77, false), caps))
-    assert(denied(mut book, 0, area("A1")) == Limit(ValueBytes, 109, 110))
+    assert(denied(mut book, 0, area("A1")) == Limit(ValueBytes, 171, 175))
     for _ in 0u64 .. 2 {
         let block = select(mut book, 0, "C1")
         let Blank = block.cells[0].content else {
             fail("blank")
         }
     }
-    assert(denied(mut book, 1, area("A1")) == Limit(ValueBytes, 109, 110))
+    assert(denied(mut book, 1, area("A1")) == Limit(ValueBytes, 171, 172))
+    Ok(())
+}
+
+fn small_book(
+    rows: u64,
+    columns: u64,
+    directory: Bytes,
+    tree: Bytes,
+    body: Bytes,
+    owner: Bytes,
+) -> numbers.Source waits {
+    let mut out: Bytes = list.new()
+    object(mut out, 1, 1, [10, 2, 8, 2])
+    object(mut out, 2, 2, [10, 1, 83, 18, 2, 8, 3])
+    object(mut out, 3, 6000, [18, 2, 8, 4])
+    let mut store: Bytes = list.new()
+    blob(mut store, 3, directory)
+    blob(mut store, 9, tree)
+    let mut model: Bytes = [48]
+    proto.wire.put_varint(mut model, rows)
+    list.push(mut model, 56)
+    proto.wire.put_varint(mut model, columns)
+    blob(mut model, 4, store)
+    if list.len(owner) != 0 {
+        blob(mut model, 47, owner)
+    }
+    object(mut out, 4, 6001, model)
+    object(mut out, 5, 6002, body)
+    object(mut out, 6, 6002, [32, 0])
+    framed(out)
+}
+
+fn one_tile() -> Bytes {
+    [16, 2, 10, 6, 8, 0, 18, 2, 8, 5]
+}
+
+fn tree_zero() -> Bytes {
+    [10, 4, 8, 0, 16, 0]
+}
+
+@test
+fn cycles_and_tile_identity() -> Result[(), ()] waits {
+    let caps = numbers.defaults()
+    for id in [1u8, 2u8] {
+        let mut out: Bytes = list.new()
+        object(mut out, 1, 1, [10, 2, 8, 2])
+        object(mut out, 2, 2, [10, 1, 83, 18, 2, 8, id])
+        assert(open_error(framed(out), caps) == InvalidTable)
+    }
+    let links: Bytes = [1, 2, 3, 4]
+    for back in links {
+        assert(open_error(fixture(back, 0, false), caps) == InvalidTable)
+    }
+    let absent: Bytes = [10, 6, 8, 0, 18, 2, 8, 88]
+    assert(
+        open_error(small_book(2, 1, absent, tree_zero(), [32, 0], []), caps)
+            == MissingReference(88),
+    )
+    let two: Bytes = [10, 4, 8, 0, 16, 0, 10, 4, 8, 2, 16, 1]
+    assert(open_error(small_book(4, 1, one_tile(), two, [32, 0], []), caps) == InvalidTable)
+    let more: List[
+        Bytes,
+    ] = [[10, 6, 8, 0, 18, 2, 8, 6], [10, 6, 8, 1, 18, 2, 8, 5], [10, 6, 8, 2, 18, 2, 8, 6]]
+    for extra in more {
+        let mut directory = one_tile()
+        list.append(mut directory, extra)
+        assert(open_error(small_book(4, 1, directory, [], [32, 0], []), caps) == InvalidTable)
+    }
+    Ok(())
+}
+
+@test
+fn tile_counts_and_offset_padding() -> Result[(), ()] waits {
+    let caps = numbers.defaults()
+    let mut body: Bytes = [24, 1, 32, 1]
+    let mut row: Bytes = [8, 1, 16, 1, 40, 5, 50, 12, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    blob(mut row, 7, [0, 0, 255, 255])
+    blob(mut body, 5, row)
+    let mut book = result
+        .unwrap(numbers.tables(small_book(2, 1, one_tile(), tree_zero(), body, []), caps))
+    let cells = select(mut book, 0, "A1:A2")
+    let Absent = cells.cells[0].content else {
+        fail("missing row")
+    }
+    let Blank = cells.cells[1].content else {
+        fail("stored empty")
+    }
+    let counts: List[u64] = [1, 3, 9, 30]
+    for at in counts {
+        let mut damaged = clone(body)
+        damaged[at] = 2
+        assert(
+            open_error(small_book(2, 1, one_tile(), tree_zero(), damaged, []), caps)
+                == InvalidTable,
+        )
+    }
+    Ok(())
+}
+
+@test
+fn sparse_dimensions_charge_before_selection() -> Result[(), ()] waits {
+    let mut caps = numbers.defaults()
+    caps.selected_cells = 1
+    let mut book = result
+        .unwrap(numbers.tables(
+        small_book(4294967295, 4294967295, one_tile(), tree_zero(), [32, 0], []),
+        caps,
+    ))
+    let last = workbook.Address(row: 4294967295, column: 4294967295)
+    let full = workbook.Region(first: area("A1").first, last: last)
+    assert(denied(mut book, 0, full) == Limit(SelectedCells, 1, 18446744065119617025))
+    let block = result
+        .unwrap(numbers.read(mut book, 0, 0, workbook.Region(first: last, last: last)))
+    let Absent = block.cells[0].content else {
+        fail("absent")
+    }
+    assert(block.cells[0].address == last && block.visited == 0)
+    Ok(())
+}
+
+fn merge_owner(nodes: Bytes) -> Bytes {
+    let mut array = clone(nodes)
+    blob(mut array, 1, [8, 16, 16, 168, 1, 24, 1])
+    let mut formula: Bytes = list.new()
+    blob(mut formula, 1, array)
+    let mut item: Bytes = list.new()
+    blob(mut item, 2, formula)
+    let mut store: Bytes = list.new()
+    blob(mut store, 3, item)
+    let mut owner: Bytes = list.new()
+    blob(mut owner, 2, store)
+    take owner
+}
+
+@test
+fn merge_owner_ranges_are_table_local() -> Result[(), ()] waits {
+    let mut tract: Bytes = [8, 67]
+    blob(mut tract, 40, [26, 4, 8, 0, 16, 1, 34, 2, 8, 1])
+    let mut direct: Bytes = list.new()
+    blob(mut direct, 1, tract)
+    let mut pair: Bytes = list.new()
+    let columns: Bytes = [0, 2]
+    for col in columns {
+        let mut node: Bytes = [8, 36]
+        blob(mut node, 26, [8, col, 16, 1])
+        blob(mut node, 27, [8, 2, 16, 1])
+        blob(mut pair, 1, node)
+    }
+    blob(mut pair, 1, [8, 29])
+    for nodes in [take direct, take pair] {
+        let owner = merge_owner(nodes)
+        let mut book = result
+            .unwrap(numbers.tables(
+            small_book(2, 2, one_tile(), tree_zero(), [32, 0], owner),
+            numbers.defaults(),
+        ))
+        let part = select(mut book, 0, "B2")
+        assert(part.merges == [area("A2:B2")])
+        let Follower = part.cells[0].content else {
+            fail("follower")
+        }
+        assert(
+            open_error(
+                small_book(2, 1, one_tile(), tree_zero(), [32, 0], owner),
+                numbers.defaults(),
+            )
+                == InvalidTable,
+        )
+    }
+    Ok(())
+}
+
+@test
+fn format_slots_follow_the_stored_type() -> Result[(), ()] waits {
+    let mut row: Bytes = [8, 0, 16, 2, 40, 5]
+    let mut cells: Bytes = [5, 2, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]
+    list.append(mut cells, [42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 48])
+    list.append(mut cells, [5, 6, 0, 0, 0, 0, 0, 0, 2, 32, 4, 0])
+    list.append(mut cells, [0, 0, 0, 0, 0, 0, 240, 63, 7, 0, 0, 0, 14, 0, 0, 0])
+    blob(mut row, 6, cells)
+    blob(mut row, 7, [0, 0, 28, 0])
+    let mut body: Bytes = [32, 1]
+    blob(mut body, 5, row)
+    let mut book = result
+        .unwrap(numbers.tables(
+        small_book(1, 2, one_tile(), tree_zero(), body, []),
+        numbers.defaults(),
+    ))
+    let part = select(mut book, 0, "A1:B1")
+    let Literal(Numeric(Encoded(tag, data))) = part.cells[0].content else {
+        fail("encoded")
+    }
+    assert(tag == "numbers.decimal128" && list.len(data) == 16 && data[0] == 42)
+    let Approximate(shown) = part.cells[0].display else {
+        fail("general number")
+    }
+    assert(shown == "42")
+    assert(part.cells[1].style.format_id == Some(14))
+    let Unsupported(reason) = part.cells[1].display else {
+        fail("table format")
+    }
+    assert(reason == "Numbers format")
     Ok(())
 }

@@ -159,6 +159,11 @@ fn bounded_lengths_and_partial_records() -> Result[(), ()] waits {
     for cut in 0u64 .. list.len(frame) {
         assert(refusal(document(clone(list.slice(frame, 0, cut))), caps) == InvalidChunk)
     }
+    let mut joined = clone(frame)
+    list.append(mut joined, literal(record(2)))
+    joined[1] += 1
+    assert(refusal(document(take joined), caps) == Snappy(Truncated))
+    assert(refusal(document([0, 255, 255, 255, 0]), caps) == InvalidChunk)
     let raw = record(1)
     for cut in 1u64 .. list.len(raw) {
         let e = refusal(document(literal(list.slice(raw, 0, cut))), caps)

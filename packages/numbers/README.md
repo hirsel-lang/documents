@@ -5,7 +5,13 @@ from bytes. It needs no grants. It returns an owned container only after all
 selected members pass ZIP, Snappy and wire validation. Use `PackageFolder`
 when the source is a directory. The reader never follows paths.
 
-The supported `fileFormatVersion` is `14.1.1`. A different value returns
+The reader accepts these exact `fileFormatVersion` values.
+
+* 11.0.3, 11.1.2, 11.2.9, 12.0.8, 12.1.1, 12.2.8
+* 13.0.2, 13.1.2, 13.2.1, 14.1.1, 14.2.2, 14.4.1
+* 26.0.0, 26.1.0, 26.3.1, 26.4.0, 27.0.1
+
+Other versions return
 `UnknownVersion(value)`. Missing metadata, a missing document, iWork
 protection markers and package folders (including nested `Index.zip`)
 have distinct errors. ZIP and property list errors retain their library
@@ -47,7 +53,13 @@ order. A missing slot is absent, a stored empty cell is blank and a merged
 follower carries no copy of its anchor. Merges intersecting the selection
 retain their full bounds. Hidden row and column numbers are one-based
 and clipped to the selected area. The table index reads version 5 cells
-from narrow and wide rows. Missing objects, broken offsets and invalid
+from narrow and wide rows. An offset past the last column must be an
+unused slot. Empty rows can be omitted. Tile positions and references
+must be unique and agree with any populated row tree. The row count
+counts stored rows. A nonzero tile cell total must match their sum.
+Merges come from the packed region map or the table merge owner, using
+absolute ranges or pairs of absolute endpoints. No expression is run.
+Missing objects, broken offsets and invalid
 tables fail at open. An unsupported cell (including rich text) refuses
 only a selection containing it, with its address, storage version, kind
 and flags. Malformed coordinates, a missing table and a rectangle past
@@ -61,16 +73,21 @@ and yield ISO civil text rounded to nanoseconds, without a zone.
 Formula IDs are table-local shared indices. The cached result can be
 missing, blank or a value, including an error with its stored ID when
 available. No evaluation or formula reconstruction occurs. Style and
-format IDs are local to the table. An explicit format reports unsupported
-display while preserving the original value.
+format IDs are local to the table. Where several are present, the cell
+type selects the applicable ID. They have no Excel built-in meaning.
+Explicit formats report `Unsupported("Numbers format")`. For general
+values and formula caches the reader uses `workbook.display`, passing
+a separate decimal lexeme for numeric cells. The encoded original is
+unchanged. Missing caches, blanks, absent cells and merged followers
+are unformatted.
 
 `book.visited` charges expanded ZIP input once. Indexed reads report zero
 additional visited bytes. Nested wire fields share the container field
 limit. Four further limits apply cumulatively:
 
-* `index_entries` counts indexed records, sheets, tables, strings, tile
+* `index_entries` counts indexed records, sheets, tables, strings, tiles,
   rows, stored cells, hidden indices and merges.
-* `value_bytes` covers names, strings and binary payloads in the index
+* `value_bytes` covers names, strings, displays, reasons and binary payloads in the index
   and returned copies. Reserve 30 bytes per date and 24 per error label.
 * `selected_cells` counts every selected address, including empty ones.
 * `work` covers referenced fields, row slots, merge comparisons and
@@ -93,7 +110,12 @@ fixed width, a 64-bit unsigned value for varints or a pair of span offsets.
 From the workspace root, `hirsel run packages/numbers/tables_bench <
 input.numbers > selections.bin` opens the book once and reads each table
 twice. The output is the sequence of complete `std.codec` encodings of
-`workbook.Selection` in table order.
+`workbook.Selection` in table order. To read only the first table, pass
+`-- whole`, `-- region A1:B3` or `-- repeat A1:B3`. The last mode reads
+the same region twice, checks the complete encodings and writes the
+second answer. It measures the second read and encoding separately.
+The index is reused. There is no result cache. Selected runs write a
+single work record to stderr.
 
 Credit for IWA framing, package metadata, table objects and cell layout
 facts goes to Jon Connell's MIT-licensed format research.
