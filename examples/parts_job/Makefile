@@ -12,7 +12,7 @@ HIRSEL ?= hirsel
 HIRSELFLAGS ?= --locked
 # An installed launcher to use. By default the toolchain's, or one built from the pinned sources.
 HIRSEL_CONFINE ?=
-HIRSEL_REVISION := 4fc037ac2d4b2cfd4364f3c163a14176047f07fa
+HIRSEL_REVISION := 09acc7ddb8f6783b2ba08d6ecbf814e8910615a7
 CODECS_REVISION := 75632c213cea623c366c6b22b9dfd651f9572ffd
 HEIC ?=
 
