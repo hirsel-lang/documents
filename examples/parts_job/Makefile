@@ -13,7 +13,7 @@ HIRSELFLAGS ?= --locked
 # An installed launcher to use. By default the toolchain's, or one built from the pinned sources.
 HIRSEL_CONFINE ?=
 HIRSEL_REVISION := 4fc037ac2d4b2cfd4364f3c163a14176047f07fa
-CODECS_REVISION := 31e41c5a784e1f9d7b6f0fd2d03f9b2f37c6382f
+CODECS_REVISION := 75632c213cea623c366c6b22b9dfd651f9572ffd
 HEIC ?=
 
 root := $(abspath $(CURDIR)/../..)

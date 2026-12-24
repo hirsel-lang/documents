@@ -72,7 +72,7 @@ pkg_v1.Lock(
             kind: Published(
                 version: "1.1.4",
                 root: "sha256:1cc78b6c2b175f42ceaccf6d1d64da5dbac90f46b2d8dfc62565125a6bcf9a6e",
-                source: Git(url: "https://github.com/hirsel-lang/codecs", rev: "31e41c5a784e1f9d7b6f0fd2d03f9b2f37c6382f", dir: Some("image_core")),
+                source: Git(url: "https://github.com/hirsel-lang/codecs", rev: "75632c213cea623c366c6b22b9dfd651f9572ffd", dir: Some("image_core")),
             ),
             edges: ["hirsel.ai/media_bits@1", "hirsel.ai/media_container@1", "std@1"],
         )),
@@ -80,7 +80,7 @@ pkg_v1.Lock(
             kind: Published(
                 version: "1.0.1",
                 root: "sha256:dfac33486f80a8ba5f3efb0080311e37a524e0ff2797171fdcb2ce887d8baa05",
-                source: Git(url: "https://github.com/hirsel-lang/codecs", rev: "31e41c5a784e1f9d7b6f0fd2d03f9b2f37c6382f", dir: Some("image_heif")),
+                source: Git(url: "https://github.com/hirsel-lang/codecs", rev: "75632c213cea623c366c6b22b9dfd651f9572ffd", dir: Some("image_heif")),
             ),
             edges: ["hirsel.ai/image_core@1", "std@1"],
         )),
