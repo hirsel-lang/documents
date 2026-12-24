@@ -109,10 +109,10 @@ pkg_v1.Package(
         ]),
         root_limit: Some(134217728),
         grants: [
-            ReadOnlyDir("examples/parts_inventory"),
+            ReadOnlyDir("examples"),
             Tasks,
             Clock,
-            Exec(policy: "examples/parts_inventory/target/exec.hdata", profiles: ["pdf"]),
+            Exec(policy: "examples/parts_job/target/exec.hdata", profiles: ["pdf"]),
         ],
         runs: [
             (
@@ -120,7 +120,7 @@ pkg_v1.Package(
                 TestRun(
                     grant_change: Some(ReplaceNonDir([
                         Exec(
-                            policy: "examples/parts_inventory/target/exec.hdata",
+                            policy: "examples/parts_job/target/exec.hdata",
                             profiles: ["door", "replay", "resume", "step"],
                         ),
                         Random,
@@ -132,7 +132,7 @@ pkg_v1.Package(
                 TestRun(
                     grant_change: Some(ReplaceNonDir([
                         Exec(
-                            policy: "examples/parts_inventory/target/exec.hdata",
+                            policy: "examples/parts_job/target/exec.hdata",
                             profiles: ["door", "replay", "resume", "step"],
                         ),
                         Random,
@@ -144,7 +144,7 @@ pkg_v1.Package(
                 TestRun(
                     grant_change: Some(ReplaceNonDir([
                         Exec(
-                            policy: "examples/parts_inventory/target/exec.hdata",
+                            policy: "examples/parts_job/target/exec.hdata",
                             profiles: ["door", "errand", "resume", "step"],
                         ),
                         Random,
@@ -156,7 +156,7 @@ pkg_v1.Package(
                 TestRun(
                     grant_change: Some(ReplaceNonDir([
                         Exec(
-                            policy: "examples/parts_inventory/target/exec.hdata",
+                            policy: "examples/parts_job/target/exec.hdata",
                             profiles: ["door", "step"],
                         ),
                         Random,
@@ -168,7 +168,7 @@ pkg_v1.Package(
                 TestRun(
                     grant_change: Some(ReplaceNonDir([
                         Exec(
-                            policy: "examples/parts_inventory/target/exec.hdata",
+                            policy: "examples/parts_job/target/exec.hdata",
                             profiles: ["door", "step"],
                         ),
                         Random,
@@ -180,7 +180,7 @@ pkg_v1.Package(
                 TestRun(
                     grant_change: Some(ReplaceNonDir([
                         Exec(
-                            policy: "examples/parts_inventory/target/exec.hdata",
+                            policy: "examples/parts_job/target/exec.hdata",
                             profiles: ["deployed", "door"],
                         ),
                         Random,
@@ -192,7 +192,7 @@ pkg_v1.Package(
                 TestRun(
                     grant_change: Some(ReplaceNonDir([
                         Exec(
-                            policy: "examples/parts_inventory/target/exec.hdata",
+                            policy: "examples/parts_job/target/exec.hdata",
                             profiles: ["door", "replay", "resume", "step"],
                         ),
                         Random,
@@ -204,7 +204,7 @@ pkg_v1.Package(
                 TestRun(
                     grant_change: Some(ReplaceNonDir([
                         Exec(
-                            policy: "examples/parts_inventory/target/exec.hdata",
+                            policy: "examples/parts_job/target/exec.hdata",
                             profiles: ["door", "replay", "resume", "step"],
                         ),
                         Random,
@@ -216,7 +216,7 @@ pkg_v1.Package(
                 TestRun(
                     grant_change: Some(ReplaceNonDir([
                         Exec(
-                            policy: "examples/parts_inventory/target/exec.hdata",
+                            policy: "examples/parts_job/target/exec.hdata",
                             profiles: ["door", "errand", "resume", "step"],
                         ),
                         Random,
@@ -228,7 +228,7 @@ pkg_v1.Package(
                 TestRun(
                     grant_change: Some(ReplaceNonDir([
                         Exec(
-                            policy: "examples/parts_inventory/target/exec.hdata",
+                            policy: "examples/parts_job/target/exec.hdata",
                             profiles: ["deployed", "door"],
                         ),
                         Random,
@@ -240,7 +240,7 @@ pkg_v1.Package(
                 TestRun(
                     grant_change: Some(ReplaceNonDir([
                         Exec(
-                            policy: "examples/parts_inventory/target/exec.hdata",
+                            policy: "examples/parts_job/target/exec.hdata",
                             profiles: ["door", "step"],
                         ),
                         Random,
@@ -252,7 +252,7 @@ pkg_v1.Package(
                 TestRun(
                     grant_change: Some(ReplaceNonDir([
                         Exec(
-                            policy: "examples/parts_inventory/target/exec.hdata",
+                            policy: "examples/parts_job/target/exec.hdata",
                             profiles: ["door", "step"],
                         ),
                         Random,

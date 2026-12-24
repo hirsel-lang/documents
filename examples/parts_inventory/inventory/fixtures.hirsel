@@ -1,0 +1,59 @@
+//! The files this program may read in its own process: the exact bytes that are checked in.
+
+pub type Files {
+    document: Bytes,
+    workbook: Bytes,
+    calls: Bytes,
+    answer: Bytes
+}
+
+pub const DOCUMENT: String = "parts.pdf"
+
+pub const WORKBOOK: String = "stock.xlsx"
+
+const CALLS: String = "reply-1.json"
+
+const ANSWER: String = "reply-2.json"
+
+fn known(name: String) -> Option[String] {
+    if name == DOCUMENT {
+        Some("e602bfa3cfdda673280ca2ee1fad1db85870f0f87159e4b2fd72cfb6081360b0")
+    } else if name == WORKBOOK {
+        Some("ffa3fd6b19d4c442e121acaeff94ac56aae98cd079fd36c15d3f1e337f4f2ce0")
+    } else if name == CALLS {
+        Some("0abd91d7c02d519f8d7c8e33cf39b55ba8cd5dd5b737b83defa6a1ffb464ea70")
+    } else if name == ANSWER {
+        Some("2a87452132a83c06f81524626e205f39fbf50d6a4300da9809ecf20971ddbcf8")
+    } else {
+        None
+    }
+}
+
+/// Goes by the content: the name only says which file is meant.
+pub fn trusted(name: String, content: Bytes) -> Result[(), String] {
+    let digest = std.hex.encode(bytebuf.view_inline(std.sha256.hash(content), 0, 32))
+    if let Some(want) = known(name) {
+        if want == digest {
+            return Ok(())
+        }
+    }
+    Error(
+        "\(name) is not the checked-in file (its SHA-256 is \(digest)). This program has no isolated reader, so it reads no other file. See \"Your own files\" in README.md.",
+    )
+}
+
+fn content(cases: Dir, name: String) -> Result[Bytes, String] waits {
+    let mut out: Bytes = list.new()
+    std.file.read(cases, mut out, name) ?=> |_| "cases/\(name) cannot be read"
+    trusted(name, out)?
+    Ok(take out)
+}
+
+pub fn read(cases: Dir) -> Result[Files, String] waits {
+    Ok(Files(
+        document: content(cases, DOCUMENT)?,
+        workbook: content(cases, WORKBOOK)?,
+        calls: content(cases, CALLS)?,
+        answer: content(cases, ANSWER)?,
+    ))
+}

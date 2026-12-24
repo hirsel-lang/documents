@@ -276,63 +276,63 @@ pkg_v1.Lock(
         ("local/parts_door@1", LockRow(
             kind: Member(
                 version: "1.0.0",
-                dir: "examples/parts_inventory/door",
+                dir: "examples/parts_job/door",
             ),
             edges: ["std@1"],
         )),
         ("local/parts_errand@1", LockRow(
             kind: Member(
                 version: "1.0.0",
-                dir: "examples/parts_inventory/errand",
+                dir: "examples/parts_job/errand",
             ),
             edges: ["local/parts_inventory@1", "local/parts_serving@1", "local/parts_wire@1", "std@1"],
         )),
         ("local/parts_inventory@1", LockRow(
             kind: Member(
                 version: "1.0.0",
-                dir: "examples/parts_inventory/job",
+                dir: "examples/parts_job/job",
             ),
             edges: ["hirsel.ai/effect@1", "hirsel.ai/image_core@1", "hirsel.ai/jsonschema@1", "hirsel.ai/llm@2", "hirsel.ai/workbook@1", "hirsel.ai/xlsx@1", "runner@1", "std@1", "store@1"],
         )),
         ("local/parts_reading@1", LockRow(
             kind: Member(
                 version: "1.0.0",
-                dir: "examples/parts_inventory/read",
+                dir: "examples/parts_job/read",
             ),
             edges: ["hirsel.ai/image_core@1", "hirsel.ai/image_heif@1", "hirsel.ai/llm@2", "hirsel.ai/pdf@1", "hirsel.ai/pdf_host@1", "hirsel.ai/workbook@1", "hirsel.ai/xlsx@1", "local/parts_inventory@1", "local/parts_wire@1", "std@1"],
         )),
         ("local/parts_replay@1", LockRow(
             kind: Member(
                 version: "1.0.0",
-                dir: "examples/parts_inventory/replay",
+                dir: "examples/parts_job/replay",
             ),
             edges: ["local/parts_inventory@1", "std@1", "store@1"],
         )),
         ("local/parts_resume@1", LockRow(
             kind: Member(
                 version: "1.0.0",
-                dir: "examples/parts_inventory/resume",
+                dir: "examples/parts_job/resume",
             ),
             edges: ["local/parts_inventory@1", "local/parts_serving@1", "std@1"],
         )),
         ("local/parts_serving@1", LockRow(
             kind: Member(
                 version: "1.0.0",
-                dir: "examples/parts_inventory/serve",
+                dir: "examples/parts_job/serve",
             ),
             edges: ["hirsel.ai/llm@2", "hirsel.ai/workbook@1", "local/parts_inventory@1", "local/parts_wire@1", "std@1", "store@1"],
         )),
         ("local/parts_step@1", LockRow(
             kind: Member(
                 version: "1.0.0",
-                dir: "examples/parts_inventory/step",
+                dir: "examples/parts_job/step",
             ),
             edges: ["local/parts_inventory@1", "local/parts_reading@1", "local/parts_serving@1", "std@1"],
         )),
         ("local/parts_wire@1", LockRow(
             kind: Member(
                 version: "1.0.0",
-                dir: "examples/parts_inventory/wire",
+                dir: "examples/parts_job/wire",
             ),
             edges: ["std@1"],
         )),

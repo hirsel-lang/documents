@@ -1,0 +1,287 @@
+//! What the two files say about each part, and whether the scripted answer agrees with them.
+
+pub const SHEET: String = "Count"
+
+/// What the calls of the first reply gave.
+pub type Seen {
+    regions: List[Shown],
+    blocks: List[Block],
+    refused: List[(String, u64)]
+}
+
+pub type Shown {
+    call: String,
+    page: u64,
+    area: replies.Region,
+    words: List[String]
+}
+
+pub type Block {
+    call: String,
+    range: String,
+    cells: workbook.Selection
+}
+
+/// A line `NAME AMOUNT` on a page. The place is where the amount starts.
+pub type Line {
+    name: String,
+    amount: String,
+    page: u64,
+    left: u64,
+    top: u64
+}
+
+pub type Cell {
+    name_at: String,
+    at: String,
+    number: String,
+    hidden: bool
+}
+
+/// A part of the answer, with the line and the cell that confirm it.
+pub type Confirmed {
+    name: String,
+    page_call: String,
+    cell_call: String,
+    cell: Cell,
+    column: u64
+}
+
+/// Hundredths of `18.6` or `18.60`; None for a text that is no plain amount.
+pub fn hundredths(s: String) -> Option[u64] {
+    let (whole, part) = match std.string.split_once(s, ".") {
+        Some((whole, part)) => (whole, part),
+        None => (s, "0"),
+    }
+    let decimals = result.ok(std.int.parse_uint(part, 10))?
+    let units = result.ok(std.int.parse_uint(whole, 10))?
+    if units > 1000000000 {
+        return None
+    }
+    match string.byte_len(part) {
+        1 => Some(units * 100 + decimals * 10),
+        2 => Some(units * 100 + decimals),
+        _ => None,
+    }
+}
+
+fn holds(r: replies.Region, left: u64, top: u64) -> bool {
+    left >= r.left && left < r.right && top >= r.top && top < r.bottom
+}
+
+pub fn look(
+    all: List[List[pages.Word]],
+    mut book: xlsx.Book,
+    calls: List[replies.Asked],
+) -> Result[Seen, String] waits {
+    let mut seen = Seen(regions: list.new(), blocks: list.new(), refused: list.new())
+    for call in calls {
+        match call.ask {
+            Page(number: number, area: area) => {
+                if number == 0 || number > list.len(all) {
+                    list.push(mut seen.refused, (clone(call.id), number))
+                    continue
+                }
+                let mut words: List[String] = list.new()
+                for w in all[number - 1] {
+                    if holds(area, w.left, w.top) {
+                        list.push(mut words, clone(w.text))
+                    }
+                }
+                list.push(
+                    mut seen.regions,
+                    Shown(call: clone(call.id), page: number, area: clone(area), words: take words),
+                )
+            },
+            Block(range) => {
+                let span = workbook.area(range) ?=> |_| "\(range) is no range of cells"
+                let mut at: Option[u64] = None
+                for s in xlsx.sheets(book) {
+                    if s.name == SHEET {
+                        at = Some(s.index)
+                    }
+                }
+                let Some(sheet) = at else {
+                    return Error("\(fixtures.WORKBOOK) has no sheet \(SHEET)")
+                }
+                let cells = xlsx.read(mut book, sheet, span, 2000)
+                    ?=> |_| "\(fixtures.WORKBOOK) cannot be read at \(range)"
+                list.push(
+                    mut seen.blocks,
+                    Block(call: clone(call.id), range: clone(range), cells: take cells),
+                )
+            },
+        }
+    }
+    Ok(take seen)
+}
+
+pub fn lines(all: List[List[pages.Word]]) -> List[Line] {
+    let mut out: List[Line] = list.new()
+    for i in 0u64 .. list.len(all) {
+        let words = view all[i]
+        for at in 1u64 .. list.len(words) {
+            let (name, amount) = (view words[at - 1], view words[at])
+            if name.top == amount.top && option.is_some(hundredths(amount.text)) {
+                list.push(
+                    mut out,
+                    Line(
+                        name: clone(name.text),
+                        amount: clone(amount.text),
+                        page: i + 1,
+                        left: amount.left,
+                        top: amount.top,
+                    ),
+                )
+            }
+        }
+    }
+    out
+}
+
+fn a1(at: workbook.Address) -> String {
+    result.unwrap(workbook.a1(at))
+}
+
+/// The cell that holds this name, in the block that the model asked for.
+pub fn named(cells: workbook.Selection, name: String) -> Option[workbook.Address] {
+    for c in cells.cells {
+        if let Literal(Text(said)) = c.content {
+            if said == name {
+                return Some(c.address)
+            }
+        }
+    }
+    None
+}
+
+fn confirm_cell(b: Block, part: replies.Part, reference: String) -> Result[(Cell, u64), String] {
+    let (sheet, place) = match std.string.split_once(reference, "!") {
+        Some((sheet, place)) => (sheet, place),
+        None => return Error("W1:\(reference) names no cell"),
+    }
+    if sheet != SHEET {
+        return Error("W1:\(reference) is on a sheet that no call has read")
+    }
+    let at = workbook.parse_a1(place) ?=> |_| "W1:\(reference) names no cell"
+    let Some(c) = workbook.cell_at(b.cells, at) else {
+        return Error("\(place) is outside \(b.range), the cells that \(b.call) read")
+    }
+    let Literal(Numeric(Lexeme(number))) = c.content else {
+        return Error("\(place) holds no entered number")
+    }
+    if hundredths(number) != Some(part.amount_hundredths) {
+        return Error("\(place) holds \(number), not the answer's amount")
+    }
+    match named(b.cells, part.name) {
+        Some(name_at) => if name_at.row == at.row {
+            Ok((
+                Cell(
+                    name_at: a1(name_at),
+                    at: string.from(place),
+                    number: clone(number),
+                    hidden: std.list.contains(b.cells.hidden_rows, at.row),
+                ),
+                at.column,
+            ))
+        } else {
+            Error("\(place) is not in the row of \(part.name)")
+        },
+        None => Error("\(b.range) does not name \(part.name)"),
+    }
+}
+
+fn confirm_page(
+    seen: Seen,
+    all: List[Line],
+    part: replies.Part,
+    reference: String,
+) -> Result[String, String] {
+    let page = std.int.parse_uint(reference, 10) ?=> |_| "F1:p\(reference) names no page"
+    for l in all {
+        if l.page != page || l.name != part.name {
+            continue
+        }
+        if hundredths(l.amount) != Some(part.amount_hundredths) {
+            return Error("page \(page) says \(l.amount), not the answer's amount")
+        }
+        for shown in seen.regions {
+            if shown.page == page && holds(shown.area, l.left, l.top) {
+                return Ok(clone(shown.call))
+            }
+        }
+        return Error("no call has shown the amount on page \(page)")
+    }
+    Error("page \(page) does not name \(part.name)")
+}
+
+fn confirm_part(seen: Seen, all: List[Line], part: replies.Part) -> Result[Confirmed, String] {
+    let mut page_call: Option[String] = None
+    let mut found: Option[(String, Cell, u64)] = None
+    for reference in part.evidence {
+        if let Some(rest) = std.string.strip_prefix(reference, "F1:p") {
+            page_call = Some(confirm_page(seen, all, part, rest)?)
+        } else if let Some(rest) = std.string.strip_prefix(reference, "W1:") {
+            if list.len(seen.blocks) != 1 {
+                return Error("not exactly one block of cells was read")
+            }
+            let b = view seen.blocks[0]
+            let (take cell, column) = confirm_cell(b, part, rest)?
+            found = Some((clone(b.call), take cell, column))
+        } else {
+            return Error("\(reference) names no source")
+        }
+    }
+    let Some(take page_call) = take page_call else {
+        return Error("no page stands behind it")
+    }
+    let Some((take cell_call, take cell, column)) = take found else {
+        return Error("no cell stands behind it")
+    }
+    Ok(Confirmed(
+        name: clone(part.name),
+        page_call: take page_call,
+        cell_call: take cell_call,
+        cell: take cell,
+        column,
+    ))
+}
+
+/// Confirms every part of the answer or names the first one that the files don't bear out.
+pub fn confirm(
+    seen: Seen,
+    all: List[Line],
+    answer: replies.Answer,
+) -> Result[List[Confirmed], String] {
+    if answer.unit != "kg" {
+        return Error("the answer is in \(answer.unit), the page in kg")
+    }
+    if list.len(answer.parts) == 0 {
+        return Error("the answer names no part")
+    }
+    let mut out: List[Confirmed] = list.new()
+    for part in answer.parts {
+        list.push(
+            mut out,
+            confirm_part(seen, all, part) ?=> |why| "\(part.name) in the scripted answer: \(why)",
+        )
+    }
+    Ok(take out)
+}
+
+/// Why the sheet confirms no weight for a part that the answer leaves out.
+pub fn unconfirmed(b: Block, name: String, column: u64) -> String {
+    let Some(at) = named(b.cells, name) else {
+        return "not named in \(SHEET)!\(b.range)"
+    }
+    let weight = workbook.Address(row: at.row, column)
+    let what = match workbook.cell_at(b.cells, weight) {
+        Some(c) => match c.content {
+            Calculated(_) => "holds a formula, not an entered weight",
+            Literal(Numeric(_)) => "holds a number that the answer leaves out",
+            _ => "holds no number",
+        },
+        None => "was not read",
+    }
+    "named in \(SHEET)!\(a1(at)), but \(a1(weight)) \(what)"
+}

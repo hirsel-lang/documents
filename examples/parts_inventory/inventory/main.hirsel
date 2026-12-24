@@ -1,0 +1,22 @@
+//! Prints the inventory from the checked-in files and the scripted replies in `cases/`.
+
+fn told(argv: Args, cases: Dir) -> Result[String, String] waits {
+    if args.len(argv) > 0 {
+        return Error(
+            "this program takes no arguments and reads only its checked-in files. See \"Your own files\" in README.md.",
+        )
+    }
+    let files = fixtures.read(cases)?
+    report.text(files)
+}
+
+pub fn main(cases: Dir, argv: Args, out: Stdout, err: Stderr) -> Result[(), Exit] waits {
+    match told(argv, cases) {
+        Ok(text) => stdout.write(out, text) ?=> |_| Exit(status: 1),
+        Error(why) => {
+            let _ = stderr.write(err, "refused: \(why)\n")
+            return Error(Exit(status: 1))
+        },
+    }
+    Ok(())
+}

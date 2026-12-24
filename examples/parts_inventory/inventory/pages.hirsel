@@ -1,0 +1,60 @@
+//! The words on the pages of `parts.pdf`, from its drawing commands. The file was written with one
+//! text on a line and without compression, and only that form is read here. This is no PDF reader.
+
+/// Where a word starts, in percent of the page from its left and its top.
+pub type Word {
+    text: String,
+    left: u64,
+    top: u64
+}
+
+fn between(s: String, before: String, after: String) -> Option[View[String]] in s {
+    let (_, rest) = std.string.split_once(s, before)?
+    let (found, _) = std.string.split_once(rest, after)?
+    Some(found)
+}
+
+fn number(s: String) -> Option[u64] {
+    result.ok(std.int.parse_uint(s, 10))
+}
+
+fn object(document: String, reference: String) -> Option[View[String]] in document {
+    let (id, _) = std.string.split_once(reference, " ")?
+    between(document, "\n\(id) 0 obj\n", "\nendobj")
+}
+
+/// `BT /F1 16 Tf 40 484 Td (Brass hinge) Tj ET`
+fn word(line: String, width: u64, height: u64) -> Option[Word] {
+    let (x, y) = std.string.split_once(between(line, " Tf ", " Td ")?, " ")?
+    let text = between(line, "(", ") Tj")?
+    Some(Word(
+        text: string.from(text),
+        left: number(x)? * 100 / width,
+        top: (height - number(y)?) * 100 / height,
+    ))
+}
+
+fn page(document: String, reference: String) -> Option[List[Word]] {
+    let about = object(document, reference)?
+    let (width, height) = std.string.split_once(between(about, "/MediaBox [0 0 ", "]")?, " ")?
+    let contents = object(document, between(about, "/Contents ", " R")?)?
+    let lines = std.string.split_lines(between(contents, "stream\n", "\nendstream")?)
+    let mut out: List[Word] = list.new()
+    for i in 0u64 .. std.string.piece_count(lines) {
+        let line = std.string.piece(lines, i)?
+        if std.string.starts_with(line, "BT ") {
+            list.push(mut out, word(line, number(width)?, number(height)?)?)
+        }
+    }
+    Some(take out)
+}
+
+pub fn read(document: Bytes) -> Option[List[List[Word]]] {
+    let whole = result.ok(string.from_utf8(clone(document)))?
+    let kids = std.string.split(between(whole, "/Kids [", " R]")?, " R ")
+    let mut out: List[List[Word]] = list.new()
+    for i in 0u64 .. std.string.piece_count(kids) {
+        list.push(mut out, page(whole, std.string.piece(kids, i)?)?)
+    }
+    Some(take out)
+}

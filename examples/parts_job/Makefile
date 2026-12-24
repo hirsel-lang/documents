@@ -1,7 +1,7 @@
 # Builds the readers, the programs and their policies for this checkout, and runs the laws.
 #
-#     make -C examples/parts_inventory check    # everything, see README.md
-#     make -C examples/parts_inventory heic     # the HEIC reader, opt-in
+#     make -C examples/parts_job check    # everything, see README.md
+#     make -C examples/parts_job heic     # the HEIC reader, opt-in
 SHELL := bash
 .SHELLFLAGS := -euo pipefail -c
 .ONESHELL:
@@ -17,7 +17,7 @@ CODECS_REVISION := 0810fecf33fac70b42bf4e2cff1b4e98ac0bf800
 HEIC ?=
 
 root := $(abspath $(CURDIR)/../..)
-here := examples/parts_inventory
+here := examples/parts_job
 out := $(CURDIR)/target
 , := ,
 readers := pdf$(if $(HEIC),$(,)heic)
@@ -43,13 +43,18 @@ $(out)/launcher/hirsel-confine:
 	mkdir -p $(@D)
 	hirsel=$$(command -v $(HIRSEL))
 	found='$(HIRSEL_CONFINE)'
+	from=HIRSEL_CONFINE
 	if [[ -z $$found ]]; then
-	    kit=$$("$$hirsel" env | sed -n 's/^installed root: //p')
-	    for at in "$$kit"/{,toolchain/}libexec/hirsel/hirsel-confine; do
+	    from="the toolchain of $$hirsel"
+	    env=$$("$$hirsel" env)
+	    kit=$$(sed -n 's/^installed root: //p' <<< "$$env")
+	    beside=$$(sed -n 's/^compiler: \(.*\)\/[^/]*$$/\1/p' <<< "$$env")
+	    for at in {"$$beside","$$kit"}/{,toolchain/}libexec/hirsel/hirsel-confine; do
 	        if [[ -x $$at ]]; then found=$$at; fi
 	    done
 	fi
 	if [[ -z $$found ]]; then
+	    from='the source of Hirsel at $(HIRSEL_REVISION)'
 	    git clone -q --filter=blob:none --no-checkout https://github.com/hirsel-lang/hirsel.git $(out)/hirsel
 	    cd $(out)/hirsel
 	    git sparse-checkout set --cone runtime compiler core tools
@@ -59,6 +64,7 @@ $(out)/launcher/hirsel-confine:
 	        target/runtime-tools/rt-build target/confine ""
 	    found=$$PWD/target/confine/linux-x86_64/hirsel-confine
 	fi
+	echo "$$found, from $$from" > $(@D)/origin
 	install -m 555 "$$found" $@
 
 programs: $(out)/incomplete policies
@@ -113,6 +119,7 @@ policies: pdf $(if $(HEIC),$(out)/heic)
 
 # `run` isolates the reader by itself. In `verify` an operator does it, here container/enter.c.
 run verify: $(if $(HEIC),$(out)/container/etc/ld.so.cache)
+	echo "isolation launcher: $$(cat $(out)/launcher/origin)"
 	install -m 555 $(if $(filter run,$@),$(out)/launcher/hirsel-confine,$(out)/incomplete) $(out)/hirsel-confine
 	helper() { # helper, address space, CPU seconds
 	    printf '{"mode": "$@", "path": "%s", "sha256": "%s", "memory_bytes": %s, "cpu_seconds": %s, "files": 16}' \

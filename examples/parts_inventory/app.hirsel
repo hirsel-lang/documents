@@ -1,0 +1,9 @@
+//! The parts inventory as one program and the files it reads.
+
+pub fn compose() -> app.App {
+    let inventory = app.program("inventory", "inventory")
+    app.new(
+        "parts-inventory",
+        [app.entry(inventory), app.default(inventory), app.assets(inventory, "cases", "cases")],
+    )
+}

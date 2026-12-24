@@ -1,0 +1,81 @@
+//! Which files the program reads, and which answers it accepts.
+
+const NAMES: Inline[String, 4] = ["parts.pdf", "stock.xlsx", "reply-1.json", "reply-2.json"]
+
+fn content(d: Dir, name: String) -> Bytes waits {
+    let mut out: Bytes = list.new()
+    result.unwrap(std.file.read(d, mut out, name))
+    out
+}
+
+/// bug: a changed or exchanged file passes because its name is right.
+@test
+fn only_the_checked_in_bytes_are_trusted(d: Dir) waits {
+    for name in NAMES {
+        let mut held = content(d, name)
+        assert(result.is_ok(fixtures.trusted(name, held)), "\(name) as it is checked in")
+        for other in NAMES {
+            if other != name {
+                assert(result.is_err(fixtures.trusted(other, held)), "\(name) as \(other)")
+            }
+        }
+        let last = list.len(held) - 1
+        held[last] = held[last] ^ 1
+        assert(result.is_err(fixtures.trusted(name, held)), "\(name) with one other bit")
+    }
+}
+
+fn edited(reply: Bytes, from: String, to: String) -> Bytes {
+    let s = result.unwrap(string.from_utf8(clone(reply)))
+    assert(option.is_some(std.string.split_once(s, from)), "the reply holds \(from)")
+    let mut out = ""
+    std.string.push_replaced(mut out, s, from, to)
+    clone(string.as_bytes(out))
+}
+
+/// bug: an answer is printed as confirmed though a file says something else.
+/// oracle: the drawing commands of page 3 and the XML of the sheet, read by hand.
+@test
+fn an_answer_that_the_files_do_not_bear_out_is_refused(d: Dir) waits {
+    let files = result.unwrap(fixtures.read(d))
+    assert(result.is_ok(report.text(files)), "the recorded answer")
+    let answers = [
+        ("1860", "1861", "not the answer's amount"),
+        ("Brass hinge", "Steel bracket", "page 3 says 7.25"),
+        ("Brass hinge", "Copper pipe", "does not name"),
+        ("Count!F42", "Count!G42", "G42 holds 0.35"),
+        ("Count!F42", "Count!I42", "holds no entered number"),
+        ("Count!F42", "Count!F90", "outside C41:M43"),
+        ("Count!F42", "Other!F42", "no call has read"),
+        ("F1:p3", "F1:p2", "page 2 does not name"),
+        ("\\\"F1:p3\\\",", "", "no page stands behind it"),
+        (",\\\"W1:Count!F42\\\"", "", "no cell stands behind it"),
+        ("\\\"kg\\\"", "\\\"lb\\\"", "the page in kg"),
+    ]
+    for (from, to, why) in answers {
+        let changed = fixtures.Files(
+            document: clone(files.document),
+            workbook: clone(files.workbook),
+            calls: clone(files.calls),
+            answer: edited(files.answer, from, to),
+        )
+        refuses(changed, why)
+    }
+    let unseen = fixtures.Files(
+        document: clone(files.document),
+        workbook: clone(files.workbook),
+        calls: edited(files.calls, "[55,10,100,50]", "[55,19,100,50]"),
+        answer: clone(files.answer),
+    )
+    refuses(unseen, "no call has shown the amount on page 3")
+}
+
+fn refuses(files: fixtures.Files, why: String) waits {
+    match report.text(files) {
+        Ok(_) => fail("accepted, not refused with: \(why)"),
+        Error(got) => {
+            let named = option.is_some(std.string.split_once(got, why))
+            assert(named, "\(got), not: \(why)")
+        },
+    }
+}

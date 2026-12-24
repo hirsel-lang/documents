@@ -28,15 +28,15 @@ jobs:
         packages/workbook
         packages/xls
         packages/xlsx
-        examples/parts_inventory/door
-        examples/parts_inventory/errand
-        examples/parts_inventory/job
-        examples/parts_inventory/read
-        examples/parts_inventory/replay
-        examples/parts_inventory/resume
-        examples/parts_inventory/serve
-        examples/parts_inventory/step
-        examples/parts_inventory/wire
+        examples/parts_job/door
+        examples/parts_job/errand
+        examples/parts_job/job
+        examples/parts_job/read
+        examples/parts_job/replay
+        examples/parts_job/resume
+        examples/parts_job/serve
+        examples/parts_job/step
+        examples/parts_job/wire
       # The laws of pdf_host need the PDF reader, so they run below.
       tests: |-
         packages/docx
@@ -168,6 +168,30 @@ jobs:
         hirsel.ai/xlsx@1/tests/text_and_decimal_boundaries
         hirsel.ai/xlsx@1/tests/verified_prefix_and_late_metadata
 
+  # The example as a visitor starts it: a checkout, a compiler and nothing else.
+  demo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: examples/parts_inventory
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@cb2721d8d03a49262cef300103c831ff777bc34f
+        with:
+          seed: bootstrap-f6e2ac89
+          sha256: 2f310795e2eb3fce91500b24ed748910ea4832680ce69d81d5a9fe9891bf8eb1
+      - name: Run it
+        run: hirsel run
+      - name: Run its laws
+        run: hirsel test inventory --all --grant Fs --locked
+      - name: Check the format
+        run: hirsel fmt --check app.hirsel inventory
+      - name: Nothing is left in the checkout
+        run: test -z "$(git status --porcelain --ignored | tee /dev/stderr)"
+
   # Everything that starts the real PDF reader. A runner that can't isolate it fails here.
   readers:
     runs-on: ubuntu-24.04
@@ -265,10 +289,10 @@ jobs:
         env:
           HIRSELFLAGS: --frozen --package-store ${{ steps.store.outputs.path }}
         run: |
-          make -C examples/parts_inventory build HIRSELFLAGS="$HIRSELFLAGS"
-          printf 'tests=%s\n' "$(make -s -C examples/parts_inventory tests)" >> "$GITHUB_OUTPUT"
+          make -C examples/parts_job build HIRSELFLAGS="$HIRSELFLAGS"
+          printf 'tests=%s\n' "$(make -s -C examples/parts_job tests)" >> "$GITHUB_OUTPUT"
       - name: Install the isolation `run`
-        run: make -C examples/parts_inventory run
+        run: make -C examples/parts_job run
       - name: Run the example's laws in `run`
         uses: hirsel-lang/.github/.github/actions/hirsel-laws-gate@0e2553c7193b92b2843c71e347772c3b23c29ae7
         with:
@@ -279,7 +303,7 @@ jobs:
           floors: |-
             {"${{ steps.build.outputs.tests }}": 23}
       - name: Install the isolation `verify`
-        run: make -C examples/parts_inventory verify
+        run: make -C examples/parts_job verify
       - name: Run the example's laws in `verify`
         uses: hirsel-lang/.github/.github/actions/hirsel-laws-gate@0e2553c7193b92b2843c71e347772c3b23c29ae7
         with:

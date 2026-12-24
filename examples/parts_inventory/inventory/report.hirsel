@@ -1,0 +1,95 @@
+//! The inventory for a person: every value with its source, and what was recorded.
+
+const ABOUT: Inline[
+    String,
+    8,
+] = [
+    "Parts inventory, weights in kg",
+    "",
+    "Recorded: the model's two replies, cases/reply-1.json and cases/reply-2.json. They were written",
+    "          by hand for this example. No model was asked, then or now.",
+    "Computed: everything else, just now, from cases/parts.pdf and cases/stock.xlsx.",
+    "Not done: no page was drawn. The words and their places come from the PDF's drawing commands, read",
+    "          by code that knows only this file. The tests use the real, isolated PDF reader.",
+    "",
+]
+
+fn place(r: replies.Region) -> String {
+    "\(r.left)-\(r.right) % across, \(r.top)-\(r.bottom) % down"
+}
+
+fn calls(mut out: String, seen: stock.Seen, count: u64) {
+    string.push(mut out, "What the first recorded reply asks to see\n")
+    for s in seen.regions {
+        string.push(mut out, "  \(s.call)  \(fixtures.DOCUMENT) page \(s.page), \(place(s.area)): ")
+        std.string.join(mut out, s.words, ", ")
+        string.push(mut out, "\n")
+    }
+    for b in seen.blocks {
+        let mut filled = 0u64
+        for c in b.cells.cells {
+            match c.content {
+                Literal(_) | Calculated(_) => {
+                    filled += 1
+                },
+                _ => {},
+            }
+        }
+        string.push(
+            mut out, "  \(b.call)  \(fixtures.WORKBOOK) \(stock.SHEET)!\(b.range): \(filled) cells with content\n",
+        )
+    }
+    for (call, page) in seen.refused {
+        string.push(
+            mut out, "  \(call)  \(fixtures.DOCUMENT) page \(page): refused, the file has \(count) pages\n",
+        )
+    }
+}
+
+fn part(mut out: String, seen: stock.Seen, l: stock.Line, all: List[stock.Confirmed]) {
+    let at = "\(fixtures.DOCUMENT) page \(l.page), \(l.left) % across, \(l.top) % down"
+    for c in all {
+        if c.name == l.name {
+            let hidden = if c.cell.hidden {
+                ", hidden row"
+            } else {
+                ""
+            }
+            string.push(
+                mut out, "  \(l.name): \(l.amount), confirmed\n      \(at), in the region of \(c.page_call)\n      \(fixtures.WORKBOOK) \(stock.SHEET)!\(c.cell.at) = \(c.cell.number), named in \(c.cell.name_at)\(hidden), in the block of \(c.cell_call)\n",
+            )
+            return
+        }
+    }
+    string.push(mut out, "  \(l.name): \(l.amount), not confirmed\n      \(at)\n")
+    for b in seen.blocks {
+        string.push(
+            mut out, "      \(fixtures.WORKBOOK): \(stock.unconfirmed(b, l.name, all[0].column))\n",
+        )
+    }
+}
+
+pub fn text(files: fixtures.Files) -> Result[String, String] waits {
+    let Some(words) = pages.read(files.document) else {
+        return Error("\(fixtures.DOCUMENT) has another form than this program reads")
+    }
+    let mut book = xlsx.open(clone(files.workbook), xlsx.defaults())
+        ?=> |_| "\(fixtures.WORKBOOK) cannot be read"
+    let seen = stock.look(words, mut book, replies.calls(files.calls)?)?
+    let lines = stock.lines(words)
+    let answer = replies.answer(files.answer)?
+    let confirmed = stock.confirm(seen, lines, answer)?
+    let mut out = ""
+    for line in ABOUT {
+        string.push(mut out, "\(line)\n")
+    }
+    calls(mut out, seen, list.len(words))
+    string.push(mut out, "\nThe inventory\n")
+    for l in lines {
+        part(mut out, seen, l, confirmed)
+    }
+    string.push(
+        mut out, "\nThe second recorded reply names \(list.len(answer.parts)) part. Both files bear it out.\n",
+    )
+    Ok(take out)
+}

@@ -1,0 +1,120 @@
+//! The two scripted replies of the model: what it asks to see, then its answer.
+
+type Reply: codec {
+    choices: List[Choice]
+}
+
+type Choice: codec {
+    message: Message
+}
+
+type Message: codec {
+    content: Option[String],
+    tool_calls: Option[List[Call]]
+}
+
+type Call: codec {
+    id: String,
+    function: Function
+}
+
+type Function: codec {
+    name: String,
+    arguments: String
+}
+
+type Render: codec {
+    file: String,
+    page: u64,
+    crop: (u64, u64, u64, u64)
+}
+
+type Cells: codec {
+    file: String,
+    range: String
+}
+
+/// Percent of the page: starts included, ends excluded.
+pub type Region {
+    left: u64,
+    top: u64,
+    right: u64,
+    bottom: u64
+}
+
+pub type Ask = Page(number: u64, area: Region) | Block(String)
+
+pub type Asked {
+    id: String,
+    ask: Ask
+}
+
+pub type Part: codec {
+    name: String,
+    amount_hundredths: u64,
+    evidence: List[String]
+}
+
+pub type Answer: codec {
+    unit: String,
+    parts: List[Part]
+}
+
+fn json[T: codec](s: String, naming: std.json.Naming) -> Result[T, String] {
+    let format: std.json.Format[
+        T,
+    ] = std.json.interop_with(IgnoreUnknown, naming)
+        ?=> |_| string.from("no format for the replies")
+    let value = std.json.from_string(format, s, 1048576)
+        ?=> |_| string.from("a recorded reply has another form")
+    Ok(take value)
+}
+
+fn message(reply: Bytes) -> Result[Message, String] {
+    let s = string.from_utf8(clone(reply)) ?=> |_| string.from("a recorded reply is not UTF-8")
+    let all: Reply = json(s, Declared)?
+    if list.len(all.choices) != 1 {
+        return Error("a recorded reply has not one choice")
+    }
+    Ok(clone(all.choices[0].message))
+}
+
+fn asked(call: Call) -> Result[Asked, String] {
+    let ask = if call.function.name == "render" {
+        let a: Render = json(call.function.arguments, Declared)?
+        let (left, top, right, bottom) = a.crop
+        if a.file != "F1" {
+            return Error("\(call.id) names the unknown document \(a.file)")
+        }
+        Page(number: a.page, area: Region(left, top, right, bottom))
+    } else if call.function.name == "cells" {
+        let a: Cells = json(call.function.arguments, Declared)?
+        if a.file != "W1" {
+            return Error("\(call.id) names the unknown workbook \(a.file)")
+        }
+        Block(clone(a.range))
+    } else {
+        return Error("\(call.id) names the unknown tool \(call.function.name)")
+    }
+    Ok(Asked(id: clone(call.id), ask: take ask))
+}
+
+pub fn calls(reply: Bytes) -> Result[List[Asked], String] {
+    let m = message(reply)?
+    let Some(all) = m.tool_calls else {
+        return Error("the first recorded reply calls no tool")
+    }
+    let mut out: List[Asked] = list.new()
+    for call in all {
+        list.push(mut out, asked(call)?)
+    }
+    Ok(take out)
+}
+
+pub fn answer(reply: Bytes) -> Result[Answer, String] {
+    let m = message(reply)?
+    let Some(words) = m.content else {
+        return Error("the second recorded reply has no answer")
+    }
+    json(words, CamelCase)
+}

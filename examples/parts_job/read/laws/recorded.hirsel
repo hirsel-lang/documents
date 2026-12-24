@@ -22,13 +22,13 @@ pub type Inputs {
 
 pub fn content_bytes(d: Dir, name: String) -> Bytes waits {
     let mut out: Bytes = list.new()
-    result.unwrap(std.file.read(d, mut out, "cases/\(name)"))
+    result.unwrap(std.file.read(d, mut out, "parts_inventory/cases/\(name)"))
     out
 }
 
 fn content(d: Dir, name: String) -> String waits {
     let mut out = ""
-    result.unwrap(std.file.read_string(d, mut out, "cases/\(name)"))
+    result.unwrap(std.file.read_string(d, mut out, "parts_inventory/cases/\(name)"))
     out
 }
 
@@ -41,7 +41,7 @@ fn inputs(d: Dir) -> Inputs waits {
 }
 
 fn shelf(d: Dir, rig: Rig) -> Shelf waits {
-    let how = result.unwrap(settings.read(d, "target/state/readers.json"))
+    let how = result.unwrap(settings.read(d, "parts_job/target/state/readers.json"))
     Shelf(
         eyes: attempt.reader(rig.tasks, rig.programs, rig.clock, take how),
         reads: 0,

@@ -5,7 +5,9 @@ const WHO: String = "HEIC reader"
 fn world(d: Dir) -> laws.World waits {
     let mut w = laws.world(d, [laws.asks_photo(), Whole(laws.content_bytes(d, "reply-2.json"))])
     w.readers = "pdf,heic"
-    w.inputs.photo = laws.content_bytes(d, "label.heic")
+    let mut photo: Bytes = list.new()
+    result.unwrap(std.file.read(d, mut photo, "parts_job/heic/label.heic"))
+    w.inputs.photo = photo
     w
 }
 

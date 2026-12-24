@@ -1,0 +1,55 @@
+pkg_v1.Package(
+    name: "local/parts_demo",
+    version: "1.0.0",
+    min_hirsel: "0.6.0",
+    charge: ChargeV1,
+    sources: [
+        ("main.hirsel", "main"),
+        ("fixtures.hirsel", "fixtures"),
+        ("pages.hirsel", "pages"),
+        ("replies.hirsel", "replies"),
+        ("stock.hirsel", "stock"),
+        ("report.hirsel", "report"),
+    ],
+    dependencies: [
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+        (
+            "workbook",
+            Published(
+                package: "hirsel.ai/workbook",
+                major: 1,
+                root: "sha256:07ad4ca0fbfc7637c72b79551064da3dbd2ade710ac77350703b313325a19ed1",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/documents",
+                    rev: "6395824cb13d1f303f558169b1a584b397cc4d9a",
+                    dir: Some("packages/workbook"),
+                ),
+                authority: [],
+            ),
+        ),
+        (
+            "xlsx",
+            Published(
+                package: "hirsel.ai/xlsx",
+                major: 1,
+                root: "sha256:daff5ea3751442568118427f6e60dff9bed1ba79895aa2cb90546f0e60fe696a",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/documents",
+                    rev: "6395824cb13d1f303f558169b1a584b397cc4d9a",
+                    dir: Some("packages/xlsx"),
+                ),
+                authority: [],
+            ),
+        ),
+    ],
+    program: Some(Program(
+        module: Some("main"),
+        grants: Some([ReadOnlyDir("cases"), Args, Stdout, Stderr]),
+    )),
+    tests: Some(Tests(
+        sources: [("laws.hirsel", "laws")],
+        root_limit: Some(134217728),
+        grants: [ReadOnlyDir("cases")],
+        runs: [],
+    )),
+)
