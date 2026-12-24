@@ -117,7 +117,7 @@ fn told[T](
 ) -> Result[T, IntakeError] {
     let readers.Answer(by: take by, got: take got) = got ?=> Reader
     read_by = take by
-    Ok(take got ?=> Unreadable)
+    Ok(got ?=> Unreadable)
 }
 
 /// Counts the file before any reader sees it, and its pages before it gets a name.

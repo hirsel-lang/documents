@@ -127,7 +127,7 @@ fn intake_stops_at_its_limits(d: Dir, tasks: Tasks, clock: Clock, programs: Exec
 
     let mut narrow = parts.job.limits()
     narrow.job_bytes = list.len(all.document) * 2 - 1
-    let mut by_bytes = new_job(take narrow)
+    let mut by_bytes = new_job(narrow)
     let _ = result.unwrap(parts.job.bind(mut by_bytes, mut r, clone(all.document), None))
     let over = parts.job.bind(mut by_bytes, mut r, clone(all.document), None)
     assert(over == Error(JobTooLarge), "job bytes")
