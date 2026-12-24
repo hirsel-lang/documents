@@ -115,7 +115,7 @@ fn told[T](
     take got: Result[readers.Answer[T], readers.Passing],
     mut read_by: String,
 ) -> Result[T, IntakeError] {
-    let readers.Answer(by: take by, got: take got) = take got ?=> Reader
+    let readers.Answer(by: take by, got: take got) = got ?=> Reader
     read_by = take by
     Ok(take got ?=> Unreadable)
 }

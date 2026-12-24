@@ -120,7 +120,7 @@ fn intake_stops_at_its_limits(d: Dir, tasks: Tasks, clock: Clock, programs: Exec
 
     let mut tight = parts.job.limits()
     tight.pages = 5
-    let mut by_pages = new_job(take tight)
+    let mut by_pages = new_job(tight)
     let _ = result.unwrap(parts.job.bind(mut by_pages, mut r, clone(all.document), None))
     let sixth = parts.job.bind(mut by_pages, mut r, clone(all.document), None)
     assert(sixth == Error(TooManyPages), "sixth page")

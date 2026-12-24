@@ -415,7 +415,7 @@ fn render[C](
         Pages(_) => (r.render_page)(mut r.context, source.content, page, crop, j.output),
         _ => (r.render_photo)(mut r.context, source.content, crop, j.output),
     }
-    let readers.Answer(by: take by, got: take got) = take got ?=> Reader
+    let readers.Answer(by: take by, got: take got) = got ?=> Reader
     match take got {
         Error(take why) => answered(take by, true, Refused(Unreadable(take why))),
         Ok(take shot) => {
@@ -443,7 +443,7 @@ fn read[C](
         fail("checked: only a workbook has cells")
     }
     let got = (r.read_cells)(mut r.context, source.content, selected, area)
-    let readers.Answer(by: take by, got: take got) = take got ?=> Reader
+    let readers.Answer(by: take by, got: take got) = got ?=> Reader
     match take got {
         Error(take why) => answered(take by, true, Refused(Unreadable(take why))),
         Ok(take block) => {

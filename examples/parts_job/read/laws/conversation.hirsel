@@ -125,7 +125,7 @@ fn budget_counts_earlier_turns(d: Dir, tasks: Tasks, clock: Clock, programs: Exe
     let mut limits = parts.job.limits()
     limits.cells = 65
     limits.pixels = 567 * 713 * 2 - 1
-    let j = bound(take limits, mut r, all)
+    let j = bound(limits, mut r, all)
     let first: List[parts.turn.Turn] = [run(j, mut r, reply(d, "reply-1.json"), always)]
     let mut t = opened(j, first, reply(d, "reply-1.json"))
     for _ in 0u64 .. 3 {
@@ -146,7 +146,7 @@ fn full_reply_still_answers_every_call(d: Dir, tasks: Tasks, clock: Clock, progr
     let mut r = wired(shelf(d, Rig(tasks, clock, programs)))
     let mut limits = parts.job.limits()
     limits.reply_bytes = 50
-    let j = bound(take limits, mut r, all)
+    let j = bound(limits, mut r, all)
     let t = run(j, mut r, reply(d, "reply-1.json"), always)
     assert(list.len(t.done) == 3, "three answers")
     for answered in t.done {
