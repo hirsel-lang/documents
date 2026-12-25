@@ -200,7 +200,7 @@ pub fn take_word[T: integer](stream: Bytes, mut b: Body) -> Result[T, Error] {
     for i in 0u64 .. width {
         whole[i] = take_byte(stream, mut b)?
     }
-    Ok(inline.word_le(whole, 0))
+    Ok(list.word_le(inline.as_list(whole), 0))
 }
 
 pub fn skip(stream: Bytes, mut b: Body, count: u64) -> Result[(), Error] {
