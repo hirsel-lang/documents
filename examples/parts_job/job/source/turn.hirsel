@@ -44,7 +44,7 @@ type Spent {
 }
 
 fn hex(b: Bytes) -> String {
-    std.hex.encode(bytebuf.view_inline(std.sha256.hash(b), 0, 32))
+    std.sha256.hex(b)
 }
 
 pub fn blob(b: Bytes) -> llm.turns.Blob {

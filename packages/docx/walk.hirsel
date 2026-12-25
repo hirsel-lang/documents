@@ -923,24 +923,14 @@ fn pieces(s: Input, mut w: Walk, at: u64, mut r: Run, mut out: List[Run]) -> Res
 }
 
 fn hex(raw: String) -> Option[u64] {
-    let data = string.as_bytes(raw)
-    if list.len(data) == 0 || list.len(data) > 8 {
+    let n = string.byte_len(raw)
+    if n == 0 || n > 8 {
         return None
     }
-    let mut n = 0u64
-    for b in data {
-        let digit = if b >= b'0' && b <= b'9' {
-            b - b'0'
-        } else if b >= b'a' && b <= b'f' {
-            b - b'a' + 10
-        } else if b >= b'A' && b <= b'F' {
-            b - b'A' + 10
-        } else {
-            return None
-        }
-        n = n * 16 + int.widen(digit)
+    match int.parse_uint(raw, 16) {
+        Ok(value) => Some(value),
+        Error(_) => None,
     }
-    Some(n)
 }
 
 fn field_mark(s: Input, mut w: Walk, at: u64) -> Result[(), Error] {

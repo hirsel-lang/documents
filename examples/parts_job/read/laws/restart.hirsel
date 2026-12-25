@@ -30,7 +30,7 @@ fn reasoned(recorded: String) -> String {
 }
 
 fn hex(b: Bytes) -> String {
-    std.hex.encode(bytebuf.view_inline(std.sha256.hash(b), 0, 32))
+    std.sha256.hex(b)
 }
 
 /// `shown` is the picture that the model got, `first` the reply with the calls, `stop` its own word
