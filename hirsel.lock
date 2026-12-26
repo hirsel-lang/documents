@@ -94,11 +94,11 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/llm@2", LockRow(
             kind: Published(
-                version: "2.0.0",
-                root: "sha256:9322c67c6850e656791d05155397f781d449ba1994f3deb4ed7777c6ebd90689",
-                source: Git(url: "https://github.com/hirsel-lang/llm", rev: "a869b4e12cbcfb159d46b743e8ce314c2f94fa37"),
+                version: "2.0.2",
+                root: "sha256:b6dacaf98eb38e3527723f7da54cf4116a861e8a738c5269f2d25189dcd711cc",
+                source: Git(url: "https://github.com/hirsel-lang/llm", rev: "829fadf4ee36699bb14fa765b55b902d2ca00d7e"),
             ),
-            edges: ["hirsel.ai/aws_sigv4@1", "std@1"],
+            edges: ["hirsel.ai/aws_sigv4@1", "runner@1", "std@1"],
         )),
         ("hirsel.ai/media_bits@1", LockRow(
             kind: Published(

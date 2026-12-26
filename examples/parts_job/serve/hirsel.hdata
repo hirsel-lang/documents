@@ -19,10 +19,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/llm",
                 major: 2,
-                root: "sha256:9322c67c6850e656791d05155397f781d449ba1994f3deb4ed7777c6ebd90689",
+                root: "sha256:b6dacaf98eb38e3527723f7da54cf4116a861e8a738c5269f2d25189dcd711cc",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/llm",
-                    rev: "a869b4e12cbcfb159d46b743e8ce314c2f94fa37",
+                    rev: "829fadf4ee36699bb14fa765b55b902d2ca00d7e",
                 ),
                 authority: [Net, Clock, Secret],
             ),
