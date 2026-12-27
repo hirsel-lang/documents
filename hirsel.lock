@@ -171,8 +171,8 @@ pkg_v1.Lock(
         ("hirsel.ai/proto@1", LockRow(
             kind: Published(
                 version: "1.0.4",
-                root: "sha256:477ebc128697880621ace48df0e915b4c28ab21c341a1f16af1e62922d2d6000",
-                source: Git(url: "https://github.com/hirsel-lang/proto", rev: "14edc1cc65645e60adb1348b1a9dcfb3da980d67", dir: Some("proto")),
+                root: "sha256:8e967defcd6f19faf2b53ab99ba204f04297ff676c9e38fa17961cf3efc72207",
+                source: Git(url: "https://github.com/hirsel-lang/proto", rev: "79474437dc7f40a2df3093c8fe09ead416ef10dc", dir: Some("proto")),
             ),
             edges: ["hirsel.ai/bitpack@1", "std@1"],
         )),
