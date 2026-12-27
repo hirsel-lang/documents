@@ -612,7 +612,18 @@ fn cells_take_their_places_in_whatever_order_a_file_stores_them() -> Result[(), 
         let value = match c.content {
             Literal(Numeric(n)) => "\(option.unwrap(xls.number(n)))",
             Absent => "-",
-            _ => "?",
+            workbook.Absent
+                | workbook.Blank
+                | workbook.Follower
+                | workbook.Literal(
+                    workbook.Text(..)
+                        | workbook.Numeric(..)
+                        | workbook.Boolean(..)
+                        | workbook.ErrorValue(..)
+                        | workbook.DateTime(..)
+                        | workbook.Duration(..),
+                )
+                | workbook.Calculated(..) => "?",
         }
         string.push(mut seen, "\(c.address.row),\(c.address.column)=\(value) ")
     }

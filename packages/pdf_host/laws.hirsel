@@ -235,7 +235,26 @@ fn worker_exit_and_deadlines(tasks: Tasks, clock: Clock, programs: Exec) waits {
     match terminal(r, b'c', 10000) {
         Session(Ended(Exited(n))) => assert(n != 0),
         Session(Ended(Signalled(_))) => (),
-        _ => fail("worker crash"),
+        pdf.Final(..)
+            | pdf.Passing(..)
+            | pdf.Session(
+                std.exec.Process(..)
+                    | std.exec.TimedOut
+                    | std.exec.RequestTooLarge
+                    | std.exec.ReplyTooLarge(..)
+                    | std.exec.Truncated
+                    | std.exec.Unexpected
+                    | std.exec.Pipe(..)
+                    | std.exec.Ended(..)
+                    | std.exec.Closed,
+            )
+            | pdf.LauncherArguments
+            | pdf.IsolationUnavailable
+            | pdf.HelperStart
+            | pdf.NotConfined
+            | pdf.Unconfirmed
+            | pdf.FrameLimit(..)
+            | pdf.InvalidSelection(..) => fail("worker crash"),
     }
     let accepted = start(r, b"e", limits(), 10000)
     assert(float.eq(pdf.pages(accepted)[0].width_pt, 10.0))

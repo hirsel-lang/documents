@@ -504,7 +504,18 @@ fn displayed(
         Calculated(
             workbook.Formula(cache: Cached(value), ..),
         ) => shown(mut compiled, value, cell.style, system),
-        _ => Unformatted,
+        workbook.Absent
+            | workbook.Blank
+            | workbook.Follower
+            | workbook.Literal(..)
+            | workbook.Calculated(
+                Formula(
+                    text: _,
+                    tokens: _,
+                    shared_index: _,
+                    cache: workbook.Missing | workbook.CachedBlank | workbook.Cached(..),
+                ),
+            ) => Unformatted,
     }
 }
 

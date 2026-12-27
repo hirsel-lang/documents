@@ -208,7 +208,8 @@ fn filled(found: Abstract, listing: Listing, own: Level, now: List[Option[u64]])
         )
         match option.unwrap_or(take part, Undefined) {
             Shown(take text) => string.push(mut out, text),
-            take other => return take other,
+            Uncounted(take style) => return Uncounted(take style),
+            Undefined => return Undefined,
         }
     }
     string.push(mut out, string.slice(pattern, from, list.len(data)))

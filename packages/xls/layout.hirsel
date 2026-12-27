@@ -49,7 +49,15 @@ pub fn kind_of(r: biff.Record) -> Kind {
 pub fn is_cell(kind: Kind) -> bool {
     match kind {
         SharedText | Label | Double | Rk | MulRk | Blank | MulBlank | BoolOrError | Formula => true,
-        _ => false,
+        FormulaText
+            | SharedFormula
+            | ArrayFormula
+            | DataTable
+            | Row
+            | Columns
+            | DefaultRow
+            | Merges
+            | Other => false,
     }
 }
 
@@ -108,7 +116,22 @@ pub fn span(stream: Bytes, record: biff.Record, mut b: biff.Body) -> Result[Span
     let width = match kind_of(record) {
         MulRk => 6u64,
         MulBlank => 2,
-        _ => 0,
+        SharedText
+            | Label
+            | Double
+            | Rk
+            | Blank
+            | BoolOrError
+            | Formula
+            | FormulaText
+            | SharedFormula
+            | ArrayFormula
+            | DataTable
+            | Row
+            | Columns
+            | DefaultRow
+            | Merges
+            | Other => 0,
     }
     let mut last: u64 = int.widen(first)
     if width != 0 {
@@ -153,7 +176,23 @@ pub fn build(stream: Bytes, at: u64) -> Result[Layout, Fault] {
             add_to_blocks(mut blocks, record, s.row)
             formula = match kind {
                 Formula => Some((s.row, s.first)),
-                _ => None,
+                SharedText
+                    | Label
+                    | Double
+                    | Rk
+                    | MulRk
+                    | Blank
+                    | MulBlank
+                    | BoolOrError
+                    | FormulaText
+                    | SharedFormula
+                    | ArrayFormula
+                    | DataTable
+                    | Row
+                    | Columns
+                    | DefaultRow
+                    | Merges
+                    | Other => None,
             }
             continue
         }
@@ -201,7 +240,16 @@ pub fn build(stream: Bytes, at: u64) -> Result[Layout, Fault] {
                 }
             },
             Merges => add_merges(stream, mut b, mut merges)?,
-            _ => {},
+            SharedText
+                | Label
+                | Double
+                | Rk
+                | MulRk
+                | Blank
+                | MulBlank
+                | BoolOrError
+                | Formula
+                | Other => {},
         }
     }
     let mut hidden_rows: List[bool] = list.with_capacity(list.len(rows))

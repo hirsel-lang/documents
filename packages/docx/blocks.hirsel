@@ -181,7 +181,7 @@ pub fn text(p: Paragraph, hidden: bool) -> String {
                 Text(part) => string.push(mut out, part),
                 Tab => string.push(mut out, "\t"),
                 Break(_) => string.push(mut out, "\n"),
-                _ => {},
+                Symbol(..) | Mark(..) | TextBox(..) | LeftOut(..) => {},
             }
         }
     }

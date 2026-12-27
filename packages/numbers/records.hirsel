@@ -89,7 +89,7 @@ fn message_info(
                         version_part(mut parts, n)?
                     }
                 },
-                _ => return Error(InvalidHeader),
+                numbers.Fixed32(..) | numbers.Fixed64(..) => return Error(InvalidHeader),
             },
             3 => {
                 let Unsigned(n) = field.value else {

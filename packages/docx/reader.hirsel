@@ -204,7 +204,7 @@ fn entry_name(kind: Kind) -> String {
     match kind {
         Footnotes => "w:footnote",
         Endnotes => "w:endnote",
-        _ => "w:comment",
+        docx.Main | docx.Headers | docx.Footers | docx.Comments => "w:comment",
     }
 }
 
@@ -270,7 +270,7 @@ pub fn read(mut doc: Document, source: Source, choice: Choice) -> Result[Reading
             visited += resolve_notes(mut doc, mut w)?
             list.push(mut stories, core.replace(mut w.story, blank(source, choice, Body)))
         },
-        _ => {
+        docx.Footnotes | docx.Endnotes | docx.Comments => {
             let mut i = 1u64
             while i < t.nodes[0].end {
                 let here = i
@@ -346,7 +346,7 @@ fn resolve_notes(mut doc: Document, mut w: Walk) -> Result[u64, Error] waits {
             Footnote(id) => (Footnotes, string.from(id)),
             Endnote(id) => (Endnotes, string.from(id)),
             Comment(id) => (Comments, string.from(id)),
-            _ => continue,
+            docx.Body | docx.Header | docx.Footer => continue,
         }
         let group = entry_name(kind)
         if !map.contains(doc.notes, group) {

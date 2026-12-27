@@ -87,7 +87,9 @@ fn a_cut_substream_never_ends_normally() -> Result[(), biff.Error] {
             Error(NoStart(at)) => assert(at == 0 && cut < 20),
             Error(Truncated(at)) => assert(at == cut),
             Error(NoEnd(at)) => assert(at == cut),
-            Error(_) => fail("a cut was reported as something else"),
+            Error(
+                biff.Oversized(..) | biff.Short(..) | biff.OldVariant(..),
+            ) => fail("a cut was reported as something else"),
         }
     }
     Ok(())

@@ -279,7 +279,18 @@ pub fn unconfirmed(b: Block, name: String, column: u64) -> String {
         Some(c) => match c.content {
             Calculated(_) => "holds a formula, not an entered weight",
             Literal(Numeric(_)) => "holds a number that the answer leaves out",
-            _ => "holds no number",
+            workbook.Absent
+                | workbook.Blank
+                | workbook.Follower
+                | workbook.Literal(
+                    workbook.Text(..)
+                        | workbook.Numeric(..)
+                        | workbook.Boolean(..)
+                        | workbook.ErrorValue(..)
+                        | workbook.DateTime(..)
+                        | workbook.Duration(..),
+                )
+                | workbook.Calculated(..) => "holds no number",
         },
         None => "was not read",
     }

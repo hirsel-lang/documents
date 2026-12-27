@@ -110,7 +110,10 @@ fn uint(fs: List[Field], number: u32, fallback: u64) -> Result[u64, Error] {
         } else {
             Error(InvalidTable)
         },
-        _ => Error(InvalidTable),
+        None
+            | Some(
+                numbers.Unsigned(..) | numbers.Fixed32(..) | numbers.Fixed64(..) | numbers.Span(..),
+            ) => Error(InvalidTable),
     }
 }
 

@@ -192,7 +192,14 @@ fn read_globals(take stream: Bytes, container: u64, allowed: u64) -> Result[Work
 fn refused(take e: biff.Error) -> Error {
     match e {
         OldVariant(old) => OldVariant(old),
-        other => Records(other),
+        biff.Truncated(..)
+            | biff.Oversized(..)
+            | biff.NoStart(..)
+            | biff.NoEnd(..)
+            | biff.Short(..) => {
+            let other = e;
+            Records(other)
+        },
     }
 }
 

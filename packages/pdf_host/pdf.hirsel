@@ -40,7 +40,7 @@ pub opaque resource type Document {
 fn ended(report: std.exec.Report) -> Result[(), Error] {
     match (report.termination, report.failure) {
         (None, _) => Error(Unconfirmed),
-        (_, Some(e)) => Error(Session(e)),
+        (None | Some(Exited(..) | Signalled(..)), Some(e)) => Error(Session(e)),
         (Some(Exited(0)), None) => Ok(()),
         (Some(exit), None) => Error(Session(Ended(exit))),
     }
@@ -189,7 +189,7 @@ fn hello(
                     Some(Exited(120)) => LauncherArguments,
                     Some(Exited(121)) => IsolationUnavailable,
                     Some(Exited(122)) => HelperStart,
-                    _ => Session(e),
+                    None | Some(Exited(..) | Signalled(..)) => Session(e),
                 },
             )
         },
@@ -293,7 +293,32 @@ fn start(
             Final(Limit(Pages, n, asked))
         },
         Ok(Final(reason)) => Final(reason),
-        Ok(_) => Passing(Protocol),
+        Ok(
+            wire.frames.Opened(..)
+                | wire.frames.Read(..)
+                | wire.frames.Painted(..)
+                | wire.frames.Final(
+                    wire.frames.Damaged
+                        | wire.frames.Protected
+                        | wire.frames.Unsupported
+                        | wire.frames.Forms
+                        | wire.frames.NoPage(..)
+                        | wire.frames.Limit(
+                            wire.frames.InputBytes
+                                | wire.frames.Pages
+                                | wire.frames.VisitedBytes
+                                | wire.frames.TextBytes
+                                | wire.frames.Pixels
+                                | wire.frames.ReplyBytes
+                                | wire.frames.RequestBytes
+                                | wire.frames.Dimension,
+                            _,
+                            _,
+                        )
+                        | wire.frames.Extraction,
+                )
+                | wire.frames.Passing(..),
+        ) => Passing(Protocol),
         Error(err) => err,
     }
     finish(take d)?
@@ -344,7 +369,30 @@ pub fn text(mut doc: Document, page: u32) -> Result[wire.frames.Text, Error] wai
             Error(Final(Limit(TextBytes, n, asked)))
         },
         Final(reason) => Error(Final(reason)),
-        _ => Error(Passing(Protocol)),
+        wire.frames.Opened(..)
+            | wire.frames.Read(wire.frames.Found(..) | wire.frames.Empty | wire.frames.Unmappable)
+            | wire.frames.Painted(..)
+            | wire.frames.Final(
+                wire.frames.Damaged
+                    | wire.frames.Protected
+                    | wire.frames.Unsupported
+                    | wire.frames.Forms
+                    | wire.frames.NoPage(..)
+                    | wire.frames.Limit(
+                        wire.frames.InputBytes
+                            | wire.frames.Pages
+                            | wire.frames.VisitedBytes
+                            | wire.frames.TextBytes
+                            | wire.frames.Pixels
+                            | wire.frames.ReplyBytes
+                            | wire.frames.RequestBytes
+                            | wire.frames.Dimension,
+                        _,
+                        _,
+                    )
+                    | wire.frames.Extraction,
+            )
+            | wire.frames.Passing(..) => Error(Passing(Protocol)),
     }
 }
 
@@ -377,6 +425,8 @@ pub fn render(
             Ok(take rendered)
         },
         Final(reason) => Error(Final(reason)),
-        _ => Error(Passing(Protocol)),
+        wire.frames.Opened(..)
+            | wire.frames.Read(..)
+            | wire.frames.Passing(..) => Error(Passing(Protocol)),
     }
 }

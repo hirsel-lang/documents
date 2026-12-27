@@ -62,7 +62,7 @@ fn told(blocks: List[docx.Block]) -> String {
                             Mark(Footnote(id)) | Mark(Endnote(id)) | Mark(Comment(id)) => {
                                 string.push(mut said, "{\(id)}")
                             },
-                            Mark(_) => {},
+                            Mark(docx.Body | docx.Header | docx.Footer) => {},
                             TextBox(inner) => string.push(mut said, "<\(told(inner))>"),
                             LeftOut(_) => string.push(mut said, "*"),
                         }
@@ -125,7 +125,12 @@ fn whole(s: docx.Story) -> String {
             Alternative => "alternative",
             MissingStyle(id) => "style \(id)",
             Unknown(name) => "unknown \(name)",
-            _ => "other",
+            docx.Embedded
+                | docx.Chart
+                | docx.Equation
+                | docx.Phonetic
+                | docx.MissingList(..)
+                | docx.MissingNote(..) => "other",
         }
         string.push(mut out, " !\(why)")
         if let Some(text) = o.description {

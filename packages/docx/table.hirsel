@@ -173,7 +173,7 @@ fn joins(t: Tree, at: u64, key: String) -> Join {
     }
     match attr(t, i, "w:val") {
         Some("restart") => Restart,
-        _ => Continue,
+        None | Some(..) => Continue,
     }
 }
 
@@ -189,7 +189,7 @@ fn vertical(t: Tree, at: u64, choice: Choice) -> Join {
             return match attr(t, m, key) {
                 Some("rest") => Restart,
                 Some("cont") => Continue,
-                _ => Apart,
+                None | Some(..) => Apart,
             }
         }
     }
@@ -245,13 +245,13 @@ fn cell(
         if n != 0 && line.cells[n - 1].column + line.cells[n - 1].width == left {
             let (top, first) = match line.cells[n - 1].merge {
                 Follower(r, c) => (r, c),
-                _ => (here, line.cells[n - 1].column),
+                docx.Single | docx.Anchor(..) => (here, line.cells[n - 1].column),
             }
             if top == here {
                 let k = cell_from(line.cells, first)
                 line.cells[k].merge = match line.cells[k].merge {
                     Anchor(r, c) => Anchor(r, c + width),
-                    _ => Anchor(1, line.cells[k].width + width),
+                    docx.Single | docx.Follower(..) => Anchor(1, line.cells[k].width + width),
                 }
             }
             merge = Follower(top, first)
@@ -269,7 +269,7 @@ fn cell(
                     let found = out.rows[a.row].cells[a.cell].merge
                     out.rows[a.row].cells[a.cell].merge = match found {
                         Anchor(r, c) => Anchor(r + 1, c),
-                        _ => Anchor(2, width),
+                        docx.Single | docx.Follower(..) => Anchor(2, width),
                     }
                     merge = Follower(a.row, left)
                     anchored = true

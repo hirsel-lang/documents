@@ -32,7 +32,7 @@ fn calls(mut out: String, seen: stock.Seen, count: u64) {
                 Literal(_) | Calculated(_) => {
                     filled += 1
                 },
-                _ => {},
+                workbook.Absent | workbook.Blank | workbook.Follower => {},
             }
         }
         string.push(

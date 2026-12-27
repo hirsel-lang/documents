@@ -228,7 +228,7 @@ fn grow(mut t: Tree, events: List[xml.Event], caps: Limits) -> Result[(), Error]
                     _ => {},
                 }
             },
-            _ => {},
+            xml.Comment(..) | xml.ProcessingInstruction(..) => {},
         }
     }
     Ok(())

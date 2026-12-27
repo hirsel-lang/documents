@@ -98,7 +98,7 @@ fn children(
                     return Error(Invalid(string.from(part)))
                 }
             },
-            _ => {},
+            xml.Comment(..) | xml.ProcessingInstruction(..) => {},
         }
     }
     Ok(())

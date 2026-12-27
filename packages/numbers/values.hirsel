@@ -260,7 +260,7 @@ fn decode_cell(
                     cell.display = shown(v, general)
                 }
             },
-            _ => {},
+            workbook.Absent | workbook.Blank | workbook.Follower => {},
         }
     }
     let size = match cell.display {

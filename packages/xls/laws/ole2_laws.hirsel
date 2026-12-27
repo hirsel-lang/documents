@@ -313,7 +313,19 @@ fn a_stream_length_that_lies_never_reaches_other_bytes() -> Result[(), ole2.Erro
                 }
             },
             Error(ChainEnds(..)) => assert(size > 5120),
-            Error(_) => fail("a wrong length was reported as something else"),
+            Error(
+                ole2.NotCompound
+                    | ole2.Truncated(..)
+                    | ole2.BadHeader(..)
+                    | ole2.SectorRange(..)
+                    | ole2.SharedSector(..)
+                    | ole2.FreeSector(..)
+                    | ole2.ChainLoop(..)
+                    | ole2.BadEntry(..)
+                    | ole2.EntryLoop(..)
+                    | ole2.NotAStream
+                    | ole2.Limit(..),
+            ) => fail("a wrong length was reported as something else"),
         }
         assert(read_named(input, "Notes")? == pattern(2, 4608))
     }

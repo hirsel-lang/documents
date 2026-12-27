@@ -606,6 +606,7 @@ fn inline(s: Input, mut w: Walk, at: u64, around: Around, mut out: List[Run]) ->
             "w:hyperlink" => {
                 let target = match linked(t, s.rels, here, "r:id") {
                     Some(Part(part, None)) => Part(take part, owned(t, here, "w:anchor")),
+                    Some(Part(part, Some(anchor))) => Part(take part, Some(take anchor)),
                     Some(External(uri)) => External(
                         match attr(t, here, "w:anchor") {
                             Some(anchor) => {
@@ -615,7 +616,8 @@ fn inline(s: Input, mut w: Walk, at: u64, around: Around, mut out: List[Run]) ->
                             None => take uri,
                         },
                     ),
-                    Some(take found) => take found,
+                    Some(Bookmark(name)) => Bookmark(name),
+                    Some(Unresolved(id)) => Unresolved(id),
                     None => {
                         let Some(take anchor) = owned(t, here, "w:anchor") else {
                             inline(s, mut w, here, around, mut out)?
@@ -759,7 +761,11 @@ fn say(mut w: Walk, mut r: Run, take piece: Piece) {
         match piece {
             Text(part) => string.push(mut w.story.fields[n].instruction, part),
             Tab => string.push(mut w.story.fields[n].instruction, "\t"),
-            _ => {},
+            docx.Break(..)
+                | docx.Symbol(..)
+                | docx.Mark(..)
+                | docx.TextBox(..)
+                | docx.LeftOut(..) => {},
         }
         return
     }
@@ -958,7 +964,7 @@ fn field_mark(s: Input, mut w: Walk, at: u64) -> Result[(), Error] {
             let _ = list.pop(mut w.fields)
             Ok(())
         },
-        _ => Error(Invalid(string.from(t.part), at)),
+        None | Some(..) => Error(Invalid(string.from(t.part), at)),
     }
 }
 

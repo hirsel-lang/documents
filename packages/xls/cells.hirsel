@@ -193,7 +193,18 @@ fn displayed(
         Calculated(
             workbook.Formula(cache: Cached(value), ..),
         ) => shown(mut compiled, value, cell.style, dates),
-        _ => Unformatted,
+        workbook.Absent
+            | workbook.Blank
+            | workbook.Follower
+            | workbook.Literal(..)
+            | workbook.Calculated(
+                Formula(
+                    text: _,
+                    tokens: _,
+                    shared_index: _,
+                    cache: workbook.Missing | workbook.CachedBlank | workbook.Cached(..),
+                ),
+            ) => Unformatted,
     }
 }
 
@@ -404,7 +415,16 @@ fn content_of(
                     Literal(ErrorValue(error_name(value)))
                 }
             },
-            _ => Calculated(formula(book, l, mut out, mut b, slot)?),
+            layout.Formula
+                | layout.FormulaText
+                | layout.SharedFormula
+                | layout.ArrayFormula
+                | layout.DataTable
+                | layout.Row
+                | layout.Columns
+                | layout.DefaultRow
+                | layout.Merges
+                | layout.Other => Calculated(formula(book, l, mut out, mut b, slot)?),
         },
     )
 }
