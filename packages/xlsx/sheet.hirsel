@@ -233,7 +233,10 @@ fn start_cell(mut s: Scan, node: xml.Element) -> Result[(), Error] {
     s.pending = empty()
     s.pending.active = true
     s.pending.at = at
-    s.pending.original = take original
+    s.pending.original = match original {
+        Some(label) => Some(string.from(label)),
+        None => None,
+    }
     s.pending.kind = field(node, "t", "n")
     if let Some(raw) = attr(node, "s") {
         if raw != "" {
@@ -286,7 +289,7 @@ fn capture(mut s: Scan, path: String, event: xml.Event, idx: Index, cap: u64) ->
             let i = offset(s.result.region, s.pending.at)
             let data = content(s.pending, idx, mut s.used, cap)?
             let fmt = style(idx, s.pending.style, mut s.used, cap)?
-            s.result.cells[i].original_a1 = clone(s.pending.original)
+            s.result.cells[i].original_a1 = replace(mut s.pending.original, None)
             s.result.cells[i].content = take data
             s.result.cells[i].style = take fmt
             s.pending.active = false

@@ -6,18 +6,18 @@ const REL: String = "http://schemas.openxmlformats.org/officeDocument/2006/relat
 
 const STRICT_REL: String = "http://purl.oclc.org/ooxml/officeDocument/relationships"
 
-fn attr(node: xml.Element, key: String) -> Option[String] {
+fn attr(node: xml.Element, key: String) -> Option[View[String]] in node {
     for a in node.attributes {
         if a.name.namespace_uri == "" && a.name.local == key {
-            return Some(string.from(a.value))
+            return Some(view a.value)
         }
     }
     None
 }
 
 fn field(node: xml.Element, key: String, fallback: String) -> String {
-    if let Some(take s) = attr(node, key) {
-        return take s
+    if let Some(s) = attr(node, key) {
+        return string.from(s)
     }
     string.from(fallback)
 }

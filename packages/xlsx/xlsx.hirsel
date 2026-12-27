@@ -198,14 +198,14 @@ fn style_event(mut idx: Index, path: String, event: xml.Event, cap: u64) -> Resu
     if let Start(node) = event {
         if path == "/styleSheet/numFmts/numFmt" {
             let id = number(field(node, "numFmtId", ""))?
-            let Some(take code) = attr(node, "formatCode") else {
+            let Some(code) = attr(node, "formatCode") else {
                 return Error(Invalid("format code"))
             }
             if map.contains(idx.codes, id) {
                 return Error(Invalid("duplicate format"))
             }
             charge(mut idx.bytes, 32 + string.byte_len(code), cap, "index_bytes")?
-            map.insert(mut idx.codes, id, take code)
+            map.insert(mut idx.codes, id, string.from(code))
         }
         if path == "/styleSheet/cellXfs/xf" {
             charge(mut idx.bytes, 8, cap, "index_bytes")?
@@ -289,12 +289,12 @@ fn strings(
             if let End(_) = event {
                 if path == "/sst/si/t" || path == "/sst/si/r/t" {
                     append_text(mut current, run)?
-                    run = string.new()
+                    string.clear(mut run)
                 }
                 if path == "/sst/si" {
                     charge(mut idx.bytes, 24, caps.index_bytes, "index_bytes")?
                     list.push(mut idx.strings, string.from(current))
-                    current = string.new()
+                    string.clear(mut current)
                 }
             }
             Ok(())
