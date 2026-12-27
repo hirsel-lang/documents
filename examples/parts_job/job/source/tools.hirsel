@@ -76,7 +76,10 @@ pub fn strict[T: codec](schema: String, text: String, limit: u64) -> Result[T, R
         Ok(take value) => Ok(take value),
         Error(Input(_, take path, _)) => Error(Arguments(path: take path, reason: "not accepted")),
         Error(
-            _,
+            std.json.Schema(..)
+                | std.json.CodecFormat(..)
+                | std.json.LengthOverflow
+                | std.json.Capacity(..),
         ) => Error(OverBudget(name: "arguments", allowed: limit, asked: string.byte_len(text))),
     }
 }
@@ -169,7 +172,7 @@ pub fn refusal_text(r: Refusal) -> String {
             std.json.builder_field_u64(mut out, "asked", asked)
         },
         Declined(reason) => std.json.builder_field_str(mut out, "reason", reason),
-        _ => {},
+        NotJson | EmptyCrop | EmptyRange | Unreadable(..) => {},
     }
     std.json.end_object(mut out)
     std.json.finish_builder(take out)

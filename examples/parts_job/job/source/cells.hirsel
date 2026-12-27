@@ -74,7 +74,12 @@ fn plain(v: workbook.Value) -> Option[String] {
             },
         ),
         ErrorValue(code) => Some(string.from(code)),
-        _ => None,
+        workbook.Text(..)
+            | workbook.Numeric(workbook.Lexeme(..) | workbook.Encoded(..))
+            | workbook.Boolean(..)
+            | workbook.ErrorValue(..)
+            | workbook.DateTime(..)
+            | workbook.Duration(..) => None,
     }
 }
 
@@ -97,9 +102,9 @@ fn put_display(mut out: std.json.Builder, c: workbook.Cell) {
         Literal(v) => plain(v),
         Calculated(f) => match f.cache {
             Cached(v) => plain(v),
-            _ => None,
+            workbook.Missing | workbook.CachedBlank => None,
         },
-        _ => None,
+        workbook.Absent | workbook.Blank | workbook.Follower => None,
     }
     if same == Some(string.from(shown)) {
         return

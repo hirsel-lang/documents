@@ -38,7 +38,7 @@ fn readers_of(mut out: String, j: job.Job, turns: List[turn.Turn]) {
             let id = view calls[i].id
             let said = match t.done[i].answer {
                 Refused(why) => "refused as \(tools.code(why))",
-                _ => "answered",
+                turn.Picture(..) | turn.Block(..) => "answered",
             }
             let by = match t.done[i].by {
                 Some(name) => string.from(name),
@@ -70,7 +70,7 @@ fn receipt(r: llm.turns.Receipt) -> String {
             }
             "\(i) tokens in\(read)\(written), \(o) out"
         },
-        _ => "no usage",
+        (None | Some(..), None | Some(..)) => "no usage",
     }
     "\(stop), \(id), \(used)"
 }

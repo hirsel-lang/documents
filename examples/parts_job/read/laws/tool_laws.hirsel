@@ -55,7 +55,7 @@ fn arguments_are_checked_before_a_reader_starts(
         result.unwrap(advance(j, mut r, [], mut t, always))
         let got = match t.done[0].answer {
             Refused(why) => named(why),
-            _ => "ok",
+            parts.turn.Picture(..) | parts.turn.Block(..) => "ok",
         }
         assert(got == want, "\(name) \(input): \(got)")
         assert((r.context.reads == 1) == (want == "ok"), "\(name) \(input): readers started")
@@ -92,7 +92,16 @@ fn arguments_are_checked_before_a_reader_starts(
 fn named(why: parts.tools.Refusal) -> String {
     match why {
         Arguments(path: path, ..) => string.from(path),
-        _ => parts.tools.code(why),
+        parts.tools.NotJson
+            | parts.tools.UnknownTool(..)
+            | parts.tools.UnknownSource(..)
+            | parts.tools.WrongSource(..)
+            | parts.tools.MissingPage(..)
+            | parts.tools.EmptyCrop
+            | parts.tools.EmptyRange
+            | parts.tools.OverBudget(..)
+            | parts.tools.Declined(..)
+            | parts.tools.Unreadable(..) => parts.tools.code(why),
     }
 }
 

@@ -38,7 +38,7 @@ pub fn call[T: codec](mut l: Line, name: String, take input: Bytes) -> Option[T]
     say(l, Call(name: string.from(name), input: take input))
     match next(mut l) {
         Some(Answer(b)) => wire.value(b),
-        _ => None,
+        None | Some(wire.Do(..) | wire.Answer(..) | wire.Lost) => None,
     }
 }
 
@@ -134,7 +134,17 @@ fn assembled(
             Receipt(r) => {
                 said = Some(clone(r))
             },
-            _ => {},
+            llm.TextDelta(..)
+                | llm.ThinkingDelta(..)
+                | llm.RefusalDelta(..)
+                | llm.RedactedThinking(..)
+                | Seal(..)
+                | llm.ReasoningItem(..)
+                | llm.ToolCallStart(..)
+                | llm.ToolCallDelta(..)
+                | llm.ToolCallEnd(..)
+                | llm.SyntheticCall(..)
+                | llm.Done(..) => {},
         }
         good = good && result.is_ok(llm.push(mut a, e))
     }
@@ -152,7 +162,7 @@ fn assembled(
         } else {
             None
         },
-        _ => None,
+        (None | Some(..), None | Some(..)) => None,
     }
     Error(parts.turn.Unread(whole, paid: take paid))
 }
@@ -186,7 +196,12 @@ fn blocked(p: llm.turns.Recovery) -> String {
         Reconcile(_) => "reconcile",
         ShowPartial => "interrupted",
         Unusable => "unusable",
-        _ => "blocked",
+        llm.turns.Prepare
+            | llm.turns.RepeatRead
+            | llm.turns.ObserveLocal
+            | llm.turns.Resolve
+            | llm.turns.Reuse
+            | llm.turns.Stopped => "blocked",
     }
 }
 
@@ -242,7 +257,7 @@ fn step[E](
         Ok(None) => {},
         Error(Turn(Blocked(plan))) => return blocked(plan),
         Error(Turn(Reader(Passing(why)))) => return "failed: \(why)",
-        Error(Turn(_)) => return "failed",
+        Error(Turn(parts.turn.ReaderDisagrees | parts.turn.Record(..))) => return "failed",
         Error(Kept(_)) => fail("the answer was not kept"),
     }
     match result.unwrap(parts.state.ask(mut d, mut s)) {
@@ -276,7 +291,15 @@ fn intake[E](
         match parts.job.bind(mut j, mut r, clone(content), clone(sheet)) {
             Ok(_) => {},
             Error(Reader(Passing(why))) => return Error(clone(why)),
-            Error(_) => fail("a file was refused"),
+            Error(
+                parts.job.TooManyFiles
+                    | parts.job.FileTooLarge
+                    | parts.job.JobTooLarge
+                    | parts.job.TooManyPages
+                    | parts.job.UnknownFormat
+                    | parts.job.UnknownSheet
+                    | parts.job.Unreadable(..),
+            ) => fail("a file was refused"),
         }
     }
     let prompt: Option[String] = call(mut r.context.line, "prompt", list.new())

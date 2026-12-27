@@ -231,7 +231,21 @@ pub fn plan(
                 Some(Return(take value))
             },
             Pending => None,
-            _ => Some(Reconcile),
+            effect.Pending
+                | effect.Parked(..)
+                | effect.Finished(
+                    runner.triggers.BusinessError(..)
+                        | runner.triggers.Returned(..)
+                        | runner.triggers.Raised(..)
+                        | runner.triggers.OutOfTime(..)
+                        | runner.triggers.OutOfBytes(..)
+                        | runner.triggers.Gone
+                        | runner.triggers.Cancelled
+                        | runner.triggers.Cap
+                        | runner.triggers.ReplyMax(..),
+                )
+                | effect.Inherited
+                | effect.Unknown => Some(Reconcile),
         },
     )
 }

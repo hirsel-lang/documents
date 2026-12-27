@@ -107,7 +107,7 @@ fn kind(content: Bytes) -> Option[Kind] {
 fn page_count(f: Facts) -> u64 {
     match f {
         Pages(pages) => list.len(pages),
-        _ => 1,
+        Picture(..) | Sheets(..) => 1,
     }
 }
 

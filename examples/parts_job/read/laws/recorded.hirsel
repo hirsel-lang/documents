@@ -152,7 +152,7 @@ fn canonical(s: String) -> String {
 fn refused(a: parts.turn.Answer, want: parts.tools.Refusal) -> bool {
     match a {
         Refused(got) => got == want,
-        _ => false,
+        parts.turn.Picture(..) | parts.turn.Block(..) => false,
     }
 }
 

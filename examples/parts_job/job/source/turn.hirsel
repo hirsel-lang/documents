@@ -251,7 +251,15 @@ pub fn phase(t: Turn) -> Phase {
         Decide(_) => Open,
         Run(_, _) => Open,
         Settle(Tool(_, _, _, _, _)) => Open,
-        _ => Waiting,
+        llm.turns.Send(..)
+            | llm.turns.Decide(..)
+            | llm.turns.Run(..)
+            | llm.turns.Settle(llm.turns.Model(..) | llm.turns.Tool(..))
+            | llm.turns.Ask(..)
+            | llm.turns.Done(..)
+            | llm.turns.Partial(..)
+            | llm.turns.Cancelled
+            | llm.turns.Unusable(..) => Waiting,
     }
 }
 
@@ -316,7 +324,7 @@ pub fn text(d: Done) -> String {
 fn reply_bytes(d: Done) -> u64 {
     let image = match d.answer {
         Picture(shot) => encoded_bytes(list.len(shot.jpeg)),
-        _ => 0,
+        Block(..) | Refused(..) => 0,
     }
     image + string.byte_len(text(d))
 }
@@ -413,7 +421,8 @@ fn render[C](
     }
     let got = match source.facts {
         Pages(_) => (r.render_page)(mut r.context, source.content, page, crop, j.output),
-        _ => (r.render_photo)(mut r.context, source.content, crop, j.output),
+        job.Picture(..)
+            | job.Sheets(..) => (r.render_photo)(mut r.context, source.content, crop, j.output),
     }
     let readers.Answer(by: take by, got: take got) = got ?=> Reader
     match take got {
@@ -519,7 +528,14 @@ pub fn decide(
                 ?=> Record
             claimed(first_open(t))
         },
-        take other => claimed(Some(take other)),
+        Run(_, take key) => take key,
+        Settle(take key) => take key,
+        Send(_)
+            | Ask(..)
+            | Done(_)
+            | Partial(_)
+            | Cancelled
+            | Unusable(..) => fail("a decided call has a key"),
     }
     let today = llm.turns.Current(
         repeat: true,
@@ -533,7 +549,14 @@ pub fn decide(
             llm.turns.apply_at(mut t.state, generation, Started(take paid)) ?=> Record
         },
         RepeatRead => {},
-        take no => return Error(Blocked(take no)),
+        Reconcile(take id) => return Error(Blocked(Reconcile(take id))),
+        ObserveLocal => return Error(Blocked(ObserveLocal)),
+        UnknownDelivery => return Error(Blocked(UnknownDelivery)),
+        Resolve => return Error(Blocked(Resolve)),
+        Reuse => return Error(Blocked(Reuse)),
+        ShowPartial => return Error(Blocked(ShowPartial)),
+        Stopped => return Error(Blocked(Stopped)),
+        Unusable => return Error(Blocked(Unusable)),
     }
     Ok(true)
 }
@@ -542,7 +565,18 @@ fn claimed(take open: Option[llm.turns.Action]) -> llm.turns.Key {
     match take open {
         Some(Run(_, take key)) => take key,
         Some(Settle(take key)) => take key,
-        _ => fail("a decided call has a key"),
+        None
+            | Some(
+                llm.turns.Send(..)
+                    | llm.turns.Decide(..)
+                    | llm.turns.Run(..)
+                    | llm.turns.Settle(..)
+                    | llm.turns.Ask(..)
+                    | llm.turns.Done(..)
+                    | llm.turns.Partial(..)
+                    | llm.turns.Cancelled
+                    | llm.turns.Unusable(..),
+            ) => fail("a decided call has a key"),
     }
 }
 
@@ -575,7 +609,7 @@ pub fn run[C](
     }
     let failed = match done.answer {
         Refused(_) => true,
-        _ => false,
+        Picture(..) | Block(..) => false,
     }
     let told = llm.turns.Outcome(
         call_id: clone(call.id),

@@ -121,7 +121,7 @@ fn commit[E: inert, R](
             let store.Undone(value: take why, ..) = take undone
             Error(take why)
         },
-        _ => Error(Stopped),
+        store.Failed(..) | store.Refused(..) | store.Stopped(..) => Error(Stopped),
     }
 }
 
@@ -293,7 +293,7 @@ fn place(mut s: State, take t: turn.Turn) {
         Last => {
             s.last = Some(take t)
         },
-        _ => {
+        turn.Waiting | turn.Open | turn.Ended => {
             s.open = Some(take t)
         },
     }
@@ -359,7 +359,17 @@ fn wished(
         Ok(Some(id)) => Ok(Ok(id)),
         Ok(None) => Ok(Error(Conflict)),
         Error(Store(take why)) => Error(Store(take why)),
-        Error(_) => Error(Damaged("the effect record refuses it")),
+        Error(
+            runner.triggers.StaleAttempt
+                | runner.triggers.MissingEntry
+                | runner.triggers.AlreadyTriggerable
+                | runner.triggers.AttemptLimit
+                | runner.triggers.IndexLimit
+                | runner.triggers.NotHeld
+                | runner.triggers.CancelRequested
+                | runner.triggers.NotDue
+                | runner.triggers.WrongDiscipline,
+        ) => Error(Damaged("the effect record refuses it")),
     }
 }
 
@@ -487,7 +497,7 @@ pub fn work[C](
     }
     let file = match t.done[at].answer {
         Picture(shot) => Some(clone(shot.jpeg)),
-        _ => None,
+        turn.Block(..) | turn.Refused(..) => None,
     }
     let row = answer_row(t.done[at])
     if !(keep(mut d, s.generation, n, t, Some((at, take row)), file) ?=> Kept) {
@@ -561,7 +571,15 @@ pub fn ask(mut d: Disk, mut s: State) -> Result[Asking, Error] waits {
             Ok(Send(take whole))
         },
         Ok(Reconcile(Some(take id))) => Ok(Poll(take id)),
-        Ok(take plan) => Ok(Blocked(take plan, turn.bills(t))),
+        Ok(Reconcile(None)) => Ok(Blocked(Reconcile(None), turn.bills(t))),
+        Ok(RepeatRead) => Ok(Blocked(RepeatRead, turn.bills(t))),
+        Ok(ObserveLocal) => Ok(Blocked(ObserveLocal, turn.bills(t))),
+        Ok(UnknownDelivery) => Ok(Blocked(UnknownDelivery, turn.bills(t))),
+        Ok(Resolve) => Ok(Blocked(Resolve, turn.bills(t))),
+        Ok(Reuse) => Ok(Blocked(Reuse, turn.bills(t))),
+        Ok(ShowPartial) => Ok(Blocked(ShowPartial, turn.bills(t))),
+        Ok(Stopped) => Ok(Blocked(Stopped, turn.bills(t))),
+        Ok(Unusable) => Ok(Blocked(Unusable, turn.bills(t))),
         Error(take why) => Ok(Differs(take why)),
     }
 }

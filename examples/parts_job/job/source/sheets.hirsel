@@ -4,11 +4,18 @@ fn final(e: xlsx.Error) -> readers.Final {
     match e {
         // Its cells may exist; this reader can't read them.
         OutOfRange(NotWorksheet(_)) => Unsupported("not a worksheet"),
-        OutOfRange(_) => OutOfRange,
+        OutOfRange(MissingSheet | ReversedArea | OutsideGrid) => OutOfRange,
         Xml(_, why) => match why {
             ByteLimit | DepthLimit | AttributeLimit | NameLimit | StepLimit => TooLarge,
             UnsupportedEncoding => Unsupported("encoding"),
-            _ => Damaged,
+            Syntax
+                | BadEncoding
+                | BadCharacter
+                | BadNamespace
+                | UnknownEntity
+                | DtdForbidden
+                | Resources(..)
+                | ParserFailed => Damaged,
         },
         Unsupported(what) => Unsupported(string.from(what)),
         Limit(name, allowed, asked) => OverLimit(name: string.from(name), allowed, asked),
@@ -16,14 +23,30 @@ fn final(e: xlsx.Error) -> readers.Final {
         Archive(why) => match why {
             Unsupported => Unsupported("archive"),
             Truncated | Invalid | Missing | UnsafePath | UnsafeLink | Checksum | Overlap => Damaged,
-            _ => TooLarge,
+            NameConflict(..)
+                | InputLimit
+                | EntryLimit
+                | TotalLimit
+                | CountLimit
+                | RatioLimit
+                | DepthLimit
+                | StepLimit
+                | WindowLimit => TooLarge,
         },
         Package(Archive(why)) => match why {
             Unsupported => Unsupported("archive"),
             Truncated | Invalid | Missing | UnsafePath | UnsafeLink | Checksum | Overlap => Damaged,
-            _ => TooLarge,
+            NameConflict(..)
+                | InputLimit
+                | EntryLimit
+                | TotalLimit
+                | CountLimit
+                | RatioLimit
+                | DepthLimit
+                | StepLimit
+                | WindowLimit => TooLarge,
         },
-        _ => Damaged,
+        Package(Xml(..) | Invalid(_) | Duplicate(_) | UnsafeTarget(_)) | Invalid(_) => Damaged,
     }
 }
 
