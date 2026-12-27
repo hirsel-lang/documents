@@ -20,7 +20,7 @@ fn refusal(e: numbers.Error) -> Exit {
         InvalidTable => 24,
         UnknownCell(_, _, _, _) => 25,
         Limit(_, _, _) => 26,
-        _ => 27,
+        numbers.NoTable(..) | numbers.InvalidRegion | numbers.OutOfRange(..) => 27,
     }
     Exit(status: code)
 }

@@ -20,15 +20,68 @@ fn refusal(err: Stderr, failure: xlsx.Error) -> Exit waits {
         Limit(name, _, _) => "limit \(name)",
         Package(MetadataLimit(_, _)) => "limit xml_caps.max_bytes (metadata)",
         Package(Xml(_, StepLimit)) => "limit xml_caps.max_steps (metadata)",
-        Package(_) => "package",
+        Package(
+            Archive(..)
+                | Xml(
+                    _,
+                    Syntax
+                        | BadEncoding
+                        | UnsupportedEncoding
+                        | BadCharacter
+                        | BadNamespace
+                        | UnknownEntity
+                        | DtdForbidden
+                        | ByteLimit
+                        | DepthLimit
+                        | AttributeLimit
+                        | NameLimit
+                        | StepLimit
+                        | Resources(..)
+                        | ParserFailed,
+                )
+                | Invalid(..)
+                | Duplicate(..)
+                | UnsafeTarget(..)
+                | MetadataLimit(..),
+        ) => "package",
         Archive(EntryLimit) => "limit archive_caps.entry_bytes",
         Archive(TotalLimit) => "limit archive_caps.total_bytes",
         Archive(StepLimit) => "limit archive_caps.steps",
-        Archive(_) => "archive",
+        Archive(
+            Truncated
+                | Invalid
+                | Missing
+                | NameConflict(..)
+                | Unsupported
+                | UnsafePath
+                | UnsafeLink
+                | Checksum
+                | Overlap
+                | InputLimit
+                | CountLimit
+                | RatioLimit
+                | DepthLimit
+                | WindowLimit,
+        ) => "archive",
         Xml(part, StepLimit) => "limit xml_caps.max_steps \(part)",
-        Xml(part, _) => "xml \(part)",
+        Xml(
+            part,
+            Syntax
+                | BadEncoding
+                | UnsupportedEncoding
+                | BadCharacter
+                | BadNamespace
+                | UnknownEntity
+                | DtdForbidden
+                | ByteLimit
+                | DepthLimit
+                | AttributeLimit
+                | NameLimit
+                | Resources(..)
+                | ParserFailed,
+        ) => "xml \(part)",
         OutOfRange(NotWorksheet(_)) => "not a worksheet",
-        OutOfRange(_) => "range",
+        OutOfRange(xlsx.MissingSheet | xlsx.ReversedArea | xlsx.OutsideGrid) => "range",
     }
     let _ = stderr.write(err, "\(reason)\n")
     Exit(status: 3u8)

@@ -27,7 +27,7 @@ fn show(mut out: String, v: workbook.Value) {
             },
         ),
         ErrorValue(e) => string.push(mut out, "e\t\(e)"),
-        _ => fail("this package has no such value"),
+        workbook.DateTime(..) | workbook.Duration(..) => fail("this package has no such value"),
     }
 }
 
@@ -36,9 +36,9 @@ fn emit(mut out: String, sheet: u64, cell: workbook.Cell) {
         Literal(v) => v,
         Calculated(f) => match f.cache {
             Cached(v) => v,
-            _ => return,
+            workbook.Missing | workbook.CachedBlank => return,
         },
-        _ => return,
+        workbook.Absent | workbook.Blank | workbook.Follower => return,
     }
     string.push(mut out, "\(sheet)\t\(cell.address.row)\t\(cell.address.column)\t")
     show(mut out, value)
@@ -76,7 +76,22 @@ fn whole(
     for sheet in 0u64 .. list.len(xls.sheets(book)) {
         let extent = match xls.extent(mut book, sheet) {
             Error(NoCells(..)) => continue,
-            Error(_) => return Error(Exit(status: 3)),
+            Error(
+                xls.Container(..)
+                    | xls.Records(..)
+                    | xls.OldVariant(..)
+                    | xls.Encrypted
+                    | xls.NoWorkbook
+                    | xls.BadName(..)
+                    | xls.SheetLimit(..)
+                    | xls.NoSheet(..)
+                    | xls.Region(..)
+                    | xls.OutsideGrid
+                    | xls.TextLimit(..)
+                    | xls.NoString(..)
+                    | xls.BadCell(..)
+                    | xls.BadMerge(..),
+            ) => return Error(Exit(status: 3)),
             Ok(e) => e,
         }
         work.visited += extent.visited

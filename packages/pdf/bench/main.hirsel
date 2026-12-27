@@ -57,7 +57,30 @@ fn replay(mut c: std.cursor.Cursor, mapping: bool) -> u64 {
             Read(Empty) => assert(i == 2),
             Final(NoPage(3, 2)) => assert(i == 3),
             Final(Limit(TextBytes, 7, 8)) => assert(i == 4),
-            _ => fail("unexpected reply"),
+            pdf.frames.Opened(..)
+                | pdf.frames.Read(..)
+                | pdf.frames.Painted(..)
+                | pdf.frames.Final(
+                    pdf.frames.Damaged
+                        | pdf.frames.Protected
+                        | pdf.frames.Unsupported
+                        | pdf.frames.Forms
+                        | pdf.frames.NoPage(..)
+                        | pdf.frames.Limit(
+                            pdf.frames.InputBytes
+                                | pdf.frames.Pages
+                                | pdf.frames.VisitedBytes
+                                | pdf.frames.TextBytes
+                                | pdf.frames.Pixels
+                                | pdf.frames.ReplyBytes
+                                | pdf.frames.RequestBytes
+                                | pdf.frames.Dimension,
+                            _,
+                            _,
+                        )
+                        | pdf.frames.Extraction,
+                )
+                | pdf.frames.Passing(..) => fail("unexpected reply"),
         }
     }
     visited
