@@ -50,13 +50,17 @@ The first read streams the entire worksheet and verifies its size, checksum
 and XML before exposing any cells. It retains merge and column ranges and
 whether rows were strictly ascending. On this same immutable directory,
 later reads of an ordered sheet can stop after the last requested row.
+Such a read keeps its place, and a next read of rows further down the same
+sheet continues from there instead of from the top.
 Unordered sheets require a complete scan. An exact repeat of the last
 successful selection returns owned cells without reading a member.
 
 `xlsx.visited(book)` counts expanded member bytes from open and subsequent
 reads. `selection.visited` is the increase for that read, including the rest
-of the final delivered chunk. ZIP reserves the entire member on each scan,
-including a prefix. It charges repeated reads against the same archive budget.
+of the final delivered chunk. It is zero when the events kept with that place
+cover the selection, and no scan is made. ZIP reserves the entire member on
+each scan, including a prefix. It charges repeated reads against the same
+archive budget.
 
 `Limit(name, allowed, asked)` reports reader limits. The smaller of the two
 cell limits applies before allocation and before cache lookup. `text_bytes`

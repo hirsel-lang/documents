@@ -29,11 +29,19 @@ type Metadata {
     bytes: u64
 }
 
+/// Where the last read of an ordered sheet stopped, after `row` and before any later row.
+type Held {
+    sheet: u64,
+    row: u64,
+    place: Place
+}
+
 type Scan {
     meta: Metadata,
     verified: bool,
     prefix: bool,
     row: u64,
+    left: u64,
     column: u64,
     pending: Pending,
     used: u64,
@@ -433,6 +441,7 @@ fn selection(
         verified: false,
         prefix: false,
         row: 0,
+        left: 0,
         column: 0,
         pending: empty(),
         used: 0,
@@ -564,8 +573,20 @@ pub fn read(
         s.verified = true
         s.prefix = meta.ordered
     }
+    let mut place: Option[Place] = None
+    if let Some(take held) = replace(mut book.held, None) {
+        if s.prefix && held.sheet == sheet && held.row < area.first.row {
+            s.data = true
+            s.row = held.row
+            let Held(place: take at, ..) = take held
+            place = Some(take at)
+        }
+    }
     let before = book.scanned
-    scan_sheet(mut book.dir, mut book.scanned, book.index, book.caps, sheet, mut s)?
+    scan_sheet(mut book.dir, mut book.scanned, book.index, book.caps, sheet, mut s, mut place)?
+    if let Some(take at) = place {
+        book.held = Some(Held(sheet: sheet, row: s.left, place: take at))
+    }
     if !s.verified {
         book.index.bytes = s.meta.bytes
         map.insert(mut book.metadata, sheet, clone(s.meta))
@@ -595,6 +616,7 @@ fn scan_sheet(
     caps: Limits,
     sheet: u64,
     mut s: Scan,
+    mut place: Option[Place],
 ) -> Result[(), Error] waits {
     scan_until(
         mut dir,
@@ -602,10 +624,13 @@ fn scan_sheet(
         caps.xml_caps,
         "worksheet",
         mut scanned,
+        mut place,
         scoped fn(path: String, event: xml.Event) -> Result[bool, Error] {
+            let prior = s.row
             sheet_event(mut s, path, event, idx, caps)?
             // Only a complete, verified scan of this immutable member enables a prefix.
             if s.prefix {
+                s.left = prior
                 if let Start(_) = event {
                     if path == "/worksheet/sheetData/row" && s.row > s.result.region.last.row {
                         return Ok(true)

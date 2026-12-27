@@ -620,3 +620,57 @@ fn independent_part_limits() -> Result[(), ()] waits {
     assert(value.visited == n)
     Ok(())
 }
+
+/// Row `r` is missing when `r % 7 == 3`, and only the row after a gap states its number.
+@test
+fn successive_windows_keep_their_rows() -> Result[(), ()] waits {
+    let mut rows = "<sheetData>"
+    for r in 1u64 .. 4001 {
+        if r % 7 != 3 {
+            let label = if r % 7 == 4 {
+                " r='\(r)'"
+            } else {
+                ""
+            }
+            string.push(mut rows, "<row\(label)><c><v>\(r * 10)</v></c></row>")
+        }
+    }
+    string.push(mut rows, "</sheetData>")
+    let mut b = book(rows)
+    let mut top = 1u64
+    let mut turn = 0u64
+    while top < 4010 {
+        // Every ninth read goes back to the start, and every eleventh to the empty sheet.
+        let back = turn % 9 == 8
+        let sheet = if turn % 11 == 10 {
+            1u64
+        } else {
+            0
+        }
+        let first = if back {
+            2
+        } else {
+            top
+        }
+        let last = first + turn % 5 * 9
+        let found = result.unwrap(xlsx.read(mut b, sheet, area("A\(first):A\(last)"), 100))
+        for i in 0 .. list.len(found.cells) {
+            let r = first + i
+            if sheet == 1 || r % 7 == 3 || r > 4000 {
+                let Absent = found.cells[i].content else {
+                    fail("a cell in a gap")
+                }
+            } else {
+                let Literal(Numeric(Lexeme(raw))) = found.cells[i].content else {
+                    fail("a lost cell")
+                }
+                assert(raw == "\(r * 10)")
+            }
+        }
+        if !back && sheet == 0 {
+            top = last + 1 + turn % 3
+        }
+        turn += 1
+    }
+    Ok(())
+}
