@@ -12,7 +12,7 @@ HIRSEL ?= hirsel
 HIRSELFLAGS ?= --locked
 # An installed launcher to use. By default the toolchain's, or one built from the pinned sources.
 HIRSEL_CONFINE ?=
-HIRSEL_REVISION := 58019dfa07e16e5c2bba7b04ccdf2484c0996c47
+HIRSEL_REVISION := e53f109959f56bf63b107b903ac2c7a58beebdcf
 CODECS_REVISION := 75632c213cea623c366c6b22b9dfd651f9572ffd
 HEIC ?=
 
@@ -57,12 +57,11 @@ $(out)/launcher/hirsel-confine:
 	    from='the source of Hirsel at $(HIRSEL_REVISION)'
 	    git clone -q --filter=blob:none --no-checkout https://github.com/hirsel-lang/hirsel.git $(out)/hirsel
 	    cd $(out)/hirsel
-	    git sparse-checkout set --cone runtime compiler core tools
+	    git sparse-checkout set --cone runtime compiler core tools docs config proofs tools/toolchain-dist/images
 	    git checkout -q --detach $(HIRSEL_REVISION)
-	    make -sf runtime/tests/Makefile HIRSEL="$$hirsel"
-	    target/runtime-tools/host target/runtime-tools/driver confine-launcher runtime \
-	        target/runtime-tools/rt-build target/confine ""
-	    found=$$PWD/target/confine/linux-x86_64/hirsel-confine
+	    seed_kit=$$(dirname "$$hirsel")
+	    HIRSEL_BIN="$$hirsel" tools/compiler-cycle programs "$$seed_kit" linux-x86_64 target/confine hirsel-confine
+	    found=$$PWD/target/confine/hirsel-confine
 	fi
 	echo "$$found, from $$from" > $(@D)/origin
 	install -m 555 "$$found" $@
