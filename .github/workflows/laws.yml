@@ -46,7 +46,7 @@ jobs:
         packages/workbook
         packages/xls
         packages/xlsx
-      floors: '{"packages/docx": 21, "packages/numbers": 19, "packages/opc": 8, "packages/pdf": 8, "packages/workbook": 13, "packages/xls": 34, "packages/xlsx": 16}'
+      floors: '{"packages/docx": 21, "packages/numbers": 19, "packages/opc": 8, "packages/pdf": 8, "packages/workbook": 13, "packages/xls": 34, "packages/xlsx": 17}'
       required: |-
         hirsel.ai/docx@1/tests/a_missing_main_part_is_refused
         hirsel.ai/docx@1/tests/alternative_text_comes_once
@@ -164,6 +164,7 @@ jobs:
         hirsel.ai/xlsx@1/tests/padded_tokens_and_invalid_indices
         hirsel.ai/xlsx@1/tests/range_before_scan
         hirsel.ai/xlsx@1/tests/sparse_renamed_parts
+        hirsel.ai/xlsx@1/tests/successive_windows_keep_their_rows
         hirsel.ai/xlsx@1/tests/template_sheet_catalog
         hirsel.ai/xlsx@1/tests/text_and_decimal_boundaries
         hirsel.ai/xlsx@1/tests/verified_prefix_and_late_metadata
