@@ -289,7 +289,6 @@ jobs:
         env:
           HIRSELFLAGS: --frozen --package-store ${{ steps.store.outputs.path }}
         run: |
-          sed -i 's/confine-launcher/launcher/g' examples/parts_job/Makefile
           make -C examples/parts_job build HIRSELFLAGS="$HIRSELFLAGS"
           printf 'tests=%s\n' "$(make -s -C examples/parts_job tests)" >> "$GITHUB_OUTPUT"
       - name: Install the isolation `run`
