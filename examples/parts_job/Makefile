@@ -60,6 +60,8 @@ $(out)/launcher/hirsel-confine:
 	    git sparse-checkout set --cone runtime compiler core tools docs config proofs tools/toolchain-dist/images
 	    git checkout -q --detach $(HIRSEL_REVISION)
 	    seed_kit=$$(dirname "$$hirsel")
+	    compiler_digest=$$("$$hirsel" --version | sed -n 's/^compiler //p')
+	    printf '{"driver_digest":"%s","program_digest":"46053247c0985d17ed18fc9cde33e7a2f4f67aae0051785714064163f9871681"}\n' "$$compiler_digest" > "$$seed_kit/record.json"
 	    HIRSEL_BIN="$$hirsel" tools/compiler-cycle programs "$$seed_kit" linux-x86_64 target/confine hirsel-confine
 	    found=$$PWD/target/confine/hirsel-confine
 	fi
