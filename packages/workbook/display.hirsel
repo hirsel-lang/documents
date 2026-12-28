@@ -116,27 +116,32 @@ fn split(code: String) -> Result[Parts, String] {
     while at < list.len(b) {
         let c = b[at]
         at += 1
-        if c == b';' {
-            if parts.count == 4 {
-                return Error("format syntax")
-            }
-            parts.cuts[parts.count] = at
-            parts.count += 1
-        } else if c == b'"' || c == b'[' {
-            let close = if c == b'"' {
-                b'"'
-            } else {
-                b']'
-            }
-            let Some(end) = std.list.find_byte(b, at, list.len(b), close) else {
-                return Error("format syntax")
-            }
-            at = end + 1
-        } else if c == b'\\' || c == b'_' || c == b'*' {
-            if at == list.len(b) {
-                return Error("format syntax")
-            }
-            at = next_char(b, at)
+        match c {
+            b';' => {
+                if parts.count == 4 {
+                    return Error("format syntax")
+                }
+                parts.cuts[parts.count] = at
+                parts.count += 1
+            },
+            b'"' | b'[' => {
+                let close = if c == b'"' {
+                    b'"'
+                } else {
+                    b']'
+                }
+                let Some(end) = std.list.find_byte(b, at, list.len(b), close) else {
+                    return Error("format syntax")
+                }
+                at = end + 1
+            },
+            b'\\' | b'_' | b'*' => {
+                if at == list.len(b) {
+                    return Error("format syntax")
+                }
+                at = next_char(b, at)
+            },
+            _ => {},
         }
     }
     parts.cuts[parts.count] = list.len(b) + 1
@@ -153,14 +158,10 @@ fn color(name: String) -> bool {
         }
         return false
     }
-    name == "red"
-        || name == "black"
-        || name == "blue"
-        || name == "cyan"
-        || name == "green"
-        || name == "magenta"
-        || name == "white"
-        || name == "yellow"
+    match name {
+        "red" | "black" | "blue" | "cyan" | "green" | "magenta" | "white" | "yellow" => true,
+        _ => false,
+    }
 }
 
 fn parse_section(code: String) -> Result[Section, String] {
@@ -214,32 +215,36 @@ fn parse_section(code: String) -> Result[Section, String] {
     let mut end = n
     while at < n {
         let c = int.to_ascii_upper(b[at])
-        if c == b'"' {
-            let Some(close) = string.find(code, at + 1, "\"") else {
-                return Error("format syntax")
-            }
-            at = close + 1
-        } else if c == b'\\' || c == b'_' || c == b'*' {
-            at = next_char(b, at + 1)
-        } else {
-            if c == b'Y' || c == b'D' || c == b'M' || c == b'H' || c == b'S' || c == b'[' {
-                s.dates = true
-            }
-            if c == b'@' {
-                s.text = true
-            }
-            if c == b'%' {
-                s.percent += 1
-            }
-            if c == b'#'
-                || c == b'?'
-                || int.is_ascii_digit(c)
-                || c == b'.'
-                || (c == b',' && begin < n) {
-                begin = std.order.min(begin, at)
-                end = at + 1
-            }
-            at += 1
+        match c {
+            b'"' => {
+                let Some(close) = string.find(code, at + 1, "\"") else {
+                    return Error("format syntax")
+                }
+                at = close + 1
+            },
+            b'\\' | b'_' | b'*' => {
+                at = next_char(b, at + 1)
+            },
+            _ => {
+                if c == b'Y' || c == b'D' || c == b'M' || c == b'H' || c == b'S' || c == b'[' {
+                    s.dates = true
+                }
+                if c == b'@' {
+                    s.text = true
+                }
+                if c == b'%' {
+                    s.percent += 1
+                }
+                if c == b'#'
+                    || c == b'?'
+                    || int.is_ascii_digit(c)
+                    || c == b'.'
+                    || (c == b',' && begin < n) {
+                    begin = std.order.min(begin, at)
+                    end = at + 1
+                }
+                at += 1
+            },
         }
     }
     if s.dates {
@@ -449,34 +454,37 @@ fn literal(
 ) -> Result[u64, String] {
     let b = string.as_bytes(code)
     let c = b[at]
-    if c == b'"' {
-        let Some(end) = string.find(code, at + 1, "\"") else {
-            return Error("format syntax")
-        }
-        emit(mut out, string.slice(code, at + 1, end))?
-        return Ok(end + 1)
-    }
-    if c == b'\\' || c == b'*' || c == b'_' {
-        if at + 1 >= list.len(b) {
-            return Error("format syntax")
-        }
-        let end = next_char(b, at + 1)
-        if c == b'\\' {
-            emit(mut out, string.slice(code, at + 1, end))?
-        } else {
-            out.approximate = true
-            if c == b'_' {
-                emit(mut out, " ")?
+    match c {
+        b'"' => {
+            let Some(end) = string.find(code, at + 1, "\"") else {
+                return Error("format syntax")
             }
-        }
-        return Ok(end)
-    }
-    if c == b'@' {
-        if let Some(text) = value {
-            emit(mut out, text)?
-            return Ok(at + 1)
-        }
-        return Error("format syntax")
+            emit(mut out, string.slice(code, at + 1, end))?
+            return Ok(end + 1)
+        },
+        b'\\' | b'*' | b'_' => {
+            if at + 1 >= list.len(b) {
+                return Error("format syntax")
+            }
+            let end = next_char(b, at + 1)
+            if c == b'\\' {
+                emit(mut out, string.slice(code, at + 1, end))?
+            } else {
+                out.approximate = true
+                if c == b'_' {
+                    emit(mut out, " ")?
+                }
+            }
+            return Ok(end)
+        },
+        b'@' => {
+            if let Some(text) = value {
+                emit(mut out, text)?
+                return Ok(at + 1)
+            }
+            return Error("format syntax")
+        },
+        _ => {},
     }
     if int.is_ascii_alpha(c)
         || c == b'['

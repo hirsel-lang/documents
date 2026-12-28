@@ -31,13 +31,11 @@ fn number(s: String) -> Result[u64, Error] {
 }
 
 fn flag(s: String) -> Result[bool, Error] {
-    if s == "1" || s == "true" {
-        return Ok(true)
+    match s {
+        "1" | "true" => Ok(true),
+        "0" | "false" => Ok(false),
+        _ => Error(Invalid("boolean")),
     }
-    if s == "0" || s == "false" {
-        return Ok(false)
-    }
-    Error(Invalid("boolean"))
 }
 
 type Cursor {

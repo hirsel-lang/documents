@@ -167,27 +167,27 @@ fn value(p: Pending, idx: Index, mut used: u64, cap: u64) -> Result[workbook.Cac
     if p.value == "" {
         return Ok(CachedBlank)
     }
-    if p.kind == "s" {
-        let n = number(string.trim_ascii(p.value))?
-        if n >= list.len(idx.strings) {
-            return Error(Invalid("shared string index"))
-        }
-        let s = idx.strings[n]
-        charge(mut used, string.byte_len(s), cap, "text_bytes")?
-        return Ok(Cached(Text(string.from(s))))
-    }
-    if p.kind == "b" {
-        let raw = string.trim_ascii(p.value)
-        if string.eq_ignore_ascii_case(raw, "true") || string.eq_ignore_ascii_case(raw, "false") {
-            return Ok(Cached(Boolean(string.eq_ignore_ascii_case(raw, "true"))))
-        }
-        return Ok(Cached(Boolean(flag(raw)?)))
-    }
-    if p.kind == "e" {
-        return Ok(Cached(ErrorValue(string.from(p.value))))
-    }
-    if p.kind == "d" {
-        return Ok(Cached(DateTime(string.from(p.value))))
+    match p.kind {
+        "s" => {
+            let n = number(string.trim_ascii(p.value))?
+            if n >= list.len(idx.strings) {
+                return Error(Invalid("shared string index"))
+            }
+            let s = idx.strings[n]
+            charge(mut used, string.byte_len(s), cap, "text_bytes")?
+            return Ok(Cached(Text(string.from(s))))
+        },
+        "b" => {
+            let raw = string.trim_ascii(p.value)
+            if string.eq_ignore_ascii_case(raw, "true")
+                || string.eq_ignore_ascii_case(raw, "false") {
+                return Ok(Cached(Boolean(string.eq_ignore_ascii_case(raw, "true"))))
+            }
+            return Ok(Cached(Boolean(flag(raw)?)))
+        },
+        "e" => return Ok(Cached(ErrorValue(string.from(p.value)))),
+        "d" => return Ok(Cached(DateTime(string.from(p.value)))),
+        _ => {},
     }
     if p.kind != "n" {
         return Error(Unsupported(string.from(p.kind)))
