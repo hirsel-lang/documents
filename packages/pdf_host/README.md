@@ -43,8 +43,9 @@ Only a valid yes permits sending a document to the normal entry point.
 A no returns `NotConfined`. A missing or malformed answer, wrong version,
 timeout or early exit ends the session. Before the first answer only,
 exits 120, 121 and 122 mean `LauncherArguments`, `IsolationUnavailable`
-and `HelperStart`. The marker detects a misconfigured launch. The operator
-must trust the launcher and control the profile.
+and `HelperStart`. The helper checks the core dump limits and call filter
+to detect a misconfigured launch. The operator must trust the launcher
+and control the profile.
 
 For trusted files only, `pdf.open_trusted_unconfined(tasks, exec, clock,
 deadline_ns, input, limits)` starts the helper directly with no arguments

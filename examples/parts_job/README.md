@@ -89,6 +89,6 @@ make -C examples/parts_job heic
 ```
 
 This fetches and builds them from the pinned sources of
-[image_heif](https://github.com/hirsel-lang/codecs/tree/75632c213cea623c366c6b22b9dfd651f9572ffd/image_heif)
+[image_heif](https://github.com/hirsel-lang/codecs/tree/f9d87d40fa9621538aeb68f7fe5b52fedab25cc7/image_heif)
 and runs the module `heic_laws` in both modes: 3 passed each time. Check the patent and licence terms
 for HEVC before you pass the built reader on.

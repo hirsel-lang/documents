@@ -12,8 +12,8 @@ HIRSEL ?= hirsel
 HIRSELFLAGS ?= --locked
 # An installed launcher to use. By default the toolchain's, or one built from the pinned sources.
 HIRSEL_CONFINE ?=
-HIRSEL_REVISION := e53f109959f56bf63b107b903ac2c7a58beebdcf
-CODECS_REVISION := 75632c213cea623c366c6b22b9dfd651f9572ffd
+HIRSEL_REVISION := bc88102aaa8080491b71508f13081e963f238e88
+CODECS_REVISION := f9d87d40fa9621538aeb68f7fe5b52fedab25cc7
 HEIC ?=
 
 root := $(abspath $(CURDIR)/../..)
@@ -78,7 +78,7 @@ program-step: rights += --grant 'InstalledExec=target/parts/door.hdata $(readers
 program-deployed: rights += --grant 'InstalledExec=target/parts/job.hdata $(readers)'
 program-%:
 	cd $(root)
-	$(HIRSEL) build $(here)/$(subst deployed,step,$*) --release $(HIRSELFLAGS) $(rights) $(if $(filter door,$*),--approve sha256:ef7fd8e81937862a38c247d03a58ce6d83117cbb704b79677aac0ee767c219c1,) -o $(out)/$*.new
+	$(HIRSEL) build $(here)/$(subst deployed,step,$*) --release $(HIRSELFLAGS) $(rights) -o $(out)/$*.new
 	install -m 555 $(out)/$*.new $(out)/$*
 
 $(out)/incomplete: container/enter.c
@@ -135,13 +135,14 @@ run verify: $(if $(HEIC),$(out)/container/etc/ld.so.cache)
 	} > $(out)/state/readers.json
 
 # What `hirsel test` needs to choose and grant the laws, from the repository's root.
+# The first matching Exec grant selects the profiles, so put subsets last.
 tests := $(here)/read --all --filter parts_reading@1/$(module)/ \
     --grant Tasks --grant Clock --grant Fs --grant Random \
     --grant 'Exec=$(here)/target/exec.hdata pdf' \
-    --grant 'Exec=$(here)/target/exec.hdata door,step' \
-    --grant 'Exec=$(here)/target/exec.hdata deployed,door' \
     --grant 'Exec=$(here)/target/exec.hdata door,replay,resume,step' \
-    --grant 'Exec=$(here)/target/exec.hdata door,errand,resume,step'
+    --grant 'Exec=$(here)/target/exec.hdata door,errand,resume,step' \
+    --grant 'Exec=$(here)/target/exec.hdata door,step' \
+    --grant 'Exec=$(here)/target/exec.hdata deployed,door'
 
 laws:
 	cd $(root)

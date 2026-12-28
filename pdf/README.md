@@ -80,10 +80,11 @@ u32 body length, then version 1, codec, operation (one byte each) and u64 ID.
 
 The first request is the shared hello. Codec, operation and ID are all zero
 with no payload (11 bytes). The reply echoes that header with zero status,
-zero visits and one byte (21 bytes total). That byte is 1 exactly when
-`HIRSEL_CONFINED` is the string `1`, otherwise 0. No other answer is valid.
-The launcher sets that entry after checking isolation. The helper reserves
-exit codes 120 through 122 for launch failures.
+zero visits and one byte (21 bytes total). On Linux the helper answers 1
+only when both core dump limits are one byte and the call filter refuses
+both setting those same limits and creating a TCP socket. Both launcher
+modes enforce these conditions. Otherwise it answers 0. No other answer
+is valid. The helper reserves exit codes 120 through 122 for launch failures.
 
 Document requests use codec 1 and IDs starting at 1. Send one request and read one reply at a time. Close stdin
 at a frame boundary to finish. A truncated frame, invalid length, repeated

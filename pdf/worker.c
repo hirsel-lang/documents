@@ -11,6 +11,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef __linux__
+#include <errno.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
 struct source {
     FPDF_FILEACCESS file;
     uint8_t *bytes;
@@ -362,14 +369,26 @@ static int serve(struct document *doc) {
     }
 }
 
+static bool confined(void) {
+#ifdef __linux__
+    struct rlimit core;
+    if (getrlimit(RLIMIT_CORE, &core) || core.rlim_cur != 1 || core.rlim_max != 1) return false;
+    if (setrlimit(RLIMIT_CORE, &core) == 0 ||
+        (errno != EPERM && errno != EACCES && errno != ENOSYS)) return false;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return errno == EPERM || errno == EACCES || errno == ENOSYS;
+    close(fd);
+#endif
+    return false;
+}
+
 static bool hello(void) {
     static const uint8_t expected[15] = {0, 0, 0, 11, 1};
     uint8_t request[sizeof expected];
     if (fread(request, 1, sizeof request, stdin) != sizeof request ||
         memcmp(request, expected, sizeof request) != 0) return false;
-    const char *marker = getenv("HIRSEL_CONFINED");
     uint8_t answer[25] = {0, 0, 0, 21, 1};
-    answer[24] = marker && strcmp(marker, "1") == 0;
+    answer[24] = confined();
     return fwrite(answer, 1, sizeof answer, stdout) == sizeof answer && fflush(stdout) == 0;
 }
 
