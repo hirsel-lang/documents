@@ -35,10 +35,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/plist",
                 major: 1,
-                root: "sha256:b71dc75e58fb0e553911fe27c9d79fa4aadf5e42778e8b086c6e8d2f8beae60f",
+                root: "sha256:1c26576e9537d0522667eb5d7f9f022f69511429129a4ec652bb33ce6d42a663",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/formats",
-                    rev: "3788314e7cd2ebcf6b93cfbfd8f2f87396421cf3",
+                    rev: "0c36184ced1a129e480c9bcbcd808a95d2db63b3",
                     dir: Some("packages/plist"),
                 ),
                 authority: [],
@@ -63,10 +63,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/snappy",
                 major: 1,
-                root: "sha256:123c8e07dbeed1671bc68676ae5c70cadf0efb9645107f2d6d5a14898fb4c8b8",
+                root: "sha256:97dae9ebdaa1393ad3d7c29bed3ad401f648a991701928863545f77f1643bcd5",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/formats",
-                    rev: "12675ec782b6d20f4d26be916886586a8ca7a6ac",
+                    rev: "0c36184ced1a129e480c9bcbcd808a95d2db63b3",
                     dir: Some("packages/snappy"),
                 ),
                 authority: [],

@@ -28,6 +28,7 @@ type Tree {
     index: List[Map[String, u64]],
     space: String,
     recent: u64,
+    seen: List[u64],
     nodes: List[Node],
     attrs: List[Attr],
     arena: String,
@@ -103,8 +104,22 @@ fn intern(mut t: Tree, name: xml.Name) -> u64 {
     id
 }
 
-fn put(mut t: Tree, name: xml.Name, value: String) {
+// The parser numbers its names, so most of them are looked up just once.
+fn numbered(mut t: Tree, number: u64, name: xml.Name) -> u64 {
+    if number < list.len(t.seen) && t.seen[number] != 0 {
+        return t.seen[number] - 1
+    }
     let id = intern(mut t, name)
+    if number < 1024 {
+        while list.len(t.seen) <= number {
+            list.push(mut t.seen, 0)
+        }
+        t.seen[number] = id + 1
+    }
+    id
+}
+
+fn put(mut t: Tree, id: u64, value: String) {
     let from = string.byte_len(t.arena)
     string.push(mut t.arena, value)
     list.push(mut t.attrs, Attr(name: id, from: from, to: string.byte_len(t.arena)))
@@ -132,48 +147,54 @@ fn foreign(t: Tree, prefixes: String) -> Option[String] {
     None
 }
 
-fn start(mut t: Tree, node: xml.Element, caps: Limits) -> Result[(), Error] {
+fn start(mut t: Tree, parser: xml.Stream, caps: Limits) -> Result[(), Error] {
     let at = list.len(t.nodes)
     if at >= caps.elements {
         return Error(Exceeded(Elements, caps.elements))
     }
     let depth = list.len(t.open)
     let first = list.len(t.attrs)
-    for a in node.attributes {
-        if a.name.namespace_uri == "http://www.w3.org/2000/xmlns/" {
-            list.push(mut t.scopes, Scope(prefix: string.from(a.name.local), depth: depth))
-            if !map.contains(t.bound, a.name.local) {
-                map.insert(mut t.bound, string.from(a.name.local), list.new())
+    let count = xml.attribute_count(parser)
+    for i in 0u64 .. count {
+        let key = xml.attribute_name(parser, i)
+        if key.namespace_uri == "http://www.w3.org/2000/xmlns/" {
+            let uri = xml.attribute_value(parser, i)
+            list.push(mut t.scopes, Scope(prefix: string.from(key.local), depth: depth))
+            if !map.contains(t.bound, key.local) {
+                map.insert(mut t.bound, string.from(key.local), list.new())
             }
             let _ = map.update(
                 mut t.bound,
-                a.name.local,
+                key.local,
                 scoped fn(mut uris: List[String]) -> () {
-                    list.push(mut uris, string.from(a.value))
+                    list.push(mut uris, string.from(uri))
                 },
             )
         }
     }
-    let id = intern(mut t, node.name)
+    let id = numbered(mut t, xml.name_id(parser), xml.token_name(parser))
     let choice = t.names[id] == "mc:Choice"
-    for a in node.attributes {
-        if a.name.namespace_uri == "http://www.w3.org/2000/xmlns/" {
+    for i in 0u64 .. count {
+        let key = xml.attribute_name(parser, i)
+        if key.namespace_uri == "http://www.w3.org/2000/xmlns/" {
             continue
         }
-        put(mut t, a.name, a.value)
-        if a.name.local == "MustUnderstand" && known(a.name.namespace_uri) == Some("mc") {
-            if let Some(take uri) = foreign(t, a.value) {
+        let value = xml.attribute_value(parser, i)
+        let name = numbered(mut t, xml.attribute_id(parser, i), key)
+        put(mut t, name, value)
+        if key.local == "MustUnderstand" && known(key.namespace_uri) == Some("mc") {
+            if let Some(take uri) = foreign(t, value) {
                 return Error(Unsupported(string.from(t.part), take uri))
             }
         }
         // Prefixes mean something only here, so the answer is kept.
-        if choice && a.name.local == "Requires" && string.trim_ascii(a.value) != "" {
-            if let None = foreign(t, a.value) {
-                put(
+        if choice && key.local == "Requires" && string.trim_ascii(value) != "" {
+            if let None = foreign(t, value) {
+                let name = intern(
                     mut t,
                     xml.Name(qualified: "", prefix: "", local: "understood", namespace_uri: ""),
-                    "1",
                 )
+                put(mut t, name, "1")
             }
         }
     }
@@ -193,11 +214,11 @@ fn start(mut t: Tree, node: xml.Element, caps: Limits) -> Result[(), Error] {
     Ok(())
 }
 
-fn grow(mut t: Tree, events: List[xml.Event], caps: Limits) -> Result[(), Error] {
-    for event in events {
-        match event {
-            Start(node) => start(mut t, node, caps)?,
-            End(_) => {
+fn grow(mut t: Tree, mut parser: xml.Stream, caps: Limits) -> Result[(), Error] {
+    while let Some(token) = xml.step(mut parser) ?=> |e| Xml(string.from(t.part), e) {
+        match token {
+            Opened => start(mut t, parser, caps)?,
+            Closed => {
                 let at = option.unwrap(list.pop(mut t.open))
                 t.nodes[at].end = list.len(t.nodes)
                 let depth = list.len(t.open)
@@ -212,7 +233,7 @@ fn grow(mut t: Tree, events: List[xml.Event], caps: Limits) -> Result[(), Error]
                     )
                 }
             },
-            Text(value) => {
+            Characters => {
                 if list.len(t.open) == 0 {
                     continue
                 }
@@ -222,13 +243,13 @@ fn grow(mut t: Tree, events: List[xml.Event], caps: Limits) -> Result[(), Error]
                         if t.nodes[at].text == t.nodes[at].text_end {
                             t.nodes[at].text = string.byte_len(t.arena)
                         }
-                        string.push(mut t.arena, value)
+                        string.push(mut t.arena, xml.token_text(parser))
                         t.nodes[at].text_end = string.byte_len(t.arena)
                     },
                     _ => {},
                 }
             },
-            xml.Comment(..) | xml.ProcessingInstruction(..) => {},
+            xml.Commented | xml.Instructed => {},
         }
     }
     Ok(())
@@ -258,6 +279,7 @@ fn load(
         index: list.new(),
         space: "",
         recent: 0,
+        seen: list.new(),
         nodes: list.new(),
         attrs: list.new(),
         arena: "",
@@ -271,17 +293,12 @@ fn load(
         mut dir,
         path,
         scoped fn(chunk: Bytes) -> Result[(), archive.limits.Error] {
-            match xml.feed(mut parser, chunk) {
-                Error(take e) => {
-                    failure = Some(Xml(string.from(part), take e))
-                },
-                Ok(events) => {
-                    if let Error(take e) = grow(mut t, events, caps) {
-                        failure = Some(take e)
-                    }
-                },
+            if let Error(take e) = xml.give(mut parser, chunk) {
+                failure = Some(Xml(string.from(part), take e))
+                return Error(Invalid)
             }
-            if let Some(_) = failure {
+            if let Error(take e) = grow(mut t, mut parser, caps) {
+                failure = Some(take e)
                 return Error(Invalid)
             }
             Ok(())
@@ -291,8 +308,8 @@ fn load(
         return Error(take e)
     }
     status ?=> |e| Archive(string.from(part), e)
-    let tail = xml.finish(mut parser) ?=> |e| Xml(string.from(part), e)
-    grow(mut t, tail, caps)?
+    xml.last(mut parser) ?=> |e| Xml(string.from(part), e)
+    grow(mut t, mut parser, caps)?
     if name(t, 0) != root {
         return Error(Invalid(string.from(part), 0))
     }

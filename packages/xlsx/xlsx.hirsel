@@ -149,11 +149,12 @@ fn unique(links: opc.Relationships, suffix: String) -> Result[Option[String], Er
     Ok(take found)
 }
 
-fn sheet_id(node: xml.Element) -> Result[String, Error] {
-    for a in node.attributes {
-        let uri = a.name.namespace_uri
-        if a.name.local == "id" && (uri == REL || uri == STRICT_REL) {
-            return Ok(string.from(a.value))
+fn sheet_id(node: xml.Stream) -> Result[String, Error] {
+    for i in 0u64 .. xml.attribute_count(node) {
+        let name = xml.attribute_name(node, i)
+        let uri = name.namespace_uri
+        if name.local == "id" && (uri == REL || uri == STRICT_REL) {
+            return Ok(string.from(xml.attribute_value(node, i)))
         }
     }
     Error(Invalid("sheet relationship"))
@@ -161,7 +162,7 @@ fn sheet_id(node: xml.Element) -> Result[String, Error] {
 
 fn add_sheet(
     mut idx: Index,
-    node: xml.Element,
+    node: xml.Stream,
     targets: Map[String, SheetTarget],
     cap: u64,
 ) -> Result[(), Error] {
@@ -195,8 +196,14 @@ fn add_sheet(
     Ok(())
 }
 
-fn style_event(mut idx: Index, path: String, event: xml.Event, cap: u64) -> Result[(), Error] {
-    if let Start(node) = event {
+fn style_event(
+    mut idx: Index,
+    path: String,
+    token: xml.Token,
+    node: xml.Stream,
+    cap: u64,
+) -> Result[(), Error] {
+    if let Opened = token {
         if path == "/styleSheet/numFmts/numFmt" {
             let id = number(field(node, "numFmtId", ""))?
             let Some(code) = attr(node, "formatCode") else {
@@ -280,14 +287,15 @@ fn strings(
         caps.xml_caps,
         "sst",
         mut scanned,
-        scoped fn(path: String, event: xml.Event) -> Result[(), Error] {
-            if let Text(s) = event {
+        scoped fn(path: String, token: xml.Token, node: xml.Stream) -> Result[(), Error] {
+            if let Characters = token {
+                let s = xml.token_text(node)
                 if path == "/sst/si/t" || path == "/sst/si/r/t" {
                     charge(mut idx.bytes, string.byte_len(s), caps.index_bytes, "index_bytes")?
                     string.push(mut run, s)
                 }
             }
-            if let End(_) = event {
+            if let Closed = token {
                 if path == "/sst/si/t" || path == "/sst/si/r/t" {
                     append_text(mut current, run)?
                     string.clear(mut run)
@@ -349,8 +357,8 @@ pub fn open(take input: Bytes, caps: Limits) -> Result[Book, Error] waits {
         caps.xml_caps,
         "workbook",
         mut scanned,
-        scoped fn(path: String, event: xml.Event) -> Result[(), Error] {
-            if let Start(node) = event {
+        scoped fn(path: String, token: xml.Token, node: xml.Stream) -> Result[(), Error] {
+            if let Opened = token {
                 if path == "/workbook/workbookPr" {
                     if flag(field(node, "date1904", "0"))? {
                         idx.system = Excel1904
@@ -373,8 +381,8 @@ pub fn open(take input: Bytes, caps: Limits) -> Result[Book, Error] waits {
             caps.xml_caps,
             "styleSheet",
             mut scanned,
-            scoped fn(path: String, event: xml.Event) -> Result[(), Error] {
-                style_event(mut idx, path, event, caps.index_bytes)
+            scoped fn(path: String, token: xml.Token, node: xml.Stream) -> Result[(), Error] {
+                style_event(mut idx, path, token, node, caps.index_bytes)
             },
         )?
     }

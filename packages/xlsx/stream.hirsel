@@ -6,16 +6,17 @@ const REL: String = "http://schemas.openxmlformats.org/officeDocument/2006/relat
 
 const STRICT_REL: String = "http://purl.oclc.org/ooxml/officeDocument/relationships"
 
-fn attr(node: xml.Element, key: String) -> Option[View[String]] in node {
-    for a in node.attributes {
-        if a.name.namespace_uri == "" && a.name.local == key {
-            return Some(view a.value)
+fn attr(node: xml.Stream, key: String) -> Option[View[String]] in node {
+    for i in 0u64 .. xml.attribute_count(node) {
+        let name = xml.attribute_name(node, i)
+        if name.namespace_uri == "" && name.local == key {
+            return Some(xml.attribute_value(node, i))
         }
     }
     None
 }
 
-fn field(node: xml.Element, key: String, fallback: String) -> String {
+fn field(node: xml.Stream, key: String, fallback: String) -> String {
     if let Some(s) = attr(node, key) {
         return string.from(s)
     }
@@ -45,53 +46,62 @@ type Cursor {
     namespace: String
 }
 
-/// A place in a part: before `events[next]`, with `fed` bytes given to the parser.
+/// A place in a part, with `fed` bytes given to the parser. `again` is the token
+/// a scan stopped at, which the parser still holds.
 type Place {
     parser: xml.Stream,
     cursor: Cursor,
-    events: List[xml.Event],
-    next: u64,
+    again: Option[xml.Token],
     fed: u64
 }
 
-/// Accept events from `next`, or stop with `next` and `cursor` before the last one accepted.
+/// Accept the tokens of the given input, or stop before the last one accepted.
 fn consume(
-    mut cursor: Cursor,
-    events: List[xml.Event],
-    mut next: u64,
+    mut at: Place,
+    part: String,
     root: String,
-    accept: scoped fn(String, xml.Event) -> Result[bool, Error],
+    accept: scoped fn(String, xml.Token, xml.Stream) -> Result[bool, Error],
 ) -> Result[bool, Error] {
-    for at in next .. list.len(events) {
-        let event = view events[at]
-        if let Start(node) = event {
-            let uri = node.name.namespace_uri
-            if list.len(cursor.offsets) == 0 {
-                if node.name.local != root || (uri != MAIN && uri != STRICT) {
+    loop {
+        let next = match replace(mut at.again, None) {
+            Some(token) => Some(token),
+            None => xml.step(mut at.parser) ?=> |e| Xml(string.from(part), e),
+        }
+        let Some(token) = next else {
+            return Ok(false)
+        }
+        if let Opened = token {
+            let name = xml.token_name(at.parser)
+            if list.len(at.cursor.offsets) == 0 {
+                if name.local != root
+                    || (name.namespace_uri != MAIN && name.namespace_uri != STRICT) {
                     return Error(Invalid(string.from(root)))
                 }
-                cursor.namespace = string.from(uri)
+                at.cursor.namespace = string.from(name.namespace_uri)
             }
-            list.push(mut cursor.offsets, string.byte_len(cursor.path))
-            string.push_char(mut cursor.path, '/')
-            if uri == cursor.namespace {
-                string.push(mut cursor.path, node.name.local)
+            list.push(mut at.cursor.offsets, string.byte_len(at.cursor.path))
+            string.push_char(mut at.cursor.path, '/')
+            if name.namespace_uri == at.cursor.namespace {
+                string.push(mut at.cursor.path, name.local)
             }
         }
-        if accept(cursor.path, event)? {
-            if let Start(_) = event {
-                string.truncate(mut cursor.path, option.unwrap(list.pop(mut cursor.offsets)))
-            }
-            next = at
+        let done = accept(at.cursor.path, token, at.parser)?
+        if done {
+            at.again = Some(token)
+        }
+        let leaves = match token {
+            Opened => done,
+            Closed => !done,
+            xml.Characters | xml.Commented | xml.Instructed => false,
+        }
+        if leaves {
+            let from = option.unwrap(list.pop(mut at.cursor.offsets))
+            string.truncate(mut at.cursor.path, from)
+        }
+        if done {
             return Ok(true)
         }
-        if let End(_) = event {
-            let i = list.len(cursor.offsets) - 1
-            let n = list.remove(mut cursor.offsets, i)
-            string.truncate(mut cursor.path, n)
-        }
     }
-    Ok(false)
 }
 
 /// Read a part from `place`, or from its start. A stopped scan leaves its place there.
@@ -102,7 +112,7 @@ fn scan_until(
     root: String,
     mut visited_bytes: u64,
     mut place: Option[Place],
-    accept: scoped fn(String, xml.Event) -> Result[bool, Error],
+    accept: scoped fn(String, xml.Token, xml.Stream) -> Result[bool, Error],
 ) -> Result[(), Error] waits {
     let Some(member) = archive.zip.lookup(dir, string.as_bytes(path)) else {
         return Error(Invalid(string.from(path)))
@@ -115,17 +125,14 @@ fn scan_until(
         None => Place(
             parser: xml.stream(caps),
             cursor: Cursor(path: "", offsets: [], namespace: ""),
-            events: [],
-            next: 0,
+            again: None,
             fed: 0,
         ),
     }
-    if consume(mut at.cursor, at.events, mut at.next, root, accept)? {
+    if consume(mut at, path, root, accept)? {
         place = Some(take at)
         return Ok(())
     }
-    at.events = []
-    at.next = 0
     let mut seen = 0u64
     let mut stopped = false
     let mut failure: Option[Error] = None
@@ -140,22 +147,18 @@ fn scan_until(
                 return Ok(())
             }
             at.fed = seen
-            match xml.feed(mut at.parser, list.slice(chunk, skip, list.len(chunk))) {
+            if let Error(
+                take e,
+            ) = xml.give(mut at.parser, list.slice(chunk, skip, list.len(chunk))) {
+                failure = Some(Xml(string.from(path), take e))
+                return Error(Invalid)
+            }
+            match consume(mut at, path, root, accept) {
                 Error(take e) => {
-                    failure = Some(Xml(string.from(path), take e))
+                    failure = Some(take e)
                 },
-                Ok(take events) => {
-                    match consume(mut at.cursor, events, mut at.next, root, accept) {
-                        Error(take e) => {
-                            failure = Some(take e)
-                        },
-                        Ok(done) => {
-                            stopped = done
-                        },
-                    }
-                    if stopped {
-                        at.events = take events
-                    }
+                Ok(done) => {
+                    stopped = done
                 },
             }
             if stopped {
@@ -175,8 +178,8 @@ fn scan_until(
         return Ok(())
     }
     status ?=> |e| Archive(e)
-    let tail = xml.finish(mut at.parser) ?=> |e| Xml(string.from(path), e)
-    let _ = consume(mut at.cursor, tail, mut at.next, root, accept)?
+    xml.last(mut at.parser) ?=> |e| Xml(string.from(path), e)
+    let _ = consume(mut at, path, root, accept)?
     Ok(())
 }
 
@@ -186,7 +189,7 @@ fn scan(
     caps: xml.Limits,
     root: String,
     mut visited_bytes: u64,
-    accept: scoped fn(String, xml.Event) -> Result[(), Error],
+    accept: scoped fn(String, xml.Token, xml.Stream) -> Result[(), Error],
 ) -> Result[(), Error] waits {
     let mut place: Option[Place] = None
     scan_until(
@@ -196,8 +199,8 @@ fn scan(
         root,
         mut visited_bytes,
         mut place,
-        scoped fn(at: String, event: xml.Event) -> Result[bool, Error] {
-            accept(at, event)?
+        scoped fn(at: String, token: xml.Token, node: xml.Stream) -> Result[bool, Error] {
+            accept(at, token, node)?
             Ok(false)
         },
     )

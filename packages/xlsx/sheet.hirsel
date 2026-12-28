@@ -220,7 +220,7 @@ fn content(p: Pending, idx: Index, mut used: u64, cap: u64) -> Result[workbook.C
     Ok(Blank)
 }
 
-fn start_cell(mut s: Scan, node: xml.Element) -> Result[(), Error] {
+fn start_cell(mut s: Scan, node: xml.Stream) -> Result[(), Error] {
     let original = attr(node, "r")
     let at = match original {
         Some(label) => workbook.parse_a1(label) ?=> |_| Invalid("cell address"),
@@ -254,8 +254,15 @@ fn start_cell(mut s: Scan, node: xml.Element) -> Result[(), Error] {
     Ok(())
 }
 
-fn capture(mut s: Scan, path: String, event: xml.Event, idx: Index, cap: u64) -> Result[(), Error] {
-    if let Start(node) = event {
+fn capture(
+    mut s: Scan,
+    path: String,
+    token: xml.Token,
+    node: xml.Stream,
+    idx: Index,
+    cap: u64,
+) -> Result[(), Error] {
+    if let Opened = token {
         if path == "/worksheet/sheetData/row/c/f" {
             if s.pending.has_formula {
                 return Error(Invalid("duplicate formula"))
@@ -272,7 +279,8 @@ fn capture(mut s: Scan, path: String, event: xml.Event, idx: Index, cap: u64) ->
             s.pending.has_value = true
         }
     }
-    if let Text(text) = event {
+    if let Characters = token {
+        let text = xml.token_text(node)
         if path == "/worksheet/sheetData/row/c/f" {
             charge(mut s.used, string.byte_len(text), cap, "text_bytes")?
             string.push(mut s.pending.formula, text)
@@ -287,7 +295,7 @@ fn capture(mut s: Scan, path: String, event: xml.Event, idx: Index, cap: u64) ->
             string.push(mut s.pending.run, text)
         }
     }
-    if let End(_) = event {
+    if let Closed = token {
         if path == "/worksheet/sheetData/row/c/is/t"
             || path == "/worksheet/sheetData/row/c/is/r/t" {
             append_text(mut s.pending.value, s.pending.run)?
@@ -332,11 +340,12 @@ fn merge(mut s: Scan, span: workbook.Region) -> Result[(), Error] {
 fn sheet_event(
     mut s: Scan,
     path: String,
-    event: xml.Event,
+    token: xml.Token,
+    node: xml.Stream,
     idx: Index,
     caps: Limits,
 ) -> Result[(), Error] {
-    if let Start(node) = event {
+    if let Opened = token {
         let area = s.result.region
         if path == "/worksheet/sheetData" {
             if s.data {
@@ -392,7 +401,7 @@ fn sheet_event(
         }
     }
     if s.pending.active {
-        capture(mut s, path, event, idx, caps.text_bytes)?
+        capture(mut s, path, token, node, idx, caps.text_bytes)?
     }
     Ok(())
 }
@@ -636,18 +645,18 @@ fn scan_sheet(
         "worksheet",
         mut scanned,
         mut place,
-        scoped fn(path: String, event: xml.Event) -> Result[bool, Error] {
+        scoped fn(path: String, token: xml.Token, node: xml.Stream) -> Result[bool, Error] {
             let prior = s.row
-            sheet_event(mut s, path, event, idx, caps)?
+            sheet_event(mut s, path, token, node, idx, caps)?
             // Only a complete, verified scan of this immutable member enables a prefix.
             if s.prefix {
                 s.left = prior
-                if let Start(_) = event {
+                if let Opened = token {
                     if path == "/worksheet/sheetData/row" && s.row > s.result.region.last.row {
                         return Ok(true)
                     }
                 }
-                if let End(_) = event {
+                if let Closed = token {
                     return Ok(
                         path == "/worksheet/sheetData"
                             || (
