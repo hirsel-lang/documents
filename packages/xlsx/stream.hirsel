@@ -31,11 +31,24 @@ fn marked(node: xml.Stream, key: String) -> Result[bool, Error] {
     }
 }
 
-fn number(s: String) -> Result[u64, Error] {
-    Ok(
-        int.parse_decimal_span(string.as_bytes(s), 0, string.byte_len(s), 4294967295)
-            ?=> |_| Invalid("unsigned integer"),
-    )
+fn number(s: String) -> Result[u64, Error] noalloc {
+    let b = string.as_bytes(s)
+    let n = list.len(b)
+    if n == 0 {
+        return Error(Invalid("unsigned integer"))
+    }
+    let mut value = 0u64
+    for i in 0 .. n {
+        let c = b[i]
+        if c < b'0' || c > b'9' {
+            return Error(Invalid("unsigned integer"))
+        }
+        value = value * 10 + int.widen(c - b'0')
+        if value > 4294967295 {
+            return Error(Invalid("unsigned integer"))
+        }
+    }
+    Ok(value)
 }
 
 fn flag(s: String) -> Result[bool, Error] {

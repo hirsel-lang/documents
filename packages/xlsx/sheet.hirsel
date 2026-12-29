@@ -28,6 +28,7 @@ type Pending {
     keys: CellKeys,
     active: bool,
     at: workbook.Address,
+    index: u64,
     original: Option[String],
     kind: Kind,
     other: String,
@@ -64,6 +65,8 @@ type Scan {
     meta: Metadata,
     verified: bool,
     prefix: bool,
+    in_row: bool,
+    width: u64,
     row: u64,
     left: u64,
     column: u64,
@@ -80,6 +83,7 @@ fn empty() -> Pending {
         keys: CellKeys(address: NO_NAME, style: NO_NAME, kind: NO_NAME),
         active: false,
         at: workbook.Address(row: 0, column: 0),
+        index: 0,
         original: None,
         kind: NumberKind,
         other: "",
@@ -131,7 +135,7 @@ fn style(
 ) -> Result[workbook.Style, Error] {
     let n = match source {
         Some(i) => i,
-        None => 0u64
+        None => 0u64,
     }
     if n >= list.len(idx.styles) {
         if n != 0 {
@@ -139,17 +143,23 @@ fn style(
         }
         return Ok(workbook.Style(index: source, format_id: None, format_code: None))
     }
-    let id = idx.styles[n]
-    let mut format_code: Option[String] = None
-    if let Some(code) = map.get(idx.codes, id) {
-        charge(mut used, string.byte_len(code), cap, "text_bytes")?
-        format_code = Some(string.from(code))
+    let entry = idx.styles[n]
+    let format_code: Option[String] = match entry.format_code {
+        Some(code) => {
+            charge(mut used, string.byte_len(code), cap, "text_bytes")?
+            Some(string.from(code))
+        },
+        None => None,
     }
-    Ok(workbook.Style(index: source, format_id: Some(id), format_code: take format_code))
+    Ok(workbook.Style(
+        index: source,
+        format_id: Some(entry.format_id),
+        format_code: take format_code,
+    ))
 }
 
 // Validate the decimal spelling without rounding it or imposing a binary exponent range.
-fn decimal(s: String) -> bool {
+fn decimal(s: String) -> bool noalloc {
     let b = string.as_bytes(s)
     let n = list.len(b)
     let mut i = 0u64
@@ -157,14 +167,14 @@ fn decimal(s: String) -> bool {
         i += 1
     }
     let start = i
-    while i < n && int.is_ascii_digit(b[i]) {
+    while i < n && b[i] >= b'0' && b[i] <= b'9' {
         i += 1
     }
     let whole = i > start
     if i < n && b[i] == b'.' {
         i += 1
         let point = i
-        while i < n && int.is_ascii_digit(b[i]) {
+        while i < n && b[i] >= b'0' && b[i] <= b'9' {
             i += 1
         }
         if !whole && i == point {
@@ -179,7 +189,7 @@ fn decimal(s: String) -> bool {
             i += 1
         }
         let exponent = i
-        while i < n && int.is_ascii_digit(b[i]) {
+        while i < n && b[i] >= b'0' && b[i] <= b'9' {
             i += 1
         }
         if i == exponent {
@@ -315,20 +325,21 @@ fn cell_tag(mut keys: CellKeys, node: xml.Stream) -> Tag {
 }
 
 /// Move to the open cell and tell whether the selection holds it.
-fn locate(mut s: Scan, node: xml.Stream, tag: Tag) -> Result[bool, Error] {
-    let at = if tag.address == NO_NAME {
+fn locate(mut s: Scan, address: String, has_address: bool) -> Result[bool, Error] {
+    let at = if !has_address {
         workbook.Address(row: s.row, column: s.column + 1)
     } else {
-        workbook.parse_a1(xml.attribute_value(node, tag.address)) ?=> |_| Invalid("cell address")
+        workbook.parse_a1(address) ?=> |_| Invalid("cell address")
     }
     if outside(at) || at.row != s.row {
         return Error(Invalid("cell coordinates"))
     }
     s.column = at.column
-    if !inside(s.result.region, at) {
+    let area = s.result.region
+    if at.column < area.first.column || at.column > area.last.column {
         return Ok(false)
     }
-    let i = offset(s.result.region, at)
+    let i = (at.row - area.first.row) * s.width + (at.column - area.first.column)
     if i < list.len(s.result.cells) {
         // Only a cell that was not read is absent.
         let Absent = s.result.cells[i].content else {
@@ -336,6 +347,7 @@ fn locate(mut s: Scan, node: xml.Stream, tag: Tag) -> Result[bool, Error] {
         }
     }
     s.pending.at = at
+    s.pending.index = i
     Ok(true)
 }
 
@@ -357,20 +369,23 @@ fn cell_style(node: xml.Stream, tag: Tag) -> Result[Option[u64], Error] {
     Ok(Some(number(raw)?))
 }
 
-fn cell_label(node: xml.Stream, tag: Tag) -> Option[String] {
-    if tag.address == NO_NAME {
-        return None
-    }
-    Some(string.from(xml.attribute_value(node, tag.address)))
-}
-
 fn start_cell(mut s: Scan, node: xml.Stream) -> Result[(), Error] {
     let tag = cell_tag(mut s.pending.keys, node)
-    if !locate(mut s, node, tag)? {
+    let has_address = tag.address != NO_NAME
+    let address = if has_address {
+        xml.attribute_value(node, tag.address)
+    } else {
+        ""
+    }
+    if !locate(mut s, address, has_address)? {
         return Ok(())
     }
     s.pending.active = true
-    s.pending.original = cell_label(node, tag)
+    s.pending.original = if has_address {
+        Some(string.from(address))
+    } else {
+        None
+    }
     s.pending.kind = cell_kind(node, tag)
     if let OtherKind = s.pending.kind {
         s.pending.other = string.from(xml.attribute_value(node, tag.kind))
@@ -388,7 +403,13 @@ fn start_cell(mut s: Scan, node: xml.Stream) -> Result[(), Error] {
 /// Read a cell that holds only a value.
 fn whole_cell(mut s: Scan, node: xml.Stream, idx: Index, cap: u64) -> Result[(), Error] {
     let tag = cell_tag(mut s.pending.keys, node)
-    if !locate(mut s, node, tag)? {
+    let has_address = tag.address != NO_NAME
+    let address = if has_address {
+        xml.attribute_value(node, tag.address)
+    } else {
+        ""
+    }
+    if !locate(mut s, address, has_address)? {
         return Ok(())
     }
     let kind = cell_kind(node, tag)
@@ -402,7 +423,23 @@ fn whole_cell(mut s: Scan, node: xml.Stream, idx: Index, cap: u64) -> Result[(),
     } else {
         Literal(scalar(kind, raw, idx, mut s.used, cap)?)
     }
-    put_cell(mut s, cell_label(node, tag), take data, style(idx, source, mut s.used, cap)?)
+    let fmt = style(idx, source, mut s.used, cap)?
+    let original: Option[String] = if has_address {
+        Some(string.from(address))
+    } else {
+        None
+    }
+    let at = s.pending.at
+    put_cell(
+        mut s,
+        workbook.Cell(
+            address: at,
+            original_a1: take original,
+            content: take data,
+            style: take fmt,
+            display: Unformatted,
+        ),
+    )
     Ok(())
 }
 
@@ -474,42 +511,33 @@ fn finish_cell(mut s: Scan, idx: Index, cap: u64) -> Result[(), Error] {
     let fmt = style(idx, s.pending.style, mut s.used, cap)?
     s.pending.active = false
     let original = replace(mut s.pending.original, None)
-    put_cell(mut s, take original, take data, take fmt)
+    let at = s.pending.at
+    put_cell(
+        mut s,
+        workbook.Cell(
+            address: at,
+            original_a1: take original,
+            content: take data,
+            style: take fmt,
+            display: Unformatted,
+        ),
+    )
     Ok(())
 }
 
-fn put_cell(
-    mut s: Scan,
-    take original: Option[String],
-    take data: workbook.Content,
-    take fmt: workbook.Style,
-) {
-    let i = offset(s.result.region, s.pending.at)
-    if i > list.len(s.result.cells) {
-        fill(mut s.result, i)
-    }
-    if i == list.len(s.result.cells) {
-        list.push(
-            mut s.result.cells,
-            workbook.Cell(
-                address: s.pending.at,
-                original_a1: take original,
-                content: take data,
-                style: take fmt,
-                display: Unformatted,
-            ),
-        )
+fn put_cell(mut s: Scan, take cell: workbook.Cell) {
+    let i = s.pending.index
+    let len = list.len(s.result.cells)
+    if i == len {
+        list.push(mut s.result.cells, take cell)
         return
     }
-    s.result.cells[
-        i
-    ] = workbook.Cell(
-        address: s.pending.at,
-        original_a1: take original,
-        content: take data,
-        style: take fmt,
-        display: Unformatted,
-    )
+    if i > len {
+        fill(mut s.result, i)
+        list.push(mut s.result.cells, take cell)
+        return
+    }
+    s.result.cells[i] = take cell
 }
 
 fn merge(mut s: Scan, mut covered: List[bool], span: workbook.Region) -> Result[(), Error] {
@@ -550,7 +578,8 @@ fn start_row(mut s: Scan, node: xml.Stream) -> Result[(), Error] {
         s.meta.ordered = false
     }
     s.column = 0
-    if s.row >= area.first.row && s.row <= area.last.row && marked(node, "hidden")? {
+    s.in_row = s.row >= area.first.row && s.row <= area.last.row
+    if s.in_row && marked(node, "hidden")? {
         s.hidden[s.row - area.first.row] = true
     }
     Ok(())
@@ -594,6 +623,9 @@ fn sheet_event(
     match token {
         Opened => {
             if at == CellNode {
+                if !s.in_row {
+                    return Ok(())
+                }
                 return start_cell(mut s, node)
             }
             if s.pending.active {
@@ -623,6 +655,9 @@ fn sheet_event(
         },
         Closed => {
             if at == WholeCell {
+                if !s.in_row {
+                    return Ok(())
+                }
                 return whole_cell(mut s, node, idx, caps.text_bytes)
             }
             if s.pending.active {
@@ -668,6 +703,8 @@ fn selection(
         meta: Metadata(ordered: true, merges: [], columns: [], bytes: 0),
         verified: false,
         prefix: false,
+        in_row: false,
+        width: area.last.column - area.first.column + 1,
         row: 0,
         left: 0,
         column: 0,
@@ -758,15 +795,20 @@ type Compiled {
 }
 
 fn format_of(mut c: Compiled, at: u64, style: workbook.Style) -> View[workbook.Format] in c {
-    while list.len(c.slots) <= at {
-        list.push(mut c.slots, 0)
+    if at >= list.len(c.slots) {
+        while list.len(c.slots) <= at {
+            list.push(mut c.slots, 0)
+        }
     }
-    if c.slots[at] == 0 {
+    let slot = c.slots[at]
+    if slot == 0 {
         let caps = workbook.DisplayLimits(format_bytes: 1024, result_bytes: 32767)
         list.push(mut c.formats, workbook.compile(style, caps))
-        c.slots[at] = list.len(c.formats)
+        let next = list.len(c.formats)
+        c.slots[at] = next
+        return c.formats[next - 1]
     }
-    c.formats[c.slots[at] - 1]
+    c.formats[slot - 1]
 }
 
 fn shown(

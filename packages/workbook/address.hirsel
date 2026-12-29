@@ -20,18 +20,50 @@ pub fn parse_a1(text: String) -> Result[Address, RangeError] noalloc {
     let n = list.len(b)
     let mut at = 0u64
     let mut column = 0u64
-    while at < n && int.is_ascii_alpha(b[at]) {
-        let digit: u64 = int.widen(int.to_ascii_upper(b[at]) - b'A' + 1)
-        if column > (MAX - digit) / 26 {
+    while at < n {
+        let lower = b[at] | 32
+        if lower < b'a' || lower > b'z' {
+            break
+        }
+        let digit: u64 = int.widen(lower - b'a' + 1)
+        if at >= 13 && column > (MAX - digit) / 26 {
             return Error(InvalidAddress)
         }
         column = column * 26 + digit
         at += 1
     }
-    if column == 0 || at == n || b[at] == b'0' {
+    if column == 0 || at == n || b[at] < b'1' || b[at] > b'9' {
         return Error(InvalidAddress)
     }
-    let row = int.parse_decimal_span(b, at, n, MAX) ?=> |_| InvalidAddress
+    let digits = n - at
+    if digits > 20 {
+        return Error(InvalidAddress)
+    }
+    let mut row: u64 = int.widen(b[at] - b'0')
+    at += 1
+    if digits < 20 {
+        while at < n {
+            let c = b[at]
+            if c < b'0' || c > b'9' {
+                return Error(InvalidAddress)
+            }
+            row = row * 10 + int.widen(c - b'0')
+            at += 1
+        }
+    } else {
+        while at < n {
+            let c = b[at]
+            if c < b'0' || c > b'9' {
+                return Error(InvalidAddress)
+            }
+            let d: u64 = int.widen(c - b'0')
+            if row > (MAX - d) / 10 {
+                return Error(InvalidAddress)
+            }
+            row = row * 10 + d
+            at += 1
+        }
+    }
     Ok(Address(row: row, column: column))
 }
 

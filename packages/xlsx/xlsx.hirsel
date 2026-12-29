@@ -41,13 +41,17 @@ type Shared {
     ends: List[u64]
 }
 
+type StyleEntry {
+    format_id: u64,
+    format_code: Option[String]
+}
+
 type Index {
     sheets: List[workbook.Sheet],
     targets: List[SheetTarget],
     system: workbook.DateSystem,
     strings: Shared,
-    styles: List[u64],
-    codes: Map[u64, String],
+    styles: List[StyleEntry],
     bytes: u64
 }
 
@@ -203,7 +207,9 @@ fn add_sheet(
 }
 
 fn style_event(
-    mut idx: Index,
+    mut used: u64,
+    mut style_ids: List[u64],
+    mut codes: Map[u64, String],
     at: Node,
     token: xml.Token,
     node: xml.Stream,
@@ -215,15 +221,15 @@ fn style_event(
             let Some(code) = attr(node, "formatCode") else {
                 return Error(Invalid("format code"))
             }
-            if map.contains(idx.codes, id) {
+            if map.contains(codes, id) {
                 return Error(Invalid("duplicate format"))
             }
-            charge(mut idx.bytes, 32 + string.byte_len(code), cap, "index_bytes")?
-            map.insert(mut idx.codes, id, string.from(code))
+            charge(mut used, 32 + string.byte_len(code), cap, "index_bytes")?
+            map.insert(mut codes, id, string.from(code))
         }
         if at == StyleNode {
-            charge(mut idx.bytes, 8, cap, "index_bytes")?
-            list.push(mut idx.styles, number(field(node, "numFmtId", "0"))?)
+            charge(mut used, 8, cap, "index_bytes")?
+            list.push(mut style_ids, number(field(node, "numFmtId", "0"))?)
         }
     }
     Ok(())
@@ -364,7 +370,6 @@ pub fn open(take input: Bytes, caps: Limits) -> Result[Book, Error] waits {
         system: Excel1900,
         strings: Shared(text: "", ends: []),
         styles: [],
-        codes: map.new(),
         bytes: 0,
     )
     scan(
@@ -391,6 +396,8 @@ pub fn open(take input: Bytes, caps: Limits) -> Result[Book, Error] waits {
         return Error(Invalid("no sheets"))
     }
     if let Some(style_part) = unique(links, "styles")? {
+        let mut style_ids: List[u64] = list.new()
+        let mut codes: Map[u64, String] = map.new()
         scan(
             mut dir,
             style_part,
@@ -398,12 +405,34 @@ pub fn open(take input: Bytes, caps: Limits) -> Result[Book, Error] waits {
             "styleSheet",
             mut scanned,
             scoped fn(at: Node, token: xml.Token, node: xml.Stream) -> Result[(), Error] {
-                style_event(mut idx, at, token, node, caps.index_bytes)
+                style_event(
+                    mut idx.bytes,
+                    mut style_ids,
+                    mut codes,
+                    at,
+                    token,
+                    node,
+                    caps.index_bytes,
+                )
             },
         )?
+        let mut styles: List[StyleEntry] = list.with_capacity(list.len(style_ids))
+        for id in style_ids {
+            let format_code: Option[String] = match map.get(codes, id) {
+                Some(code) => Some(string.from(code)),
+                None => None,
+            }
+            list.push(mut styles, StyleEntry(format_id: id, format_code: take format_code))
+        }
+        idx.styles = take styles
     }
     if let Some(text_part) = unique(links, "sharedStrings")? {
         strings(mut dir, text_part, caps, mut idx, mut scanned)?
+    }
+    let slot_count = std.order.max(list.len(idx.styles), 1)
+    let mut slots: List[u64] = list.with_capacity(slot_count)
+    for _ in 0 .. slot_count {
+        list.push(mut slots, 0)
     }
     Ok(Book(
         dir: take dir,
@@ -411,7 +440,7 @@ pub fn open(take input: Bytes, caps: Limits) -> Result[Book, Error] waits {
         index: take idx,
         scanned: scanned,
         metadata: map.new(),
-        compiled: Compiled(slots: [], formats: []),
+        compiled: Compiled(slots: take slots, formats: []),
         last: None,
         held: None,
     ))
