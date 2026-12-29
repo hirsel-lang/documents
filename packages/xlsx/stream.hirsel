@@ -220,6 +220,11 @@ type Place {
     fed: u64
 }
 
+/// The nodes with text of their own. No scan stops in one.
+fn holds_text(node: Node) -> bool noalloc {
+    node == ValueNode || node == FormulaNode || node == InlineText || node == TextNode
+}
+
 /// Accept the tokens of the given input, or stop before the last one accepted.
 fn consume(
     mut at: Place,
@@ -245,6 +250,9 @@ fn consume(
         match token {
             Opened => if done {
                 leave(mut at.cursor)
+            } else if holds_text(at.cursor.node) && xml.leaf(mut at.parser) {
+                let _ = accept(at.cursor.node, Characters, at.parser)?
+                at.again = Some(Closed)
             },
             Closed => if !done {
                 leave(mut at.cursor)

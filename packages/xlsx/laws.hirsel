@@ -221,6 +221,17 @@ fn range_before_scan() -> Result[(), ()] waits {
     let Error(Limit(_, 32, 33)) = xlsx.read(mut b, 0, span, 32) else {
         fail("cached limit")
     }
+    // The book keeps a copy of the last selection up to 16,384 cells.
+    let mut caps = xlsx.defaults()
+    caps.max_cells = 20000
+    let one = "<sheetData><row><c><v>1</v></c></row></sheetData>"
+    let mut b = result.unwrap(xlsx.open(fixture(sheet(one)), caps))
+    for (last, kept) in [("B8192", true), ("B8193", false)] {
+        let wide = area("A1:\(last)")
+        let _ = result.unwrap(xlsx.read(mut b, 0, wide, 20000))
+        let again = result.unwrap(xlsx.read(mut b, 0, wide, 20000))
+        assert(kept == (again.visited == 0))
+    }
     Ok(())
 }
 

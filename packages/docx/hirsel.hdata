@@ -37,10 +37,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/xml",
                 major: 3,
-                root: "sha256:34c76211d5734ede1895c91c8515131902a04e8d38a1f7e17afbbc8f523f4460",
+                root: "sha256:9c13c01917b7f85217fac750481bf0c666a388b01c05280ae4c172ee7b1d6e29",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/formats",
-                    rev: "c7a8085654fa35628eaedacd37ceda2ae19012d1",
+                    rev: "7b1ee14286d7727817c2ef7b70d870e117c0a555",
                     dir: Some("packages/xml"),
                 ),
                 authority: [],

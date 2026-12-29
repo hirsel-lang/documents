@@ -635,9 +635,64 @@ fn write_value(
     }
 }
 
+/// Whether a number is written as General shows it: an optional minus sign, a whole part without
+/// extra leading zeros, and perhaps a fraction that does not end in zero.
+fn is_plain(raw: String) -> bool noalloc {
+    if raw == "0" {
+        return true
+    }
+    let b = string.as_bytes(raw)
+    let n = list.len(b)
+    let start = if n > 0 && b[0] == b'-' {
+        1u64
+    } else {
+        0
+    }
+    let point = digits_end(b, start)
+    if n > 1024 || point == start {
+        return false
+    }
+    if b[start] == b'0' && (point > start + 1 || point == n) {
+        return false
+    }
+    point == n
+        || (b[point] == b'.' && point + 1 < n && digits_end(b, point + 1) == n && b[n - 1] != b'0')
+}
+
+fn digits_end(b: Bytes, from: u64) -> u64 noalloc {
+    let mut at = from
+    while at < list.len(b) && int.is_ascii_digit(b[at]) {
+        at += 1
+    }
+    at
+}
+
+/// The text of a value that its format shows as it is written.
+fn unchanged(value: Value, format: Format) -> Option[Display] {
+    if let Some(_) = format.fault {
+        return None
+    }
+    if let Numeric(Lexeme(raw)) = value {
+        if format.general && string.byte_len(raw) <= format.result_cap && is_plain(raw) {
+            return Some(Approximate(string.from(raw)))
+        }
+    }
+    if let Text(text) = value {
+        if let None = format.text_fault {
+            if !format.wraps && string.byte_len(text) <= format.result_cap {
+                return Some(Exact(string.from(text)))
+            }
+        }
+    }
+    None
+}
+
 /// Render a value without changing the source cell. Serial 60 in Excel1900
 /// displays 1900-02-29 for compatibility even though that day never existed.
 pub fn render(value: Value, format: Format, system: Option[DateSystem]) -> Display {
+    if let Some(take shown) = unchanged(value, format) {
+        return take shown
+    }
     let mut out = Output(text: "", cap: format.result_cap, approximate: false)
     if let Error(reason) = write_value(mut out, value, format, system) {
         return Unsupported(clone(reason))

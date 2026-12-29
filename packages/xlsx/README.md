@@ -53,7 +53,8 @@ later reads of an ordered sheet can stop after the last requested row.
 Such a read keeps its place, and a next read of rows further down the same
 sheet continues from there instead of from the top.
 Unordered sheets require a complete scan. An exact repeat of the last
-successful selection returns owned cells without reading a member.
+successful selection returns owned cells without reading a member, when that
+selection had at most 16,384 cells.
 
 `xlsx.visited(book)` counts expanded member bytes from open and subsequent
 reads. `selection.visited` is the increase for that read, including the rest

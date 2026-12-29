@@ -270,6 +270,33 @@ fn decimal_display() -> Result[(), ()] {
         fail("percent")
     }
     assert(percent == "15%")
+    for (
+        raw,
+        expected,
+    ) in [
+        ("0", "0"),
+        ("-12.05", "-12.05"),
+        ("100", "100"),
+        ("-0", "0"),
+        ("007", "7"),
+        ("00.5", "0.5"),
+        ("0.50", "0.5"),
+        ("1.0", "1"),
+        ("5.", "5"),
+        (".5", "0.5"),
+        ("+5", "5"),
+        ("1e3", "1000"),
+    ] {
+        let Approximate(actual) = builtin(raw, 0) else {
+            fail("General \(raw)")
+        }
+        assert(actual == expected)
+    }
+    for raw in ["", "-", ".", "1.2.3", "1x", "--1"] {
+        let Unsupported(_) = builtin(raw, 0) else {
+            fail("not a number: \(raw)")
+        }
+    }
     let Approximate(plain) = builtin("001.20E+2", 0) else {
         fail("width")
     }
