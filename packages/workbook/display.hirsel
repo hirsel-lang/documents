@@ -31,7 +31,7 @@ type Section {
     lead: Run,
     trail: Run,
     shape: Shape,
-    clock: Result[Clock, String]
+    clock: Result[DatePlan, String]
 }
 
 fn no_run() -> Run noalloc {
@@ -55,7 +55,7 @@ fn plain_section() -> Section noalloc {
         lead: no_run(),
         trail: no_run(),
         shape: Unread,
-        clock: Ok(Clock(places: 0, units: 1, clock: false, meridian: false)),
+        clock: Ok(empty_date_plan()),
     )
 }
 
@@ -262,7 +262,7 @@ fn parse_section(code: String) -> Result[Section, String] {
 /// Works out what does not depend on the value. A fault here only counts once a value needs it.
 fn prepare(mut s: Section) {
     if s.dates {
-        s.clock = clock_of(string.slice(s.code, s.begin, s.end))
+        s.clock = date_plan(string.slice(s.code, s.begin, s.end), s.english)
         return
     }
     s.lead = run(s.currency, string.slice(s.code, s.first, s.begin))
