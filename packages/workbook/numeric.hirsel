@@ -298,8 +298,7 @@ fn round_parsed(b: Bytes, p: Parsed, up: u64, down: u64, places: u64) -> Rounded
 }
 
 fn push_ascii_digit(mut out: String, d: u8) {
-    let idx: u64 = int.widen(d - b'0')
-    string.push(mut out, string.slice("0123456789", idx, idx + 1))
+    string.push_char(mut out, option.unwrap(char.from_u32(int.widen(d))))
 }
 
 /// The number of bytes that `write_fixed_rounded` appends for a number already rounded to `l.places`.
@@ -328,7 +327,9 @@ fn write_fixed_rounded(mut out: String, raw: String, r: Rounded, mask: String, l
     if blanks > 0 {
         string.push_fill(mut out, ' ', blanks)
     }
-    let direct_whole = !r.synthetic_one && r.carry_at >= r.eff_len && len <= r.wlen
+    let direct_whole = !r.synthetic_one
+        && (r.carry_at >= r.eff_len || r.carry_at >= len)
+        && len <= r.wlen
     if !l.group {
         if count > len {
             string.push_fill(mut out, '0', count - len)
@@ -370,23 +371,27 @@ fn write_fixed_rounded(mut out: String, raw: String, r: Rounded, mask: String, l
     if l.dot < string.byte_len(mask) {
         string.push_char(mut out, '.')
         let flen = rounded_frac_len(r)
-        let direct_frac = !r.synthetic_one
-            && r.carry_at >= r.eff_len
-            && r.above == r.wlen
-            && r.below == r.lz
-        if direct_frac {
+        let aligned_frac = !r.synthetic_one && r.above == r.wlen && r.below == r.lz
+        if aligned_frac && r.carry_at >= r.eff_len {
             if flen > 0 {
                 string.push(mut out, string.slice(raw, r.f0, r.f0 + flen))
             }
+        } else if aligned_frac && r.carry_at >= r.above && flen > 0 {
+            if flen > 1 {
+                string.push(mut out, string.slice(raw, r.f0, r.f0 + flen - 1))
+            }
+            push_ascii_digit(mut out, b[r.f0 + flen - 1] + 1)
         } else {
             for f in 0 .. flen {
                 push_ascii_digit(mut out, rounded_frac_digit(b, r, f))
             }
         }
-        for i in flen .. l.places {
-            if i < l.decimals {
-                string.push_char(mut out, '0')
-            } else if string.as_bytes(mask)[l.dot + 1 + i] == b'?' {
+        if flen < l.decimals {
+            string.push_fill(mut out, '0', l.decimals - flen)
+        }
+        let tail_start = std.order.max(flen, l.decimals)
+        for i in tail_start .. l.places {
+            if string.as_bytes(mask)[l.dot + 1 + i] == b'?' {
                 string.push_char(mut out, ' ')
             }
         }

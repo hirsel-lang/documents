@@ -569,7 +569,10 @@ fn open_number(mut out: Output, s: Section, sign: bool) -> Result[(), String] {
     if sign {
         emit(mut out, "-")?
     }
-    emit_run(mut out, s.lead)
+    if string.byte_len(s.lead.text) > 0 || s.lead.approximate || s.lead.broken {
+        return emit_run(mut out, s.lead)
+    }
+    Ok(())
 }
 
 fn general(
@@ -661,7 +664,10 @@ fn numeric(
     } else {
         open_number(mut out, s, false)?
     }
-    emit_run(mut out, s.trail)
+    if string.byte_len(s.trail.text) > 0 || s.trail.approximate || s.trail.broken {
+        return emit_run(mut out, s.trail)
+    }
+    Ok(())
 }
 
 fn text_display(mut out: Output, text: String, format: Format) -> Result[(), String] {
@@ -738,7 +744,7 @@ fn is_plain(raw: String) -> bool noalloc {
 
 fn digits_end(b: Bytes, from: u64) -> u64 noalloc {
     let mut at = from
-    while at < list.len(b) && int.is_ascii_digit(b[at]) {
+    while at < list.len(b) && b[at] >= b'0' && b[at] <= b'9' {
         at += 1
     }
     at

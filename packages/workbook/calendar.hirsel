@@ -59,17 +59,27 @@ fn time_units(fraction: String, units: u64) -> u64 noalloc {
     carry + round
 }
 
-fn date_name(mut out: Output, name: String, width: u64) -> Result[(), String] {
-    if width == 3 {
-        return emit(mut out, string.slice(name, 0, 3))
+fn push_bytes_cap(mut buf: Bytes, src: Bytes, cap: u64) -> Result[(), String] {
+    if list.len(src) > cap - list.len(buf) {
+        return Error("result limit")
     }
-    if width == 5 {
-        return emit(mut out, string.slice(name, 0, 1))
-    }
-    emit(mut out, name)
+    list.append(mut buf, src)
+    Ok(())
 }
 
-fn month_name(mut out: Output, month: u64, width: u64) -> Result[(), String] {
+fn date_name(mut buf: Bytes, name: String, width: u64, cap: u64) -> Result[(), String] {
+    let b = string.as_bytes(name)
+    let len = if width == 3 {
+        3u64
+    } else if width == 5 {
+        1u64
+    } else {
+        list.len(b)
+    }
+    push_bytes_cap(mut buf, list.slice(b, 0, len), cap)
+}
+
+fn month_name(mut buf: Bytes, month: u64, width: u64, cap: u64) -> Result[(), String] {
     let name = match month {
         1 => "January",
         2 => "February",
@@ -84,10 +94,10 @@ fn month_name(mut out: Output, month: u64, width: u64) -> Result[(), String] {
         11 => "November",
         _ => "December",
     }
-    date_name(mut out, name, width)
+    date_name(mut buf, name, width, cap)
 }
 
-fn day_name(mut out: Output, weekday: u64, width: u64) -> Result[(), String] {
+fn day_name(mut buf: Bytes, weekday: u64, width: u64, cap: u64) -> Result[(), String] {
     let name = match weekday {
         0 => "Saturday",
         1 => "Sunday",
@@ -97,7 +107,7 @@ fn day_name(mut out: Output, weekday: u64, width: u64) -> Result[(), String] {
         5 => "Thursday",
         _ => "Friday",
     }
-    date_name(mut out, name, width)
+    date_name(mut buf, name, width, cap)
 }
 
 fn names_noon(code: String, at: u64) -> bool noalloc {
@@ -136,28 +146,61 @@ fn digit_count(value: u64) -> u64 noalloc {
     n
 }
 
-/// Appends at least `width` digits.
-fn emit_digits(mut out: Output, value: u64, width: u64) -> Result[(), String] {
-    let count = std.order.max(width, digit_count(value))
-    if count > out.cap - string.byte_len(out.text) {
-        return Error("result limit")
-    }
-    if count == 2 && value < 100 {
-        string.push(mut out.text, string.slice(PAIRS, value * 2, value * 2 + 2))
+/// Appends at least `width` ASCII digits into `buf` without exceeding `cap`.
+fn push_digits(mut buf: Bytes, value: u64, width: u64, cap: u64) -> Result[(), String] {
+    let pairs = string.as_bytes(PAIRS)
+    if width == 2 && value < 100 {
+        if 2 > cap - list.len(buf) {
+            return Error("result limit")
+        }
+        let idx = value * 2
+        list.push(mut buf, pairs[idx])
+        list.push(mut buf, pairs[idx + 1])
         return Ok(())
     }
-    if count == 4 && value < 10000 {
+    if width == 4 && value < 10000 {
+        if 4 > cap - list.len(buf) {
+            return Error("result limit")
+        }
         let hi = value / 100
         let lo = value - hi * 100
-        string.push(mut out.text, string.slice(PAIRS, hi * 2, hi * 2 + 2))
-        string.push(mut out.text, string.slice(PAIRS, lo * 2, lo * 2 + 2))
+        list.push(mut buf, pairs[hi * 2])
+        list.push(mut buf, pairs[hi * 2 + 1])
+        list.push(mut buf, pairs[lo * 2])
+        list.push(mut buf, pairs[lo * 2 + 1])
         return Ok(())
     }
-    if count == 1 && value < 10 {
-        string.push(mut out.text, string.slice(PAIRS, value * 2 + 1, value * 2 + 2))
+    if width == 1 && value < 10 {
+        if 1 > cap - list.len(buf) {
+            return Error("result limit")
+        }
+        list.push(mut buf, b'0' + int.narrow(value))
         return Ok(())
     }
-    string.push_uint(mut out.text, value, 10, width, '0')
+    let count = std.order.max(width, digit_count(value))
+    if count > cap - list.len(buf) {
+        return Error("result limit")
+    }
+    let mut tmp: Inline[u8, 20] = [0; 20]
+    let mut v = value
+    let mut pos = 20u64
+    if v == 0 {
+        pos -= 1
+        tmp[pos] = b'0'
+    } else {
+        while v > 0 {
+            pos -= 1
+            tmp[pos] = b'0' + int.narrow(v % 10)
+            v /= 10
+        }
+    }
+    let written = 20 - pos
+    for _ in written .. count {
+        list.push(mut buf, b'0')
+    }
+    for i in pos .. 20 {
+        list.push(mut buf, tmp[i])
+    }
     Ok(())
 }
 
@@ -395,18 +438,15 @@ fn date_plan(code: String, english: bool) -> Result[DatePlan, String] {
     ))
 }
 
-fn parse_serial_span(b: Bytes, start: u64, end: u64) -> Result[u64, String] noalloc {
+fn parse_serial_span(b: Bytes, start: u64, end: u64) -> u64 noalloc {
     if end - start > 7 {
-        return Error("date range")
+        return 2958466
     }
     let mut serial = 0u64
     for i in start .. end {
         serial = serial * 10 + int.widen(b[i] - b'0')
     }
-    if serial > 2958465 {
-        return Error("date range")
-    }
-    Ok(serial)
+    serial
 }
 
 fn calendar(
@@ -424,7 +464,7 @@ fn calendar(
     let mut ticks = 0u64
     if p.exp_up == 0 && p.exp_down == 0 {
         if p.w0 < p.w1 {
-            serial = parse_serial_span(string.as_bytes(raw), p.w0, p.w1)?
+            serial = parse_serial_span(string.as_bytes(raw), p.w0, p.w1)
         }
         if plan.clock && p.f0 < p.f1 {
             ticks = time_units(string.slice(raw, p.f0, p.f1), 86400 * plan.units)
@@ -432,11 +472,14 @@ fn calendar(
     } else {
         let x = materialize(raw, p)
         if x.first < x.point {
-            serial = parse_serial_span(string.as_bytes(x.digits), x.first, x.point)?
+            serial = parse_serial_span(string.as_bytes(x.digits), x.first, x.point)
         }
         if plan.clock && x.point < x.last {
             ticks = time_units(fraction(x), 86400 * plan.units)
         }
+    }
+    if serial > 2958465 {
+        return Error("date range")
     }
     let elapsed = serial * 86400 + ticks / plan.units
     if epoch == Excel1904 {
@@ -450,7 +493,9 @@ fn calendar(
         return Error("date range")
     }
     out.approximate = out.approximate || plan.approximate
-    string.reserve(mut out.text, std.order.min(plan.min_bytes, out.cap))
+    let cap = out.cap
+    let mut buf: Bytes = list.with_capacity(std.order.min(plan.min_bytes, cap))
+    let lit_bytes = string.as_bytes(plan.literals)
     let date = if plan.needs_date {
         civil(serial)
     } else {
@@ -463,33 +508,50 @@ fn calendar(
     }
     for part in plan.parts {
         match part {
-            DateLiteral(start, end) => emit(mut out, string.slice(plan.literals, start, end))?,
-            YearFull(width) => emit_digits(mut out, date.year, width)?,
-            YearShort => emit_digits(mut out, date.year % 100, 2)?,
-            MonthNum(width) => emit_digits(mut out, date.month, width)?,
-            MonthName(width) => month_name(mut out, date.month, width)?,
-            DayNum(width) => emit_digits(mut out, date.day, width)?,
-            DayName(width) => day_name(mut out, serial % 7, width)?,
-            Hour12(width) => emit_digits(mut out, (hour + 11) % 12 + 1, width)?,
-            Hour24(width) => emit_digits(mut out, hour, width)?,
-            Minute(width) => emit_digits(mut out, elapsed / 60 % 60, width)?,
-            Second(width) => emit_digits(mut out, elapsed % 60, width)?,
-            TotalHours(width) => emit_digits(mut out, elapsed / 3600, width)?,
-            TotalMinutes(width) => emit_digits(mut out, elapsed / 60, width)?,
-            TotalSeconds(width) => emit_digits(mut out, elapsed, width)?,
-            FractionSeconds(places) => {
-                emit(mut out, ".")?
-                emit_digits(mut out, ticks % plan.units, places)?
+            DateLiteral(start, end) => if end - start == 1 {
+                if 1 > cap - list.len(buf) {
+                    return Error("result limit")
+                }
+                list.push(mut buf, lit_bytes[start])
+            } else {
+                push_bytes_cap(mut buf, list.slice(lit_bytes, start, end), cap)?
             },
-            Meridian => emit(
-                mut out,
-                if hour < 12 {
-                    "AM"
-                } else {
-                    "PM"
-                },
-            )?,
+            YearFull(width) => push_digits(mut buf, date.year, width, cap)?,
+            YearShort => push_digits(mut buf, date.year % 100, 2, cap)?,
+            MonthNum(width) => push_digits(mut buf, date.month, width, cap)?,
+            MonthName(width) => month_name(mut buf, date.month, width, cap)?,
+            DayNum(width) => push_digits(mut buf, date.day, width, cap)?,
+            DayName(width) => day_name(mut buf, serial % 7, width, cap)?,
+            Hour12(width) => push_digits(mut buf, (hour + 11) % 12 + 1, width, cap)?,
+            Hour24(width) => push_digits(mut buf, hour, width, cap)?,
+            Minute(width) => push_digits(mut buf, elapsed / 60 % 60, width, cap)?,
+            Second(width) => push_digits(mut buf, elapsed % 60, width, cap)?,
+            TotalHours(width) => push_digits(mut buf, elapsed / 3600, width, cap)?,
+            TotalMinutes(width) => push_digits(mut buf, elapsed / 60, width, cap)?,
+            TotalSeconds(width) => push_digits(mut buf, elapsed, width, cap)?,
+            FractionSeconds(places) => {
+                if 1 > cap - list.len(buf) {
+                    return Error("result limit")
+                }
+                list.push(mut buf, b'.')
+                push_digits(mut buf, ticks % plan.units, places, cap)?
+            },
+            Meridian => {
+                if 2 > cap - list.len(buf) {
+                    return Error("result limit")
+                }
+                list.push(
+                    mut buf,
+                    if hour < 12 {
+                        b'A'
+                    } else {
+                        b'P'
+                    },
+                )
+                list.push(mut buf, b'M')
+            },
         }
     }
+    out.text = result.unwrap(string.from_utf8(take buf))
     Ok(())
 }
