@@ -198,13 +198,13 @@ fn add_sheet(
 
 fn style_event(
     mut idx: Index,
-    path: String,
+    at: Node,
     token: xml.Token,
     node: xml.Stream,
     cap: u64,
 ) -> Result[(), Error] {
     if let Opened = token {
-        if path == "/styleSheet/numFmts/numFmt" {
+        if at == FormatNode {
             let id = number(field(node, "numFmtId", ""))?
             let Some(code) = attr(node, "formatCode") else {
                 return Error(Invalid("format code"))
@@ -215,7 +215,7 @@ fn style_event(
             charge(mut idx.bytes, 32 + string.byte_len(code), cap, "index_bytes")?
             map.insert(mut idx.codes, id, string.from(code))
         }
-        if path == "/styleSheet/cellXfs/xf" {
+        if at == StyleNode {
             charge(mut idx.bytes, 8, cap, "index_bytes")?
             list.push(mut idx.styles, number(field(node, "numFmtId", "0"))?)
         }
@@ -244,29 +244,29 @@ fn append_text(mut out: String, raw: String) -> Result[(), Error] {
     let b = string.as_bytes(raw)
     let mut at = 0u64
     let mut start = 0u64
-    while at + 7 <= list.len(b) {
-        if let Some(unit) = escape_unit(b, at) {
-            string.push(mut out, string.slice(raw, start, at))
-            at += 7
-            let mut scalar = unit
-            if unit >= 55296 && unit <= 56319 {
-                let Some(low) = escape_unit(b, at) else {
-                    return Error(Invalid("text escape"))
-                }
-                if low < 56320 || low > 57343 {
-                    return Error(Invalid("text escape"))
-                }
-                scalar = 65536 + (unit - 55296) * 1024 + (low - 56320)
-                at += 7
-            }
-            let Some(ch) = char.from_u32(scalar) else {
+    while let Some(mark) = list.find_byte(b, at, list.len(b), b'_') {
+        let Some(unit) = escape_unit(b, mark) else {
+            at = mark + 1
+            continue
+        }
+        string.push(mut out, string.slice(raw, start, mark))
+        at = mark + 7
+        let mut scalar = unit
+        if unit >= 55296 && unit <= 56319 {
+            let Some(low) = escape_unit(b, at) else {
                 return Error(Invalid("text escape"))
             }
-            string.push_char(mut out, ch)
-            start = at
-        } else {
-            at += 1
+            if low < 56320 || low > 57343 {
+                return Error(Invalid("text escape"))
+            }
+            scalar = 65536 + (unit - 55296) * 1024 + (low - 56320)
+            at += 7
         }
+        let Some(ch) = char.from_u32(scalar) else {
+            return Error(Invalid("text escape"))
+        }
+        string.push_char(mut out, ch)
+        start = at
     }
     string.push(mut out, string.slice(raw, start, list.len(b)))
     Ok(())
@@ -287,20 +287,20 @@ fn strings(
         caps.xml_caps,
         "sst",
         mut scanned,
-        scoped fn(path: String, token: xml.Token, node: xml.Stream) -> Result[(), Error] {
+        scoped fn(at: Node, token: xml.Token, node: xml.Stream) -> Result[(), Error] {
             if let Characters = token {
                 let s = xml.token_text(node)
-                if path == "/sst/si/t" || path == "/sst/si/r/t" {
+                if at == TextNode {
                     charge(mut idx.bytes, string.byte_len(s), caps.index_bytes, "index_bytes")?
                     string.push(mut run, s)
                 }
             }
             if let Closed = token {
-                if path == "/sst/si/t" || path == "/sst/si/r/t" {
+                if at == TextNode {
                     append_text(mut current, run)?
                     string.clear(mut run)
                 }
-                if path == "/sst/si" {
+                if at == TextItem {
                     charge(mut idx.bytes, 24, caps.index_bytes, "index_bytes")?
                     list.push(mut idx.strings, string.from(current))
                     string.clear(mut current)
@@ -357,14 +357,14 @@ pub fn open(take input: Bytes, caps: Limits) -> Result[Book, Error] waits {
         caps.xml_caps,
         "workbook",
         mut scanned,
-        scoped fn(path: String, token: xml.Token, node: xml.Stream) -> Result[(), Error] {
+        scoped fn(at: Node, token: xml.Token, node: xml.Stream) -> Result[(), Error] {
             if let Opened = token {
-                if path == "/workbook/workbookPr" {
-                    if flag(field(node, "date1904", "0"))? {
+                if at == BookSettings {
+                    if marked(node, "date1904")? {
                         idx.system = Excel1904
                     }
                 }
-                if path == "/workbook/sheets/sheet" {
+                if at == SheetNode {
                     add_sheet(mut idx, node, targets, caps.index_bytes)?
                 }
             }
@@ -381,8 +381,8 @@ pub fn open(take input: Bytes, caps: Limits) -> Result[Book, Error] waits {
             caps.xml_caps,
             "styleSheet",
             mut scanned,
-            scoped fn(path: String, token: xml.Token, node: xml.Stream) -> Result[(), Error] {
-                style_event(mut idx, path, token, node, caps.index_bytes)
+            scoped fn(at: Node, token: xml.Token, node: xml.Stream) -> Result[(), Error] {
+                style_event(mut idx, at, token, node, caps.index_bytes)
             },
         )?
     }

@@ -262,6 +262,36 @@ fn verified_prefix_and_late_metadata() -> Result[(), ()] waits {
     Ok(())
 }
 
+/// The address, number and style of each cell, with a dot for what is not there.
+fn outline(block: workbook.Selection) -> String {
+    let mut out = ""
+    for cell in block.cells {
+        string.push(mut out, result.unwrap(workbook.a1(cell.address)))
+        if let Literal(Numeric(Lexeme(raw))) = cell.content {
+            string.push(mut out, "=\(raw)")
+        } else if let Absent = cell.content {
+            string.push_char(mut out, '.')
+        } else {
+            string.push(mut out, "?")
+        }
+        if let Some(index) = cell.style.index {
+            string.push(mut out, "s\(index)")
+        }
+        string.push_char(mut out, ' ')
+    }
+    take out
+}
+
+@test
+fn elements_count_only_at_their_path() -> Result[(), ()] waits {
+    let mut b = book(
+        "<sheetData xmlns:x='urn:x'><row r='1'><c r='A1' s='1'><v>1</v></c><x:c r='B1'><v>9</v></x:c><c r='C1' s=''><v>2</v><x:v>9</x:v></c></row><row r='2'><c r='B2'><v>3</v><c r='C2'><v>9</v></c><row r='7'/></c><v>9</v></row><x:row r='3'><c r='B3'><v>9</v></c></x:row><row r='3'><c r='C3'><v>4</v></c></row></sheetData><row r='1'><c r='B1'><v>9</v></c></row>",
+    )
+    let block = result.unwrap(xlsx.read(mut b, 0, area("A1:C3"), 9))
+    assert(outline(block) == "A1=1s1 B1. C1=2 A2. B2=3 C2. A3. B3. C3=4 ")
+    Ok(())
+}
+
 @test
 fn non_monotone_rows() -> Result[(), ()] waits {
     let mut b = book(

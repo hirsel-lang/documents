@@ -2,11 +2,24 @@ const ROWS: u64 = 1048576
 
 const COLS: u64 = 16384
 
+/// How a cell's type attribute says to read its value. `OtherKind` is a type this reader refuses.
+type Kind =
+    NumberKind
+    | SharedKind
+    | TextKind
+    | InlineKind
+    | FlagKind
+    | ErrorKind
+    | DateKind
+    | OtherKind
+
+/// The cell being read. Its buffers serve every cell.
 type Pending {
     active: bool,
     at: workbook.Address,
     original: Option[String],
-    kind: String,
+    kind: Kind,
+    other: String,
     style: Option[u64],
     has_value: bool,
     value: String,
@@ -46,8 +59,6 @@ type Scan {
     pending: Pending,
     used: u64,
     result: workbook.Selection,
-    seen: List[bool],
-    covered: List[bool],
     hidden: List[bool],
     columns: List[bool],
     data: bool
@@ -58,7 +69,8 @@ fn empty() -> Pending {
         active: false,
         at: workbook.Address(row: 0, column: 0),
         original: None,
-        kind: "",
+        kind: NumberKind,
+        other: "",
         style: None,
         has_value: false,
         value: "",
@@ -67,6 +79,19 @@ fn empty() -> Pending {
         formula: "",
         shared: None,
     )
+}
+
+fn kind_of(name: String) -> Kind noalloc {
+    match name {
+        "n" => NumberKind,
+        "s" => SharedKind,
+        "str" => TextKind,
+        "inlineStr" => InlineKind,
+        "b" => FlagKind,
+        "e" => ErrorKind,
+        "d" => DateKind,
+        _ => OtherKind,
+    }
 }
 
 fn outside(at: workbook.Address) -> bool {
@@ -156,47 +181,46 @@ fn value(p: Pending, idx: Index, mut used: u64, cap: u64) -> Result[workbook.Cac
     if !p.has_value {
         return Ok(Missing)
     }
-    if p.kind == "str" {
-        let mut text = string.new()
+    if let TextKind = p.kind {
+        let mut text = string.with_capacity(string.byte_len(p.value))
         append_text(mut text, p.value)?
         return Ok(Cached(Text(take text)))
     }
-    if p.kind == "inlineStr" {
+    if let InlineKind = p.kind {
         return Ok(Cached(Text(string.from(p.value))))
     }
     if p.value == "" {
         return Ok(CachedBlank)
     }
     match p.kind {
-        "s" => {
+        SharedKind => {
             let n = number(string.trim_ascii(p.value))?
             if n >= list.len(idx.strings) {
                 return Error(Invalid("shared string index"))
             }
             let s = idx.strings[n]
             charge(mut used, string.byte_len(s), cap, "text_bytes")?
-            return Ok(Cached(Text(string.from(s))))
+            Ok(Cached(Text(string.from(s))))
         },
-        "b" => {
+        FlagKind => {
             let raw = string.trim_ascii(p.value)
             if string.eq_ignore_ascii_case(raw, "true")
                 || string.eq_ignore_ascii_case(raw, "false") {
                 return Ok(Cached(Boolean(string.eq_ignore_ascii_case(raw, "true"))))
             }
-            return Ok(Cached(Boolean(flag(raw)?)))
+            Ok(Cached(Boolean(flag(raw)?)))
         },
-        "e" => return Ok(Cached(ErrorValue(string.from(p.value)))),
-        "d" => return Ok(Cached(DateTime(string.from(p.value)))),
-        _ => {},
+        ErrorKind => Ok(Cached(ErrorValue(string.from(p.value)))),
+        DateKind => Ok(Cached(DateTime(string.from(p.value)))),
+        NumberKind => {
+            let token = string.trim_ascii(p.value)
+            if !decimal(token) {
+                return Error(Invalid("numeric cell"))
+            }
+            Ok(Cached(Numeric(Lexeme(string.from(token)))))
+        },
+        TextKind | InlineKind | OtherKind => Error(Unsupported(string.from(p.other))),
     }
-    if p.kind != "n" {
-        return Error(Unsupported(string.from(p.kind)))
-    }
-    let token = string.trim_ascii(p.value)
-    if !decimal(token) {
-        return Error(Invalid("numeric cell"))
-    }
-    Ok(Cached(Numeric(Lexeme(string.from(token)))))
 }
 
 fn content(p: Pending, idx: Index, mut used: u64, cap: u64) -> Result[workbook.Content, Error] {
@@ -221,7 +245,26 @@ fn content(p: Pending, idx: Index, mut used: u64, cap: u64) -> Result[workbook.C
 }
 
 fn start_cell(mut s: Scan, node: xml.Stream) -> Result[(), Error] {
-    let original = attr(node, "r")
+    let mut original: Option[View[String]] in node = None
+    let mut kind: Option[View[String]] in node = None
+    let mut style: Option[View[String]] in node = None
+    for i in 0u64 .. xml.attribute_count(node) {
+        let name = xml.attribute_name(node, i)
+        if name.namespace_uri == "" {
+            match name.local {
+                "r" => {
+                    original = Some(xml.attribute_value(node, i))
+                },
+                "s" => {
+                    style = Some(xml.attribute_value(node, i))
+                },
+                "t" => {
+                    kind = Some(xml.attribute_value(node, i))
+                },
+                _ => {},
+            }
+        }
+    }
     let at = match original {
         Some(label) => workbook.parse_a1(label) ?=> |_| Invalid("cell address"),
         None => workbook.Address(row: s.row, column: s.column + 1),
@@ -234,87 +277,129 @@ fn start_cell(mut s: Scan, node: xml.Stream) -> Result[(), Error] {
         return Ok(())
     }
     let i = offset(s.result.region, at)
-    if s.seen[i] {
-        return Error(Invalid("duplicate cell"))
+    if i < list.len(s.result.cells) {
+        // Only a cell that was not read is absent.
+        let Absent = s.result.cells[i].content else {
+            return Error(Invalid("duplicate cell"))
+        }
     }
-    s.seen[i] = true
-    s.pending = empty()
     s.pending.active = true
     s.pending.at = at
     s.pending.original = match original {
         Some(label) => Some(string.from(label)),
         None => None,
     }
-    s.pending.kind = field(node, "t", "n")
-    if let Some(raw) = attr(node, "s") {
-        if raw != "" {
-            s.pending.style = Some(number(raw)?)
-        }
+    s.pending.kind = match kind {
+        Some(name) => kind_of(name),
+        None => NumberKind,
+    }
+    if let OtherKind = s.pending.kind {
+        s.pending.other = string.from(option.unwrap(kind))
+    }
+    s.pending.has_value = false
+    s.pending.has_formula = false
+    s.pending.shared = None
+    string.clear(mut s.pending.value)
+    string.clear(mut s.pending.run)
+    string.clear(mut s.pending.formula)
+    s.pending.style = match style {
+        Some(raw) => if raw == "" {
+            None
+        } else {
+            Some(number(raw)?)
+        },
+        None => None,
     }
     Ok(())
 }
 
-fn capture(
-    mut s: Scan,
-    path: String,
-    token: xml.Token,
-    node: xml.Stream,
-    idx: Index,
-    cap: u64,
-) -> Result[(), Error] {
-    if let Opened = token {
-        if path == "/worksheet/sheetData/row/c/f" {
-            if s.pending.has_formula {
-                return Error(Invalid("duplicate formula"))
-            }
-            s.pending.has_formula = true
-            if let Some(si) = attr(node, "si") {
-                s.pending.shared = Some(number(si)?)
-            }
+/// Begin the formula or the value of the open cell.
+fn start_part(mut p: Pending, at: Node, node: xml.Stream) -> Result[(), Error] {
+    if at == FormulaNode {
+        if p.has_formula {
+            return Error(Invalid("duplicate formula"))
         }
-        if path == "/worksheet/sheetData/row/c/v" || path == "/worksheet/sheetData/row/c/is" {
-            if s.pending.has_value {
-                return Error(Invalid("duplicate value"))
-            }
-            s.pending.has_value = true
+        p.has_formula = true
+        if let Some(si) = attr(node, "si") {
+            p.shared = Some(number(si)?)
         }
     }
-    if let Characters = token {
-        let text = xml.token_text(node)
-        if path == "/worksheet/sheetData/row/c/f" {
-            charge(mut s.used, string.byte_len(text), cap, "text_bytes")?
-            string.push(mut s.pending.formula, text)
+    if at == ValueNode || at == InlineNode {
+        if p.has_value {
+            return Error(Invalid("duplicate value"))
         }
-        if path == "/worksheet/sheetData/row/c/v" {
-            charge(mut s.used, string.byte_len(text), cap, "text_bytes")?
-            string.push(mut s.pending.value, text)
-        }
-        if path == "/worksheet/sheetData/row/c/is/t"
-            || path == "/worksheet/sheetData/row/c/is/r/t" {
-            charge(mut s.used, string.byte_len(text), cap, "text_bytes")?
-            string.push(mut s.pending.run, text)
-        }
-    }
-    if let Closed = token {
-        if path == "/worksheet/sheetData/row/c/is/t"
-            || path == "/worksheet/sheetData/row/c/is/r/t" {
-            append_text(mut s.pending.value, s.pending.run)?
-            s.pending.run = string.new()
-        }
-        if path == "/worksheet/sheetData/row/c" {
-            let i = offset(s.result.region, s.pending.at)
-            let data = content(s.pending, idx, mut s.used, cap)?
-            let fmt = style(idx, s.pending.style, mut s.used, cap)?
-            s.result.cells[i].original_a1 = replace(mut s.pending.original, None)
-            s.result.cells[i].content = take data
-            s.result.cells[i].style = take fmt
-            s.pending.active = false
-        }
+        p.has_value = true
     }
     Ok(())
 }
 
-fn merge(mut s: Scan, span: workbook.Region) -> Result[(), Error] {
+fn add_text(mut p: Pending, at: Node, text: String, mut used: u64, cap: u64) -> Result[(), Error] {
+    if at != ValueNode && at != FormulaNode && at != InlineText {
+        return Ok(())
+    }
+    charge(mut used, string.byte_len(text), cap, "text_bytes")?
+    if at == ValueNode {
+        string.push(mut p.value, text)
+    } else if at == FormulaNode {
+        string.push(mut p.formula, text)
+    } else {
+        string.push(mut p.run, text)
+    }
+    Ok(())
+}
+
+fn no_cell(at: workbook.Address) -> workbook.Cell noalloc {
+    workbook.Cell(
+        address: at,
+        original_a1: None,
+        content: Absent,
+        style: workbook.Style(index: None, format_id: None, format_code: None),
+        display: Unformatted,
+    )
+}
+
+/// Add cells that the sheet leaves out, up to `size` cells.
+fn fill(mut result: workbook.Selection, size: u64) {
+    let area = result.region
+    let width = area.last.column - area.first.column + 1
+    let from = list.len(result.cells)
+    let mut at = workbook.Address(
+        row: area.first.row + from / width,
+        column: area.first.column + from % width,
+    )
+    for _ in from .. size {
+        list.push(mut result.cells, no_cell(at))
+        at.column += 1
+        if at.column > area.last.column {
+            at = workbook.Address(row: at.row + 1, column: area.first.column)
+        }
+    }
+}
+
+fn finish_cell(mut s: Scan, idx: Index, cap: u64) -> Result[(), Error] {
+    let data = content(s.pending, idx, mut s.used, cap)?
+    let fmt = style(idx, s.pending.style, mut s.used, cap)?
+    s.pending.active = false
+    let cell = workbook.Cell(
+        address: s.pending.at,
+        original_a1: replace(mut s.pending.original, None),
+        content: take data,
+        style: take fmt,
+        display: Unformatted,
+    )
+    let i = offset(s.result.region, s.pending.at)
+    if i < list.len(s.result.cells) {
+        s.result.cells[i] = take cell
+        return Ok(())
+    }
+    if i > list.len(s.result.cells) {
+        fill(mut s.result, i)
+    }
+    list.push(mut s.result.cells, take cell)
+    Ok(())
+}
+
+fn merge(mut s: Scan, mut covered: List[bool], span: workbook.Region) -> Result[(), Error] {
     let area = s.result.region
     let a = std.order.max(area.first.row, span.first.row)
     let b = std.order.min(area.last.row, span.last.row)
@@ -327,83 +412,116 @@ fn merge(mut s: Scan, span: workbook.Region) -> Result[(), Error] {
         for c in left .. right + 1 {
             let at = workbook.Address(row: r, column: c)
             let i = offset(area, at)
-            if s.covered[i] {
+            if covered[i] {
                 return Error(Invalid("overlapping merges"))
             }
-            s.covered[i] = true
+            covered[i] = true
         }
     }
     list.push(mut s.result.merges, span)
     Ok(())
 }
 
+fn start_row(mut s: Scan, node: xml.Stream) -> Result[(), Error] {
+    let area = s.result.region
+    let prior = s.row
+    s.row = if let Some(r) = attr(node, "r") {
+        number(r)?
+    } else {
+        s.row + 1
+    }
+    if s.row == 0 || s.row > ROWS {
+        return Error(Invalid("row number"))
+    }
+    if s.row <= prior {
+        s.meta.ordered = false
+    }
+    s.column = 0
+    if s.row >= area.first.row && s.row <= area.last.row && marked(node, "hidden")? {
+        s.hidden[s.row - area.first.row] = true
+    }
+    Ok(())
+}
+
+fn add_merge(mut meta: Metadata, node: xml.Stream, cap: u64) -> Result[(), Error] {
+    let span = workbook.area(field(node, "ref", "")) ?=> |_| Invalid("merge reference")
+    if outside(span.last) {
+        return Error(Invalid("merge coordinates"))
+    }
+    charge(mut meta.bytes, 32, cap, "index_bytes")?
+    list.push(mut meta.merges, span)
+    Ok(())
+}
+
+fn add_column(mut meta: Metadata, node: xml.Stream, cap: u64) -> Result[(), Error] {
+    let lo = number(field(node, "min", ""))?
+    let hi = number(field(node, "max", ""))?
+    if lo == 0 || hi < lo || hi > COLS {
+        return Error(Invalid("column span"))
+    }
+    if let Some(previous) = list.last(meta.columns) {
+        if previous.hi >= lo {
+            return Error(Invalid("overlapping or unordered columns"))
+        }
+    }
+    let hidden = marked(node, "hidden")?
+    charge(mut meta.bytes, 24, cap, "index_bytes")?
+    list.push(mut meta.columns, Column(lo: lo, hi: hi, hidden: hidden))
+    Ok(())
+}
+
 fn sheet_event(
     mut s: Scan,
-    path: String,
+    at: Node,
     token: xml.Token,
     node: xml.Stream,
     idx: Index,
     caps: Limits,
 ) -> Result[(), Error] {
-    if let Opened = token {
-        let area = s.result.region
-        if path == "/worksheet/sheetData" {
-            if s.data {
-                return Error(Invalid("duplicate sheetData"))
+    match token {
+        Opened => {
+            if at == CellNode {
+                return start_cell(mut s, node)
             }
-            s.data = true
-        }
-        if path == "/worksheet/sheetData/row" {
-            let prior = s.row
-            s.row = if let Some(r) = attr(node, "r") {
-                number(r)?
-            } else {
-                s.row + 1
+            if s.pending.active {
+                return start_part(mut s.pending, at, node)
             }
-            if s.row == 0 || s.row > ROWS {
-                return Error(Invalid("row number"))
+            if at == RowNode {
+                return start_row(mut s, node)
             }
-            if s.row <= prior {
-                s.meta.ordered = false
+            if at == SheetData {
+                if s.data {
+                    return Error(Invalid("duplicate sheetData"))
+                }
+                s.data = true
             }
-            s.column = 0
-            if s.row >= area.first.row
-                && s.row <= area.last.row
-                && flag(field(node, "hidden", "0"))? {
-                s.hidden[s.row - area.first.row] = true
+            if at == MergeNode && !s.verified {
+                add_merge(mut s.meta, node, caps.index_bytes)?
             }
-        }
-        if path == "/worksheet/sheetData/row/c" {
-            return start_cell(mut s, node)
-        }
-        if !s.verified && path == "/worksheet/mergeCells/mergeCell" {
-            let span = workbook.area(field(node, "ref", "")) ?=> |_| Invalid("merge reference")
-            if outside(span.last) {
-                return Error(Invalid("merge coordinates"))
+            if at == ColumnNode && !s.verified {
+                add_column(mut s.meta, node, caps.index_bytes)?
             }
-            charge(mut s.meta.bytes, 32, caps.index_bytes, "index_bytes")?
-            list.push(mut s.meta.merges, span)
-        }
-        if !s.verified && path == "/worksheet/cols/col" {
-            let lo = number(field(node, "min", ""))?
-            let hi = number(field(node, "max", ""))?
-            if lo == 0 || hi < lo || hi > COLS {
-                return Error(Invalid("column span"))
-            }
-            if let Some(previous) = list.last(s.meta.columns) {
-                if previous.hi >= lo {
-                    return Error(Invalid("overlapping or unordered columns"))
+            Ok(())
+        },
+        Characters => if s.pending.active {
+            add_text(mut s.pending, at, xml.token_text(node), mut s.used, caps.text_bytes)
+        } else {
+            Ok(())
+        },
+        Closed => {
+            if s.pending.active {
+                if at == CellNode {
+                    return finish_cell(mut s, idx, caps.text_bytes)
+                }
+                if at == InlineText {
+                    append_text(mut s.pending.value, s.pending.run)?
+                    string.clear(mut s.pending.run)
                 }
             }
-            let hidden = flag(field(node, "hidden", "0"))?
-            charge(mut s.meta.bytes, 24, caps.index_bytes, "index_bytes")?
-            list.push(mut s.meta.columns, Column(lo: lo, hi: hi, hidden: hidden))
-        }
+            Ok(())
+        },
+        xml.Commented | xml.Instructed => Ok(()),
     }
-    if s.pending.active {
-        capture(mut s, path, token, node, idx, caps.text_bytes)?
-    }
-    Ok(())
 }
 
 fn bits(n: u64) -> List[bool] {
@@ -420,21 +538,6 @@ fn selection(
     area: workbook.Region,
     size: u64,
 ) -> Scan {
-    let mut cells: List[workbook.Cell] = list.with_capacity(size)
-    for r in area.first.row .. area.last.row + 1 {
-        for c in area.first.column .. area.last.column + 1 {
-            list.push(
-                mut cells,
-                workbook.Cell(
-                    address: workbook.Address(row: r, column: c),
-                    original_a1: None,
-                    content: Absent,
-                    style: workbook.Style(index: None, format_id: None, format_code: None),
-                    display: Unformatted,
-                ),
-            )
-        }
-    }
     let result = workbook.Selection(
         grid: workbook.Grid(sheet: clone(sheet), table: None),
         date_system: Some(system),
@@ -443,7 +546,7 @@ fn selection(
         hidden_rows: [],
         hidden_columns: [],
         merges: [],
-        cells: take cells,
+        cells: list.with_capacity(size),
     )
     Scan(
         meta: Metadata(ordered: true, merges: [], columns: [], bytes: 0),
@@ -455,21 +558,24 @@ fn selection(
         pending: empty(),
         used: 0,
         result: take result,
-        seen: bits(size),
-        covered: bits(size),
         hidden: bits(area.last.row - area.first.row + 1),
         columns: bits(area.last.column - area.first.column + 1),
         data: false,
     )
 }
 
-fn finish_sheet(mut s: Scan, meta: Metadata) -> Result[(), Error] {
+fn finish_sheet(mut s: Scan, size: u64, meta: Metadata) -> Result[(), Error] {
     if !s.data {
         return Error(Invalid("missing sheetData"))
     }
     let area = s.result.region
-    for span in meta.merges {
-        merge(mut s, span)?
+    fill(mut s.result, size)
+    let mut covered: List[bool] = []
+    if list.len(meta.merges) > 0 {
+        covered = bits(size)
+        for span in meta.merges {
+            merge(mut s, mut covered, span)?
+        }
     }
     for col in meta.columns {
         let begin = std.order.max(col.lo, area.first.column)
@@ -492,11 +598,11 @@ fn finish_sheet(mut s: Scan, meta: Metadata) -> Result[(), Error] {
     }
     for span in s.result.merges {
         if inside(area, span.first) {
-            s.covered[offset(area, span.first)] = false
+            covered[offset(area, span.first)] = false
         }
     }
-    for i in 0 .. list.len(s.covered) {
-        if s.covered[i] {
+    for i in 0 .. list.len(covered) {
+        if covered[i] {
             s.result.cells[i].content = Follower
         }
     }
@@ -611,7 +717,7 @@ pub fn read(
         book.index.bytes = s.meta.bytes
         map.insert(mut book.metadata, sheet, clone(s.meta))
     }
-    finish_sheet(mut s, option.unwrap(map.get(book.metadata, sheet)))?
+    finish_sheet(mut s, n, option.unwrap(map.get(book.metadata, sheet)))?
     for i in 0 .. n {
         let display = displayed(mut book.compiled, s.result.cells[i], book.index.system)
         let size = match display {
@@ -645,24 +751,20 @@ fn scan_sheet(
         "worksheet",
         mut scanned,
         mut place,
-        scoped fn(path: String, token: xml.Token, node: xml.Stream) -> Result[bool, Error] {
+        scoped fn(at: Node, token: xml.Token, node: xml.Stream) -> Result[bool, Error] {
             let prior = s.row
-            sheet_event(mut s, path, token, node, idx, caps)?
+            sheet_event(mut s, at, token, node, idx, caps)?
             // Only a complete, verified scan of this immutable member enables a prefix.
             if s.prefix {
                 s.left = prior
                 if let Opened = token {
-                    if path == "/worksheet/sheetData/row" && s.row > s.result.region.last.row {
+                    if at == RowNode && s.row > s.result.region.last.row {
                         return Ok(true)
                     }
                 }
                 if let Closed = token {
                     return Ok(
-                        path == "/worksheet/sheetData"
-                            || (
-                                path == "/worksheet/sheetData/row"
-                                    && s.row >= s.result.region.last.row
-                            ),
+                        at == SheetData || (at == RowNode && s.row >= s.result.region.last.row),
                     )
                 }
             }

@@ -34,7 +34,7 @@ pkg_v1.Lock(
                 version: "1.0.0",
                 dir: "packages/docx",
             ),
-            edges: ["hirsel.ai/archive@1", "hirsel.ai/opc@1", "hirsel.ai/xml@2", "std@1"],
+            edges: ["hirsel.ai/archive@1", "hirsel.ai/opc@1", "hirsel.ai/xml@3", "std@1"],
         )),
         ("hirsel.ai/effect@1", LockRow(
             kind: Published(
@@ -136,7 +136,7 @@ pkg_v1.Lock(
                 version: "1.0.0",
                 dir: "packages/opc",
             ),
-            edges: ["hirsel.ai/archive@1", "hirsel.ai/xml@2", "std@1"],
+            edges: ["hirsel.ai/archive@1", "hirsel.ai/xml@3", "std@1"],
         )),
         ("hirsel.ai/path_keys@1", LockRow(
             kind: Published(
@@ -235,13 +235,21 @@ pkg_v1.Lock(
                 version: "1.0.0",
                 dir: "packages/xlsx",
             ),
-            edges: ["hirsel.ai/archive@1", "hirsel.ai/opc@1", "hirsel.ai/workbook@1", "hirsel.ai/xml@2", "std@1"],
+            edges: ["hirsel.ai/archive@1", "hirsel.ai/opc@1", "hirsel.ai/workbook@1", "hirsel.ai/xml@3", "std@1"],
         )),
         ("hirsel.ai/xml@2", LockRow(
             kind: Published(
                 version: "2.1.1",
                 root: "sha256:b85d254ac90d0006f582199ffe0653985f57506b32fa297323debbb162e37c79",
-                source: Git(url: "https://github.com/hirsel-lang/formats", rev: "0c36184ced1a129e480c9bcbcd808a95d2db63b3", dir: Some("packages/xml")),
+                source: Via("hirsel.ai/plist@1"),
+            ),
+            edges: [],
+        )),
+        ("hirsel.ai/xml@3", LockRow(
+            kind: Published(
+                version: "3.0.2",
+                root: "sha256:34c76211d5734ede1895c91c8515131902a04e8d38a1f7e17afbbc8f523f4460",
+                source: Git(url: "https://github.com/hirsel-lang/formats", rev: "c7a8085654fa35628eaedacd37ceda2ae19012d1", dir: Some("packages/xml")),
             ),
             edges: [],
         )),
@@ -271,7 +279,7 @@ pkg_v1.Lock(
                 version: "0.0.0",
                 dir: "packages/opc/bench",
             ),
-            edges: ["hirsel.ai/archive@1", "hirsel.ai/opc@1", "hirsel.ai/xml@2", "std@1"],
+            edges: ["hirsel.ai/archive@1", "hirsel.ai/opc@1", "hirsel.ai/xml@3", "std@1"],
         )),
         ("local/parts_door@1", LockRow(
             kind: Member(
