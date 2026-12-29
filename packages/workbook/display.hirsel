@@ -324,6 +324,7 @@ pub opaque type Format {
     fault: Option[String],
     result_cap: u64,
     general: bool,
+    has_conditions: bool,
     sections: List[Result[Section, String]],
     numbers: u64,
     number_fault: Option[String],
@@ -337,6 +338,7 @@ pub fn compile(style: Style, caps: DisplayLimits) -> Format {
         fault: None,
         result_cap: std.order.min(32767u64, caps.result_bytes),
         general: false,
+        has_conditions: false,
         sections: list.new(),
         numbers: 0,
         number_fault: None,
@@ -376,7 +378,13 @@ fn read_code(mut format: Format, code: String, cap: u64) {
     }
     format.sections = list.with_capacity(parts.count)
     for i in 0 .. parts.count {
-        list.push(mut format.sections, parse_section(part(code, parts, i)))
+        let parsed = parse_section(part(code, parts, i))
+        if let Ok(sec) = parsed {
+            if let Some(_) = sec.condition {
+                format.has_conditions = true
+            }
+        }
+        list.push(mut format.sections, take parsed)
     }
     let end = parts.count - 1
     let marked = string.contains(part(code, parts, end), "@")
@@ -404,9 +412,49 @@ fn read_code(mut format: Format, code: String, cap: u64) {
     }
 }
 
-/// The index of the section that shows `x`, and whether a minus sign is due.
-fn select(format: Format, x: Decimal) -> Result[(u64, bool), String] {
+/// The index of the section that shows `raw`/`p`, and whether a minus sign is due.
+fn select(format: Format, raw: String, p: Parsed) -> Result[(u64, bool), String] {
     let n = format.numbers
+    if !format.has_conditions {
+        if n == 1 {
+            if let Error(reason) = format.sections[0] {
+                return Error(clone(reason))
+            }
+            return Ok((0, p.negative))
+        }
+        if n == 2 {
+            if let Error(reason) = format.sections[0] {
+                return Error(clone(reason))
+            }
+            if !p.negative {
+                return Ok((0, false))
+            }
+            if let Error(reason) = format.sections[1] {
+                return Error(clone(reason))
+            }
+            return Ok((1, false))
+        }
+        if n == 3 {
+            if let Error(reason) = format.sections[0] {
+                return Error(clone(reason))
+            }
+            if !p.negative && !parsed_is_zero(p) {
+                return Ok((0, false))
+            }
+            if let Error(reason) = format.sections[1] {
+                return Error(clone(reason))
+            }
+            if p.negative {
+                return Ok((1, false))
+            }
+            if let Error(reason) = format.sections[2] {
+                return Error(clone(reason))
+            }
+            return Ok((2, false))
+        }
+        return Error("no matching section")
+    }
+    let x = materialize(raw, p)
     let mut conditional = false
     for i in 0 .. n {
         let section = match format.sections[i] {
@@ -524,8 +572,37 @@ fn open_number(mut out: Output, s: Section, sign: bool) -> Result[(), String] {
     emit_run(mut out, s.lead)
 }
 
-fn general(mut out: Output, x: Decimal, currency: String, sign: bool) -> Result[(), String] {
+fn general(
+    mut out: Output,
+    raw: String,
+    p: Parsed,
+    currency: String,
+    sign: bool,
+) -> Result[(), String] {
     out.approximate = true
+    if p.exp_up == 0 && p.exp_down == 0 {
+        let wlen = p.w1 - p.w0
+        let flen = p.f1 - p.f0
+        string.reserve(mut out.text, string.byte_len(currency) + wlen + flen + 3)
+        if sign {
+            emit(mut out, "-")?
+        }
+        emit(mut out, currency)?
+        emit(
+            mut out,
+            if wlen > 0 {
+                string.slice(raw, p.w0, p.w1)
+            } else {
+                "0"
+            },
+        )?
+        if flen > 0 {
+            emit(mut out, ".")?
+            emit(mut out, string.slice(raw, p.f0, p.f1))?
+        }
+        return Ok(())
+    }
+    let x = materialize(raw, p)
     string.reserve(mut out.text, string.byte_len(currency) + x.last - x.first + 3)
     if sign {
         emit(mut out, "-")?
@@ -552,17 +629,17 @@ fn numeric(
     format: Format,
     system: Option[DateSystem],
 ) -> Result[(), String] {
-    let mut x = decimal(raw)?
+    let p = parse_number(raw)?
     if format.general {
-        return general(mut out, x, "", x.negative)
+        return general(mut out, raw, p, "", p.negative)
     }
     if let Some(reason) = format.number_fault {
         return Error(clone(reason))
     }
     if format.numbers == 0 {
-        return general(mut out, x, "", x.negative)
+        return general(mut out, raw, p, "", p.negative)
     }
-    let (index, sign) = select(format, x)?
+    let (index, sign) = select(format, raw, p)?
     let s = match format.sections[index] {
         Ok(found) => found,
         Error(reason) => return Error(clone(reason)),
@@ -571,16 +648,16 @@ fn numeric(
         let Some(epoch) = system else {
             return Error("date system")
         }
-        if x.negative || s.currency != "" {
+        if p.negative || s.currency != "" {
             return Error("date range")
         }
-        return calendar(mut out, s, x, epoch)
+        return calendar(mut out, s, raw, p, epoch)
     }
     if s.general {
-        return general(mut out, x, s.currency, sign)
+        return general(mut out, raw, p, s.currency, sign)
     }
     if s.begin < s.end {
-        write_number(mut out, take x, s, sign)?
+        write_number(mut out, raw, p, s, sign)?
     } else {
         open_number(mut out, s, false)?
     }

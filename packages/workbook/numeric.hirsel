@@ -57,16 +57,261 @@ fn layout(mask: String) -> Result[Layout, String] {
     Ok(Layout(dot, places, group, required, spaces, decimals))
 }
 
-/// The number of bytes that `write_fixed` appends for a number already rounded to `l.places`.
-fn fixed_size(x: Decimal, mask: String, l: Layout) -> u64 {
-    let count = std.order.max(l.required, x.point - x.first)
+fn sig_digit(b: Bytes, w0: u64, wlen: u64, f0: u64, lz: u64, k: u64) -> u8 noalloc {
+    if k < wlen {
+        b[w0 + k]
+    } else {
+        b[f0 + lz + (k - wlen)]
+    }
+}
+
+/// A shifted, rounded view of a `Parsed` number, without allocating.
+type Rounded {
+    w0: u64,
+    wlen: u64,
+    f0: u64,
+    lz: u64,
+    above: u64,
+    below: u64,
+    eff_len: u64,
+    carry_at: u64,
+    synthetic_one: bool
+}
+
+fn rounded_is_zero(r: Rounded) -> bool noalloc {
+    r.eff_len == 0
+}
+
+fn rounded_frac_len(r: Rounded) -> u64 noalloc {
+    if r.eff_len == 0 || r.eff_len <= r.above {
+        0
+    } else {
+        r.below + (r.eff_len - r.above)
+    }
+}
+
+fn rounded_whole_digit(b: Bytes, r: Rounded, i: u64) -> u8 noalloc {
+    if r.synthetic_one {
+        return if i == 0 {
+            b'1'
+        } else {
+            b'0'
+        }
+    }
+    if i >= r.eff_len {
+        return b'0'
+    }
+    let d = sig_digit(b, r.w0, r.wlen, r.f0, r.lz, i)
+    if i == r.carry_at {
+        d + 1
+    } else {
+        d
+    }
+}
+
+fn rounded_frac_digit(b: Bytes, r: Rounded, f: u64) -> u8 noalloc {
+    if f < r.below {
+        return b'0'
+    }
+    let k = r.above + (f - r.below)
+    if r.synthetic_one {
+        return if k == 0 {
+            b'1'
+        } else {
+            b'0'
+        }
+    }
+    let d = sig_digit(b, r.w0, r.wlen, r.f0, r.lz, k)
+    if k == r.carry_at {
+        d + 1
+    } else {
+        d
+    }
+}
+
+fn round_parsed(b: Bytes, p: Parsed, up: u64, down: u64, places: u64) -> Rounded noalloc {
+    let wlen = p.w1 - p.w0
+    let flen = p.f1 - p.f0
+    if wlen == 0 && flen == 0 {
+        return Rounded(
+            w0: p.w0,
+            wlen: 0,
+            f0: p.f0,
+            lz: 0,
+            above: 0,
+            below: 0,
+            eff_len: 0,
+            carry_at: 0,
+            synthetic_one: false,
+        )
+    }
+    let mut lz = 0u64
+    if wlen == 0 {
+        while p.f0 + lz < p.f1 && b[p.f0 + lz] == b'0' {
+            lz += 1
+        }
+    }
+    let sig_len = wlen + (flen - lz)
+    let mut above = wlen
+    let mut below = lz
+    if up >= below {
+        above += up - below
+        below = 0
+    } else {
+        below -= up
+    }
+    if down >= above {
+        below += down - above
+        above = 0
+    } else {
+        above -= down
+    }
+    if above == 0 && below > places {
+        return Rounded(
+            w0: p.w0,
+            wlen,
+            f0: p.f0,
+            lz,
+            above: 0,
+            below: 0,
+            eff_len: 0,
+            carry_at: 0,
+            synthetic_one: false,
+        )
+    }
+    if above == 0 && below == places {
+        if sig_digit(b, p.w0, wlen, p.f0, lz, 0) >= b'5' {
+            if places == 0 {
+                return Rounded(
+                    w0: p.w0,
+                    wlen,
+                    f0: p.f0,
+                    lz,
+                    above: 1,
+                    below: 0,
+                    eff_len: 1,
+                    carry_at: 1,
+                    synthetic_one: true,
+                )
+            }
+            return Rounded(
+                w0: p.w0,
+                wlen,
+                f0: p.f0,
+                lz,
+                above: 0,
+                below: places - 1,
+                eff_len: 1,
+                carry_at: 1,
+                synthetic_one: true,
+            )
+        }
+        return Rounded(
+            w0: p.w0,
+            wlen,
+            f0: p.f0,
+            lz,
+            above: 0,
+            below: 0,
+            eff_len: 0,
+            carry_at: 0,
+            synthetic_one: false,
+        )
+    }
+    let cut = above + (places - below)
+    if cut >= sig_len {
+        let mut eff = sig_len
+        while eff > 0 && sig_digit(b, p.w0, wlen, p.f0, lz, eff - 1) == b'0' {
+            eff -= 1
+        }
+        if eff == 0 {
+            above = 0
+            below = 0
+        }
+        return Rounded(
+            w0: p.w0,
+            wlen,
+            f0: p.f0,
+            lz,
+            above,
+            below,
+            eff_len: eff,
+            carry_at: eff,
+            synthetic_one: false,
+        )
+    }
+    let round_up = sig_digit(b, p.w0, wlen, p.f0, lz, cut) >= b'5'
+    if !round_up {
+        let mut eff = cut
+        while eff > 0 && sig_digit(b, p.w0, wlen, p.f0, lz, eff - 1) == b'0' {
+            eff -= 1
+        }
+        if eff == 0 {
+            above = 0
+            below = 0
+        }
+        return Rounded(
+            w0: p.w0,
+            wlen,
+            f0: p.f0,
+            lz,
+            above,
+            below,
+            eff_len: eff,
+            carry_at: eff,
+            synthetic_one: false,
+        )
+    }
+    let mut j = cut
+    while j > 0 && sig_digit(b, p.w0, wlen, p.f0, lz, j - 1) == b'9' {
+        j -= 1
+    }
+    if j == 0 {
+        if below > 0 {
+            below -= 1
+        } else {
+            above += 1
+        }
+        return Rounded(
+            w0: p.w0,
+            wlen,
+            f0: p.f0,
+            lz,
+            above,
+            below,
+            eff_len: 1,
+            carry_at: 1,
+            synthetic_one: true,
+        )
+    }
+    Rounded(
+        w0: p.w0,
+        wlen,
+        f0: p.f0,
+        lz,
+        above,
+        below,
+        eff_len: j,
+        carry_at: j - 1,
+        synthetic_one: false,
+    )
+}
+
+fn push_ascii_digit(mut out: String, d: u8) {
+    let idx: u64 = int.widen(d - b'0')
+    string.push(mut out, string.slice("0123456789", idx, idx + 1))
+}
+
+/// The number of bytes that `write_fixed_rounded` appends for a number already rounded to `l.places`.
+fn fixed_size(whole_len: u64, frac_len: u64, mask: String, l: Layout) -> u64 noalloc {
+    let count = std.order.max(l.required, whole_len)
     let mut size = std.order.max(count, l.required + l.spaces)
     if l.group && count > 0 {
         size += (count - 1) / 3
     }
     if l.dot < string.byte_len(mask) {
-        size += 1 + x.last - x.point
-        for i in x.last - x.point .. l.places {
+        size += 1 + frac_len
+        for i in frac_len .. l.places {
             if i < l.decimals || string.as_bytes(mask)[l.dot + 1 + i] == b'?' {
                 size += 1
             }
@@ -75,28 +320,41 @@ fn fixed_size(x: Decimal, mask: String, l: Layout) -> u64 {
     size
 }
 
-fn write_fixed(mut out: String, x: Decimal, mask: String, l: Layout) {
-    let len = x.point - x.first
+fn write_fixed_rounded(mut out: String, raw: String, r: Rounded, mask: String, l: Layout) {
+    let b = string.as_bytes(raw)
+    let len = r.above
     let count = std.order.max(l.required, len)
     let blanks = std.order.max(count, l.required + l.spaces) - count
     if blanks > 0 {
         string.push_fill(mut out, ' ', blanks)
     }
+    let direct_whole = !r.synthetic_one && r.carry_at >= r.eff_len && len <= r.wlen
     if !l.group {
         if count > len {
             string.push_fill(mut out, '0', count - len)
         }
-        string.push(mut out, whole(x))
-    } else if count == len {
-        let mut at = x.first
-        let mut end = x.first + (len + 2) % 3 + 1
-        while end < x.point {
-            string.push(mut out, string.slice(x.digits, at, end))
+        if direct_whole {
+            if len > 0 {
+                string.push(mut out, string.slice(raw, r.w0, r.w0 + len))
+            }
+        } else {
+            for i in 0 .. len {
+                push_ascii_digit(mut out, rounded_whole_digit(b, r, i))
+            }
+        }
+    } else if count == len && direct_whole {
+        let mut at = r.w0
+        let stop = r.w0 + len
+        let mut end = r.w0 + (len + 2) % 3 + 1
+        while end < stop {
+            string.push(mut out, string.slice(raw, at, end))
             string.push_char(mut out, ',')
             at = end
             end += 3
         }
-        string.push(mut out, string.slice(x.digits, at, x.point))
+        if at < stop {
+            string.push(mut out, string.slice(raw, at, stop))
+        }
     } else {
         for i in 0 .. count {
             if i > 0 && (count - i) % 3 == 0 {
@@ -105,15 +363,27 @@ fn write_fixed(mut out: String, x: Decimal, mask: String, l: Layout) {
             if i < count - len {
                 string.push_char(mut out, '0')
             } else {
-                let at = x.first + i - (count - len)
-                string.push(mut out, string.slice(x.digits, at, at + 1))
+                push_ascii_digit(mut out, rounded_whole_digit(b, r, i - (count - len)))
             }
         }
     }
     if l.dot < string.byte_len(mask) {
         string.push_char(mut out, '.')
-        string.push(mut out, fraction(x))
-        for i in x.last - x.point .. l.places {
+        let flen = rounded_frac_len(r)
+        let direct_frac = !r.synthetic_one
+            && r.carry_at >= r.eff_len
+            && r.above == r.wlen
+            && r.below == r.lz
+        if direct_frac {
+            if flen > 0 {
+                string.push(mut out, string.slice(raw, r.f0, r.f0 + flen))
+            }
+        } else {
+            for f in 0 .. flen {
+                push_ascii_digit(mut out, rounded_frac_digit(b, r, f))
+            }
+        }
+        for i in flen .. l.places {
             if i < l.decimals {
                 string.push_char(mut out, '0')
             } else if string.as_bytes(mask)[l.dot + 1 + i] == b'?' {
@@ -163,8 +433,18 @@ fn scientific(take x: Decimal, mask: String, e: u64) -> Result[String, String] {
         }
         mantissa = decimal("1")?
     }
+    let p = Parsed(
+        negative: false,
+        w0: mantissa.first,
+        w1: mantissa.point,
+        f0: mantissa.point,
+        f1: mantissa.last,
+        exp_up: 0,
+        exp_down: 0,
+    )
+    let r = round_parsed(string.as_bytes(mantissa.digits), p, 0, 0, places)
     let mut out = string.new()
-    write_fixed(mut out, mantissa, base, l)
+    write_fixed_rounded(mut out, mantissa.digits, r, base, l)
     string.push(mut out, string.slice(mask, e, e + 1))
     if down > 0 {
         string.push_char(mut out, '-')
@@ -290,37 +570,54 @@ fn shape_of(pattern: String) -> Shape {
     }
 }
 
-/// Writes `x` scaled by the mask's trailing commas and by `percent` into `out`.
-fn write_number(mut out: Output, take x: Decimal, s: Section, sign: bool) -> Result[(), String] {
+/// Writes `raw`/`p` scaled by the mask's trailing commas and by `percent` into `out`.
+fn write_number(
+    mut out: Output,
+    raw: String,
+    p: Parsed,
+    s: Section,
+    sign: bool,
+) -> Result[(), String] {
     let scale = (s.end - s.stop) * 3
-    if s.percent > 0 || scale > 0 {
-        shift(mut x, s.percent * 2, scale)
-    }
     let pattern = string.slice(s.code, s.begin, s.stop)
     let l = match s.shape {
         Fixed(found) => found,
         Unread => return Error("format syntax"),
         Fraction(at) => {
+            let mut x = materialize(raw, p)
+            if s.percent > 0 || scale > 0 {
+                shift(mut x, s.percent * 2, scale)
+            }
             let rendered = ratio(x, pattern, at, mut out.approximate)?
             open_number(mut out, s, sign && nonzero(rendered))?
             return emit(mut out, rendered)
         },
         Exponent(at) => {
+            let mut x = materialize(raw, p)
+            if s.percent > 0 || scale > 0 {
+                shift(mut x, s.percent * 2, scale)
+            }
             let rendered = scientific(take x, pattern, at)?
             open_number(mut out, s, sign && nonzero(rendered))?
             return emit(mut out, rendered)
         },
     }
-    round(mut x, l.places)
-    let size = fixed_size(x, pattern, l)
+    let r = round_parsed(
+        string.as_bytes(raw),
+        p,
+        p.exp_up + s.percent * 2,
+        p.exp_down + scale,
+        l.places,
+    )
+    let size = fixed_size(r.above, rounded_frac_len(r), pattern, l)
     if size <= out.cap {
         let literals = string.byte_len(s.lead.text) + string.byte_len(s.trail.text)
         string.reserve(mut out.text, size + literals + 1)
     }
-    open_number(mut out, s, sign && !is_zero(x))?
+    open_number(mut out, s, sign && !rounded_is_zero(r))?
     if size > out.cap - string.byte_len(out.text) {
         return Error("result limit")
     }
-    write_fixed(mut out.text, x, pattern, l)
+    write_fixed_rounded(mut out.text, raw, r, pattern, l)
     Ok(())
 }

@@ -1,3 +1,101 @@
+/// A validated decimal spelling pointing into `raw`, without allocating.
+/// Whole digits are `w0 .. w1` (leading zeros trimmed).
+/// Fraction digits are `f0 .. f1` (trailing zeros trimmed).
+type Parsed {
+    negative: bool,
+    w0: u64,
+    w1: u64,
+    f0: u64,
+    f1: u64,
+    exp_up: u64,
+    exp_down: u64
+}
+
+fn parsed_is_zero(p: Parsed) -> bool noalloc {
+    p.w0 == p.w1 && p.f0 == p.f1
+}
+
+fn parse_number(raw: String) -> Result[Parsed, String] noalloc {
+    let b = string.as_bytes(raw)
+    let n = list.len(b)
+    if n > 1024 {
+        return Error("number limit")
+    }
+    let mut at = 0u64
+    let mut negative = false
+    if at < n && b[at] == b'-' {
+        negative = true
+        at += 1
+    } else if at < n && b[at] == b'+' {
+        at += 1
+    }
+    let mut w0 = at
+    while at < n && b[at] >= b'0' && b[at] <= b'9' {
+        at += 1
+    }
+    let w1 = at
+    let mut f0 = at
+    let mut f1 = at
+    if at < n && b[at] == b'.' {
+        at += 1
+        f0 = at
+        while at < n && b[at] >= b'0' && b[at] <= b'9' {
+            at += 1
+        }
+        f1 = at
+    }
+    if w0 == w1 && f0 == f1 {
+        return Error("invalid number")
+    }
+    let mut exp_up = 0u64
+    let mut exp_down = 0u64
+    if at < n && (b[at] == b'e' || b[at] == b'E') {
+        at += 1
+        let down = at < n && b[at] == b'-'
+        if down || (at < n && b[at] == b'+') {
+            at += 1
+        }
+        if at == n {
+            return Error("invalid number")
+        }
+        for i in at .. n {
+            if b[i] < b'0' || b[i] > b'9' {
+                return Error("invalid number")
+            }
+        }
+        let mut power = 0u64
+        for i in at .. n {
+            let d: u64 = int.widen(b[i] - b'0')
+            if power > 1024 {
+                return Error("number limit")
+            }
+            power = power * 10 + d
+        }
+        if power > 1024 {
+            return Error("number limit")
+        }
+        if down {
+            exp_down = power
+        } else {
+            exp_up = power
+        }
+    } else if at != n {
+        return Error("invalid number")
+    }
+    while w0 < w1 && b[w0] == b'0' {
+        w0 += 1
+    }
+    while f1 > f0 && b[f1 - 1] == b'0' {
+        f1 -= 1
+    }
+    if w0 == w1 && f0 == f1 {
+        negative = false
+        exp_up = 0
+        exp_down = 0
+    }
+    Ok(Parsed(negative, w0, w1, f0, f1, exp_up, exp_down))
+}
+
 /// `digits` holds only ASCII digits and starts with a zero that no part covers, so that rounding
 /// up never needs room. The whole part is `first .. point`, without leading zeros. The fraction is
 /// `point .. last`, without trailing zeros.
@@ -38,64 +136,31 @@ fn trim(mut x: Decimal) noalloc {
     }
 }
 
-fn decimal(raw: String) -> Result[Decimal, String] {
-    let b = string.as_bytes(raw)
-    let n = list.len(b)
-    if n > 1024 {
-        return Error("number limit")
-    }
-    let negative = n > 0 && b[0] == b'-'
-    let mut at = 0u64
-    if negative || (n > 0 && b[0] == b'+') {
-        at += 1
-    }
-    let start = at
-    while at < n && int.is_ascii_digit(b[at]) {
-        at += 1
-    }
-    let point = at - start + 1
-    let mut digits = string.with_capacity(n + 1)
+fn materialize(raw: String, p: Parsed) -> Decimal {
+    let wlen = p.w1 - p.w0
+    let flen = p.f1 - p.f0
+    let mut digits = string.with_capacity(wlen + flen + 1)
     string.push_char(mut digits, '0')
-    string.push(mut digits, string.slice(raw, start, at))
-    if at < n && b[at] == b'.' {
-        at += 1
-        let from = at
-        while at < n && int.is_ascii_digit(b[at]) {
-            at += 1
-        }
-        string.push(mut digits, string.slice(raw, from, at))
+    if wlen > 0 {
+        string.push(mut digits, string.slice(raw, p.w0, p.w1))
     }
-    let last = string.byte_len(digits)
-    if last == 1 {
-        return Error("invalid number")
+    if flen > 0 {
+        string.push(mut digits, string.slice(raw, p.f0, p.f1))
     }
-    let mut x = Decimal(negative, digits: take digits, first: 1, point, last)
-    if at < n && int.to_ascii_upper(b[at]) == b'E' {
-        at += 1
-        let down = at < n && b[at] == b'-'
-        if down || (at < n && b[at] == b'+') {
-            at += 1
-        }
-        if at == n {
-            return Error("invalid number")
-        }
-        for i in at .. n {
-            if !int.is_ascii_digit(b[i]) {
-                return Error("invalid number")
-            }
-        }
-        let power = int.parse_decimal_span(b, at, n, 1024) ?=> |_| "number limit"
-        if down {
-            shift(mut x, 0, power)
-        } else {
-            shift(mut x, power, 0)
-        }
-    } else if at != n {
-        return Error("invalid number")
+    let point = 1 + wlen
+    let last = point + flen
+    let mut x = Decimal(negative: p.negative, digits: take digits, first: 1, point, last)
+    if p.exp_up > 0 || p.exp_down > 0 {
+        shift(mut x, p.exp_up, p.exp_down)
     } else {
         trim(mut x)
     }
-    Ok(take x)
+    take x
+}
+
+fn decimal(raw: String) -> Result[Decimal, String] {
+    let p = parse_number(raw)?
+    Ok(materialize(raw, p))
 }
 
 /// Multiplies by ten to the power `up` and divides by ten to the power `down`.
