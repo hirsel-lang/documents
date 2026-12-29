@@ -35,11 +35,17 @@ type SheetTarget {
     kind: SheetKind
 }
 
+/// The shared strings, each from the end of the one before it to its own.
+type Shared {
+    text: String,
+    ends: List[u64]
+}
+
 type Index {
     sheets: List[workbook.Sheet],
     targets: List[SheetTarget],
     system: workbook.DateSystem,
-    strings: List[String],
+    strings: Shared,
     styles: List[u64],
     codes: Map[u64, String],
     bytes: u64
@@ -272,6 +278,18 @@ fn append_text(mut out: String, raw: String) -> Result[(), Error] {
     Ok(())
 }
 
+fn shared(all: Shared, n: u64) -> Option[View[String]] in all {
+    if n >= list.len(all.ends) {
+        return None
+    }
+    let from = if n == 0 {
+        0u64
+    } else {
+        all.ends[n - 1]
+    }
+    Some(string.slice(all.text, from, all.ends[n]))
+}
+
 fn strings(
     mut dir: archive.zip.Directory,
     part: String,
@@ -279,7 +297,6 @@ fn strings(
     mut idx: Index,
     mut scanned: u64,
 ) -> Result[(), Error] waits {
-    let mut current = string.new()
     let mut run = string.new()
     scan(
         mut dir,
@@ -297,13 +314,12 @@ fn strings(
             }
             if let Closed = token {
                 if at == TextNode {
-                    append_text(mut current, run)?
+                    append_text(mut idx.strings.text, run)?
                     string.clear(mut run)
                 }
                 if at == TextItem {
                     charge(mut idx.bytes, 24, caps.index_bytes, "index_bytes")?
-                    list.push(mut idx.strings, string.from(current))
-                    string.clear(mut current)
+                    list.push(mut idx.strings.ends, string.byte_len(idx.strings.text))
                 }
             }
             Ok(())
@@ -346,7 +362,7 @@ pub fn open(take input: Bytes, caps: Limits) -> Result[Book, Error] waits {
         sheets: [],
         targets: [],
         system: Excel1900,
-        strings: [],
+        strings: Shared(text: "", ends: []),
         styles: [],
         codes: map.new(),
         bytes: 0,

@@ -20,7 +20,7 @@ fn package_bytes(take sheet: Bytes, take styles: Bytes) -> Bytes waits {
         ),
         entry(
             b"base/t",
-            b"<sst xmlns='http://purl.oclc.org/ooxml/spreadsheetml/main'><si><r><t>P_x0061_rt</t></r><rPh><t>ignored</t></rPh><r><t xml:space='preserve'> A</t></r></si></sst>",
+            b"<sst xmlns='http://purl.oclc.org/ooxml/spreadsheetml/main'><si><r><t>P_x0061_rt</t></r><rPh><t>ignored</t></rPh><r><t xml:space='preserve'> A</t></r></si><si><t/></si><si><t>\xc3\xa9&amp;</t></si></sst>",
         ),
         entry(b"base/f", take styles),
         entry(
@@ -300,6 +300,13 @@ fn elements_count_only_at_their_path() -> Result[(), ()] waits {
     )
     let block = result.unwrap(xlsx.read(mut b, 0, area("A1:C3"), 9))
     assert(outline(block) == "A1=1s1 B1. C1=2 A2. B2=3 C2. A3. B3. C3=4 ")
+    // Cells at another path are not read at once either.
+    let cells = "<c r='A2' t='n'><v>9</v></c><c r='B2' t='n'><v>9</v></c>"
+    let mut like = book(
+        "<sheetData xmlns:x='urn:x'><row r='1'><c r='A1' t='n'><v>1</v></c><c r='B1' t='n'><v>2</v></c><c r='C1' t='n'><v>3</v></c></row><x:row r='2'>\(cells)</x:row></sheetData><x><row r='2'>\(cells)</row></x><x>text that follows the cells for more than one row of the reader</x>",
+    )
+    let first = result.unwrap(xlsx.read(mut like, 0, area("A1:C2"), 6))
+    assert(outline(first) == "A1=1 B1=2 C1=3 A2. B2. C2. ")
     Ok(())
 }
 
@@ -425,7 +432,7 @@ fn text_and_decimal_boundaries() -> Result[(), ()] waits {
 @test
 fn invalid_cell_facts() -> Result[(), ()] waits {
     for body in [
-        "<sheetData><row><c t='s'><v>1</v></c></row></sheetData>",
+        "<sheetData><row><c t='s'><v>3</v></c></row></sheetData>",
         "<sheetData><row><c><v>1e+</v></c></row></sheetData>",
         "<sheetData><row><c s='3'/></row></sheetData>",
         "<sheetData><row><c/><c r='A1'/></row></sheetData>",
@@ -466,6 +473,119 @@ fn escaped_runs_and_cached_text() -> Result[(), ()] waits {
     Ok(())
 }
 
+fn told(cell: workbook.Cell) -> String {
+    let content = match cell.content {
+        Literal(Numeric(Lexeme(raw))) => "number \(raw)",
+        Literal(Text(raw)) => "text \(raw)",
+        Literal(Boolean(on)) => "flag \(on)",
+        Literal(ErrorValue(raw)) => "error \(raw)",
+        Literal(DateTime(raw)) => "date \(raw)",
+        workbook.Literal(..) => "another value",
+        Blank => "blank",
+        Absent => "absent",
+        workbook.Follower | workbook.Calculated(..) => "no literal",
+    }
+    let index = match cell.style.index {
+        Some(n) => "\(n)",
+        None => "none"
+    }
+    let label = match cell.original_a1 {
+        Some(raw) => string.from(raw),
+        None => "none"
+    }
+    "\(content), style \(index), at \(label)"
+}
+
+fn selected(rows: String, cap: u64) -> Result[workbook.Selection, String] waits {
+    let mut caps = xlsx.defaults()
+    caps.text_bytes = cap
+    let mut b = result.unwrap(xlsx.open(fixture(sheet(rows)), caps))
+    match xlsx.read(mut b, 0, area("A1:D1"), 4) {
+        Ok(take found) => Ok(take found),
+        Error(Invalid(why)) => Error("invalid \(why)"),
+        Error(Unsupported(why)) => Error("unsupported \(why)"),
+        Error(Limit(key, _, asked)) => Error("limit \(key) \(asked)"),
+        Error(
+            xlsx.Archive(..) | xlsx.Package(..) | xlsx.Xml(..) | xlsx.OutOfRange(..),
+        ) => fail("another refusal"),
+    }
+}
+
+// Cells like those before them are read at once. A space in a tag makes the reader step.
+@test
+fn cells_read_at_once_read_as_in_steps() -> Result[(), ()] waits {
+    let row =
+        "<sheetData><row r='1'><c r='A1' s='1' t='n'><v>1</v></c><c r='B1' s='1' t='n'><v>2</v></c><c r='C1' s='1' t='n'><v>3</v></c>"
+    let end =
+        "</row></sheetData><!-- and more than one whole row of text after the last cell of the sheet -->"
+    for (
+        label,
+        style,
+        kind,
+        text,
+        expected,
+    ) in [
+        ("D1", "1", "n", " +1.50 ", "number +1.50, style 1, at D1"),
+        ("D1", "0", "n", "1e+", "invalid numeric cell"),
+        ("D1", "", "n", "", "blank, style none, at D1"),
+        ("D1", "0", "s", "0", "text Part A, style 0, at D1"),
+        ("D1", "0", "s", "1", "text , style 0, at D1"),
+        ("D1", "0", "s", "2", "text é&, style 0, at D1"),
+        ("D1", "0", "s", "3", "invalid shared string index"),
+        ("D1", "0", "s", "", "blank, style 0, at D1"),
+        ("D1", "0", "str", "_x0042_c", "text Bc, style 0, at D1"),
+        ("D1", "0", "str", "_xD800_", "invalid text escape"),
+        ("D1", "0", "str", "", "text , style 0, at D1"),
+        ("D1", "0", "inlineStr", " _x0042_", "text  _x0042_, style 0, at D1"),
+        ("D1", "0", "inlineStr", "", "text , style 0, at D1"),
+        ("D1", "0", "b", "TRUE", "flag true, style 0, at D1"),
+        ("D1", "0", "b", "0", "flag false, style 0, at D1"),
+        ("D1", "0", "b", "2", "invalid boolean"),
+        ("D1", "0", "e", "#N/A", "error #N/A, style 0, at D1"),
+        ("D1", "0", "d", "2020-01-02", "date 2020-01-02, style 0, at D1"),
+        ("D1", "0", "x", "7", "unsupported x"),
+        ("D1", "0", "x", "", "blank, style 0, at D1"),
+        ("D1", "2", "n", "7", "invalid style index"),
+        ("D1", "z", "x", "7", "invalid unsigned integer"),
+        ("E1", "2", "x", "7", "absent, style none, at none"),
+        ("XFE1", "0", "n", "7", "invalid cell coordinates"),
+        ("D2", "0", "n", "7", "invalid cell coordinates"),
+        ("D", "0", "n", "7", "invalid cell address"),
+        ("B1", "z", "x", "7", "invalid duplicate cell"),
+    ] {
+        for tag in ["<v>", "<v >"] {
+            let rows = "\(row)<c r='\(label)' s='\(style)' t='\(kind)'>\(tag)\(text)</v></c>\(end)"
+            let found = match selected(rows, 4096) {
+                Ok(block) => told(block.cells[3]),
+                Error(why) => string.from(why),
+            }
+            if found != expected {
+                fail("\(tag)\(text) of \(kind) at \(label): \(found)")
+            }
+        }
+    }
+    // Three numbers with their format, a shared string and three displays.
+    let last = "<c r='D1' s='0' t='s'><v>0</v></c>"
+    let quick = "\(row)\(last)\(end)"
+    let slow = "\(row)<c r='D1' s='0' t='s'><v >0</v></c>\(end)"
+    let mut least = 0u64
+    for cap in 0u64 .. 64 {
+        match (selected(quick, cap), selected(slow, cap)) {
+            (Ok(a), Ok(b)) => {
+                assert(told(a.cells[3]) == told(b.cells[3]))
+                if least == 0 {
+                    least = cap
+                }
+            },
+            (Error(a), Error(b)) => assert(a == b && string.starts_with(a, "limit text_bytes")),
+            _ => fail("the text budget depends on the spelling at \(cap)"),
+        }
+    }
+    // 3 * (1 + 5) + 1 + 6 to read the cells, and 3 * 5 + 6 to display them.
+    assert(least == 46)
+    Ok(())
+}
+
 @test
 fn padded_tokens_and_invalid_indices() -> Result[(), ()] waits {
     let mut b = book(
@@ -486,7 +606,7 @@ fn padded_tokens_and_invalid_indices() -> Result[(), ()] waits {
     let Literal(Boolean(false)) = block.cells[3].content else {
         fail("false")
     }
-    for value in ["1", "4294967295", "4294967296", "-1", "1.0", "9999999999999999999999999"] {
+    for value in ["3", "4294967295", "4294967296", "-1", "1.0", "9999999999999999999999999"] {
         let mut bad = book("<sheetData><row><c t='s'><v>\(value)</v></c></row></sheetData>")
         let Error(Invalid(_)) = xlsx.read(mut bad, 0, area("A1"), 1) else {
             fail("index")

@@ -23,8 +23,6 @@ type CellKeys {
     kind: u64
 }
 
-const NO_NAME: u64 = 0xffffffffffffffff
-
 /// The cell being read. Its buffers serve every cell.
 type Pending {
     keys: CellKeys,
@@ -191,50 +189,68 @@ fn decimal(s: String) -> bool {
     i == n
 }
 
+/// Whether an empty text is no value for a kind of cell.
+fn has_blank(kind: Kind) -> bool noalloc {
+    match kind {
+        TextKind | InlineKind => false,
+        NumberKind | SharedKind | FlagKind | ErrorKind | DateKind | OtherKind => true,
+    }
+}
+
+/// The value that the text of a cell's `<v>` or `<is>` spells.
+fn scalar(
+    kind: Kind,
+    raw: String,
+    idx: Index,
+    mut used: u64,
+    cap: u64,
+) -> Result[workbook.Value, Error] {
+    match kind {
+        NumberKind => {
+            let token = string.trim_ascii(raw)
+            if !decimal(token) {
+                return Error(Invalid("numeric cell"))
+            }
+            Ok(Numeric(Lexeme(string.from(token))))
+        },
+        SharedKind => {
+            let Some(text) = shared(idx.strings, number(string.trim_ascii(raw))?) else {
+                return Error(Invalid("shared string index"))
+            }
+            charge(mut used, string.byte_len(text), cap, "text_bytes")?
+            Ok(Text(string.from(text)))
+        },
+        TextKind => {
+            let mut text = string.with_capacity(string.byte_len(raw))
+            append_text(mut text, raw)?
+            Ok(Text(take text))
+        },
+        InlineKind => Ok(Text(string.from(raw))),
+        FlagKind => {
+            let word = string.trim_ascii(raw)
+            if string.eq_ignore_ascii_case(word, "true")
+                || string.eq_ignore_ascii_case(word, "false") {
+                return Ok(Boolean(string.eq_ignore_ascii_case(word, "true")))
+            }
+            Ok(Boolean(flag(word)?))
+        },
+        ErrorKind => Ok(ErrorValue(string.from(raw))),
+        DateKind => Ok(DateTime(string.from(raw))),
+        OtherKind => Error(Unsupported("cell type")),
+    }
+}
+
 fn value(p: Pending, idx: Index, mut used: u64, cap: u64) -> Result[workbook.Cache, Error] {
     if !p.has_value {
         return Ok(Missing)
     }
-    if let TextKind = p.kind {
-        let mut text = string.with_capacity(string.byte_len(p.value))
-        append_text(mut text, p.value)?
-        return Ok(Cached(Text(take text)))
-    }
-    if let InlineKind = p.kind {
-        return Ok(Cached(Text(string.from(p.value))))
-    }
-    if p.value == "" {
+    if has_blank(p.kind) && p.value == "" {
         return Ok(CachedBlank)
     }
-    match p.kind {
-        SharedKind => {
-            let n = number(string.trim_ascii(p.value))?
-            if n >= list.len(idx.strings) {
-                return Error(Invalid("shared string index"))
-            }
-            let s = idx.strings[n]
-            charge(mut used, string.byte_len(s), cap, "text_bytes")?
-            Ok(Cached(Text(string.from(s))))
-        },
-        FlagKind => {
-            let raw = string.trim_ascii(p.value)
-            if string.eq_ignore_ascii_case(raw, "true")
-                || string.eq_ignore_ascii_case(raw, "false") {
-                return Ok(Cached(Boolean(string.eq_ignore_ascii_case(raw, "true"))))
-            }
-            Ok(Cached(Boolean(flag(raw)?)))
-        },
-        ErrorKind => Ok(Cached(ErrorValue(string.from(p.value)))),
-        DateKind => Ok(Cached(DateTime(string.from(p.value)))),
-        NumberKind => {
-            let token = string.trim_ascii(p.value)
-            if !decimal(token) {
-                return Error(Invalid("numeric cell"))
-            }
-            Ok(Cached(Numeric(Lexeme(string.from(token)))))
-        },
-        TextKind | InlineKind | OtherKind => Error(Unsupported(string.from(p.other))),
+    if let OtherKind = p.kind {
+        return Error(Unsupported(string.from(p.other)))
     }
+    Ok(Cached(scalar(p.kind, p.value, idx, mut used, cap)?))
 }
 
 fn content(p: Pending, idx: Index, mut used: u64, cap: u64) -> Result[workbook.Content, Error] {
@@ -258,48 +274,59 @@ fn content(p: Pending, idx: Index, mut used: u64, cap: u64) -> Result[workbook.C
     Ok(Blank)
 }
 
-fn start_cell(mut s: Scan, node: xml.Stream) -> Result[(), Error] {
-    let mut original: Option[View[String]] in node = None
-    let mut kind: Option[View[String]] in node = None
-    let mut style: Option[View[String]] in node = None
+/// Where a cell's attributes are among those of its tag, or NO_NAME for one that is not there.
+type Tag {
+    address: u64,
+    style: u64,
+    kind: u64
+}
+
+fn cell_tag(mut keys: CellKeys, node: xml.Stream) -> Tag {
+    let mut tag = Tag(address: NO_NAME, style: NO_NAME, kind: NO_NAME)
     for i in 0u64 .. xml.attribute_count(node) {
         let id = xml.attribute_id(node, i)
-        if id != s.pending.keys.address && id != s.pending.keys.style && id != s.pending.keys.kind {
+        if id != keys.address && id != keys.style && id != keys.kind {
             let name = xml.attribute_name(node, i)
             if name.namespace_uri != "" {
                 continue
             }
             match name.local {
                 "r" => {
-                    s.pending.keys.address = id
+                    keys.address = id
                 },
                 "s" => {
-                    s.pending.keys.style = id
+                    keys.style = id
                 },
                 "t" => {
-                    s.pending.keys.kind = id
+                    keys.kind = id
                 },
                 _ => continue,
             }
         }
-        if id == s.pending.keys.address {
-            original = Some(xml.attribute_value(node, i))
-        } else if id == s.pending.keys.style {
-            style = Some(xml.attribute_value(node, i))
+        if id == keys.address {
+            tag.address = i
+        } else if id == keys.style {
+            tag.style = i
         } else {
-            kind = Some(xml.attribute_value(node, i))
+            tag.kind = i
         }
     }
-    let at = match original {
-        Some(label) => workbook.parse_a1(label) ?=> |_| Invalid("cell address"),
-        None => workbook.Address(row: s.row, column: s.column + 1),
+    tag
+}
+
+/// Move to the open cell and tell whether the selection holds it.
+fn locate(mut s: Scan, node: xml.Stream, tag: Tag) -> Result[bool, Error] {
+    let at = if tag.address == NO_NAME {
+        workbook.Address(row: s.row, column: s.column + 1)
+    } else {
+        workbook.parse_a1(xml.attribute_value(node, tag.address)) ?=> |_| Invalid("cell address")
     }
     if outside(at) || at.row != s.row {
         return Error(Invalid("cell coordinates"))
     }
     s.column = at.column
     if !inside(s.result.region, at) {
-        return Ok(())
+        return Ok(false)
     }
     let i = offset(s.result.region, at)
     if i < list.len(s.result.cells) {
@@ -308,18 +335,45 @@ fn start_cell(mut s: Scan, node: xml.Stream) -> Result[(), Error] {
             return Error(Invalid("duplicate cell"))
         }
     }
-    s.pending.active = true
     s.pending.at = at
-    s.pending.original = match original {
-        Some(label) => Some(string.from(label)),
-        None => None,
+    Ok(true)
+}
+
+fn cell_kind(node: xml.Stream, tag: Tag) -> Kind {
+    if tag.kind == NO_NAME {
+        return NumberKind
     }
-    s.pending.kind = match kind {
-        Some(name) => kind_of(name),
-        None => NumberKind,
+    kind_of(xml.attribute_value(node, tag.kind))
+}
+
+fn cell_style(node: xml.Stream, tag: Tag) -> Result[Option[u64], Error] {
+    if tag.style == NO_NAME {
+        return Ok(None)
     }
+    let raw = xml.attribute_value(node, tag.style)
+    if raw == "" {
+        return Ok(None)
+    }
+    Ok(Some(number(raw)?))
+}
+
+fn cell_label(node: xml.Stream, tag: Tag) -> Option[String] {
+    if tag.address == NO_NAME {
+        return None
+    }
+    Some(string.from(xml.attribute_value(node, tag.address)))
+}
+
+fn start_cell(mut s: Scan, node: xml.Stream) -> Result[(), Error] {
+    let tag = cell_tag(mut s.pending.keys, node)
+    if !locate(mut s, node, tag)? {
+        return Ok(())
+    }
+    s.pending.active = true
+    s.pending.original = cell_label(node, tag)
+    s.pending.kind = cell_kind(node, tag)
     if let OtherKind = s.pending.kind {
-        s.pending.other = string.from(option.unwrap(kind))
+        s.pending.other = string.from(xml.attribute_value(node, tag.kind))
     }
     s.pending.has_value = false
     s.pending.has_formula = false
@@ -327,14 +381,28 @@ fn start_cell(mut s: Scan, node: xml.Stream) -> Result[(), Error] {
     string.clear(mut s.pending.value)
     string.clear(mut s.pending.run)
     string.clear(mut s.pending.formula)
-    s.pending.style = match style {
-        Some(raw) => if raw == "" {
-            None
-        } else {
-            Some(number(raw)?)
-        },
-        None => None,
+    s.pending.style = cell_style(node, tag)?
+    Ok(())
+}
+
+/// Read a cell that holds only a value.
+fn whole_cell(mut s: Scan, node: xml.Stream, idx: Index, cap: u64) -> Result[(), Error] {
+    let tag = cell_tag(mut s.pending.keys, node)
+    if !locate(mut s, node, tag)? {
+        return Ok(())
     }
+    let kind = cell_kind(node, tag)
+    let source = cell_style(node, tag)?
+    let raw = xml.record_text(node)
+    charge(mut s.used, string.byte_len(raw), cap, "text_bytes")?
+    let data: workbook.Content = if raw == "" && has_blank(kind) {
+        Blank
+    } else if let OtherKind = kind {
+        return Error(Unsupported(string.from(xml.attribute_value(node, tag.kind))))
+    } else {
+        Literal(scalar(kind, raw, idx, mut s.used, cap)?)
+    }
+    put_cell(mut s, cell_label(node, tag), take data, style(idx, source, mut s.used, cap)?)
     Ok(())
 }
 
@@ -406,33 +474,42 @@ fn finish_cell(mut s: Scan, idx: Index, cap: u64) -> Result[(), Error] {
     let fmt = style(idx, s.pending.style, mut s.used, cap)?
     s.pending.active = false
     let original = replace(mut s.pending.original, None)
+    put_cell(mut s, take original, take data, take fmt)
+    Ok(())
+}
+
+fn put_cell(
+    mut s: Scan,
+    take original: Option[String],
+    take data: workbook.Content,
+    take fmt: workbook.Style,
+) {
     let i = offset(s.result.region, s.pending.at)
-    if i < list.len(s.result.cells) {
-        s.result.cells[
-            i
-        ] = workbook.Cell(
-            address: s.pending.at,
-            original_a1: take original,
-            content: take data,
-            style: take fmt,
-            display: Unformatted,
-        )
-        return Ok(())
-    }
     if i > list.len(s.result.cells) {
         fill(mut s.result, i)
     }
-    list.push(
-        mut s.result.cells,
-        workbook.Cell(
-            address: s.pending.at,
-            original_a1: take original,
-            content: take data,
-            style: take fmt,
-            display: Unformatted,
-        ),
+    if i == list.len(s.result.cells) {
+        list.push(
+            mut s.result.cells,
+            workbook.Cell(
+                address: s.pending.at,
+                original_a1: take original,
+                content: take data,
+                style: take fmt,
+                display: Unformatted,
+            ),
+        )
+        return
+    }
+    s.result.cells[
+        i
+    ] = workbook.Cell(
+        address: s.pending.at,
+        original_a1: take original,
+        content: take data,
+        style: take fmt,
+        display: Unformatted,
     )
-    Ok(())
 }
 
 fn merge(mut s: Scan, mut covered: List[bool], span: workbook.Region) -> Result[(), Error] {
@@ -545,6 +622,9 @@ fn sheet_event(
             Ok(())
         },
         Closed => {
+            if at == WholeCell {
+                return whole_cell(mut s, node, idx, caps.text_bytes)
+            }
             if s.pending.active {
                 if at == CellNode {
                     return finish_cell(mut s, idx, caps.text_bytes)

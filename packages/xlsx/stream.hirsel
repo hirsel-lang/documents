@@ -47,7 +47,8 @@ fn flag(s: String) -> Result[bool, Error] {
 }
 
 /// Where an element stands in the parts this package reads. `Other` is an element at any other
-/// path or of another namespace, and so is all it holds.
+/// path or of another namespace, and so is all it holds. `WholeCell` is no path: it is a cell read
+/// at once, with its attributes and the text of its value.
 type Node: key =
     Start
     | Other
@@ -55,6 +56,7 @@ type Node: key =
     | SheetData
     | RowNode
     | CellNode
+    | WholeCell
     | FormulaNode
     | ValueNode
     | InlineNode
@@ -130,6 +132,7 @@ fn child(parent: Node, local: String) -> Node noalloc {
         FormatList => only(local, "numFmt", FormatNode),
         StyleList => only(local, "xf", StyleNode),
         Other
+            | WholeCell
             | FormulaNode
             | ValueNode
             | InlineText
@@ -160,9 +163,14 @@ type Step {
 
 const STEPS: u64 = 16
 
+const NO_NAME: u64 = 0xffffffffffffffff
+
 /// The open element, with those around it in `parents`. `steps` holds past steps by name.
+/// `cell` and `value` are the names that cells and their values had before.
 type Cursor {
     node: Node,
+    cell: u64,
+    value: u64,
     parents: List[Node],
     namespace: String,
     steps: List[Step]
@@ -195,15 +203,20 @@ fn enter(mut at: Cursor, node: xml.Stream, root: String) -> Result[(), Error] {
     let past = at.steps[id % STEPS]
     if past.name == id && past.from == from {
         at.node = past.to
-        return Ok(())
-    }
-    let name = xml.token_name(node)
-    at.node = if name.namespace_uri == at.namespace {
-        child(from, name.local)
     } else {
-        Other
+        let name = xml.token_name(node)
+        at.node = if name.namespace_uri == at.namespace {
+            child(from, name.local)
+        } else {
+            Other
+        }
+        at.steps[id % STEPS] = Step(name: id, from: from, to: at.node)
     }
-    at.steps[id % STEPS] = Step(name: id, from: from, to: at.node)
+    if at.node == CellNode {
+        at.cell = id
+    } else if at.node == ValueNode {
+        at.value = id
+    }
     Ok(())
 }
 
@@ -233,6 +246,11 @@ fn consume(
     accept: scoped fn(Node, xml.Token, xml.Stream) -> Result[bool, Error],
 ) -> Result[bool, Error] {
     loop {
+        if at.cursor.node == RowNode && option.is_none(at.again) {
+            while xml.record(mut at.parser, at.cursor.cell, at.cursor.value) {
+                let _ = accept(WholeCell, Closed, at.parser)?
+            }
+        }
         let next = match replace(mut at.again, None) {
             Some(token) => Some(token),
             None => xml.step(mut at.parser) ?=> |e| Xml(string.from(part), e),
@@ -285,7 +303,14 @@ fn scan_until(
         Some(take held) => take held,
         None => Place(
             parser: xml.stream(caps),
-            cursor: Cursor(node: Start, parents: [], namespace: "", steps: no_steps()),
+            cursor: Cursor(
+                node: Start,
+                cell: NO_NAME,
+                value: NO_NAME,
+                parents: [],
+                namespace: "",
+                steps: no_steps(),
+            ),
             again: None,
             fed: 0,
         ),
