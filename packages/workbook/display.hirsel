@@ -332,8 +332,8 @@ pub opaque type Format {
     wraps: bool
 }
 
-/// Reads the format of `style`. The limits are those of `display`.
-pub fn compile(style: Style, caps: DisplayLimits) -> Format {
+/// Reads `source` into a reusable compiled format. The limits are those of `display`.
+pub fn compile(source: NumberFormat, caps: DisplayLimits) -> Format {
     let mut format = Format(
         fault: None,
         result_cap: std.order.min(32767u64, caps.result_bytes),
@@ -346,15 +346,15 @@ pub fn compile(style: Style, caps: DisplayLimits) -> Format {
         wraps: false,
     )
     let cap = std.order.min(1024u64, caps.format_bytes)
-    if let Some(custom) = style.format_code {
-        read_code(mut format, custom, cap)
-    } else {
-        match builtin(option.unwrap_or(style.format_id, 0)) {
+    match source {
+        General => read_code(mut format, "General", cap),
+        Custom(custom) => read_code(mut format, custom, cap),
+        Builtin(id) => match builtin(id) {
             Ok(code) => read_code(mut format, code, cap),
             Error(reason) => {
                 format.fault = Some(clone(reason))
             },
-        }
+        },
     }
     take format
 }
@@ -750,21 +750,26 @@ fn digits_end(b: Bytes, from: u64) -> u64 noalloc {
     at
 }
 
-/// The text of a value that its format shows as it is written.
-fn unchanged(value: Value, format: Format) -> Option[Display] {
+/// Whether a format shows `value` verbatim without allocating a second copy of its text.
+fn unchanged(value: Value, format: Format) -> Option[Display] noalloc {
     if let Some(_) = format.fault {
         return None
     }
     if let Numeric(Lexeme(raw)) = value {
         if format.general && string.byte_len(raw) <= format.result_cap && is_plain(raw) {
-            return Some(Approximate(string.from(raw)))
+            return Some(ApproximateValue)
         }
     }
     if let Text(text) = value {
         if let None = format.text_fault {
             if !format.wraps && string.byte_len(text) <= format.result_cap {
-                return Some(Exact(string.from(text)))
+                return Some(ExactValue)
             }
+        }
+    }
+    if let ErrorValue(text) = value {
+        if string.byte_len(text) <= format.result_cap {
+            return Some(ExactValue)
         }
     }
     None
@@ -777,8 +782,8 @@ pub fn render(value: Value, format: Format, system: Option[DateSystem]) -> Displ
         return take shown
     }
     let mut out = Output(text: "", cap: format.result_cap, approximate: false)
-    if let Error(reason) = write_value(mut out, value, format, system) {
-        return Unsupported(clone(reason))
+    if let Error(take reason) = write_value(mut out, value, format, system) {
+        return Unsupported(take reason)
     }
     let Output(text: take text, approximate: approx, ..) = take out
     if approx {
@@ -791,11 +796,11 @@ pub fn render(value: Value, format: Format, system: Option[DateSystem]) -> Displ
 /// `compile` and `render` for a single value.
 pub fn display(
     value: Value,
-    style: Style,
+    source: NumberFormat,
     system: Option[DateSystem],
     caps: DisplayLimits,
 ) -> Display {
-    render(value, compile(style, caps), system)
+    render(value, compile(source, caps), system)
 }
 
 /// Names the code that turns a value and its format into text. Any change to it, or to what it

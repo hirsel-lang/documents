@@ -6,7 +6,7 @@ Shared data for spreadsheet readers. The package requires no grants. It neither 
 
 Sheet indices start at zero in file order. Table indices start at zero within each sheet. Names may repeat. Sheet visibility distinguishes visible, hidden and very hidden sheets. A grid with a table uses coordinates local to that table. A sheet grid has no table.
 
-Rows and columns start at one. `parse_a1` accepts ASCII column letters followed by a positive decimal row without leading zeros. `a1` writes uppercase letters. Both coordinates must fit in a `u64`. A reader applies any smaller limits imposed by its format. Keep the original address spelling separately when the file supplies it.
+Rows and columns start at one. `parse_a1` accepts ASCII column letters followed by a positive decimal row without leading zeros. `a1` writes uppercase letters. Both coordinates must fit in a `u64`. A reader applies any smaller limits imposed by its format. `parse_reference` also distinguishes a canonical uppercase spelling (`Canonical`) from another spelling (`Written(String)`), while `Omitted` marks a cell whose address was not written in the file. `written_a1` recovers the original spelling as an `Option[String]`.
 
 ```hirsel
 let area = result.unwrap(workbook.area("z4:ab5"))
@@ -32,7 +32,7 @@ A selection owns its cells and metadata and supports `send` and `codec`. Its `da
 - Keep an explicit `Blank` separate from `Absent`, a merged `Follower` and a literal empty string. A follower does not repeat the anchor value.
 - Keep numeric text verbatim in `Lexeme`. For binary numbers use `Encoded` with a format identifier and the original bytes in file order. Keep source date text in `DateTime`. Numeric serial dates retain their original number.
 - A formula can have source text, binary tokens or a shared formula index. Its cache can be missing, explicitly blank or a typed value, including zero, false, an empty string or an error. Cached values can be stale.
-- Record only available style and format facts. Display text is separate from the raw content. `Unformatted` means no display was attempted. `Exact` and `Approximate` carry text. `Unsupported` carries a reason.
+- Record only available style and format facts. Custom format codes live once in `Selection.format_codes`, and `Style.code_index` indexes into it; call `workbook.format_code(selection, cell)` to borrow a cell's custom code. Display text is separate from the raw content. `Unformatted` means no display was attempted. `ExactValue` and `ApproximateValue` mean the displayed text matches the cell's raw value text without storing a second copy; `Exact` and `Approximate` carry differing text. `Unsupported` carries a reason. Call `workbook.display_text(cell)` to borrow the rendered text of either form.
 
 ## Coordinate workload
 
@@ -41,15 +41,14 @@ Run `hirsel run packages/workbook/bench` to emit six tab-separated rows of A1 la
 ## Display text
 
 ```hirsel
-let style = workbook.Style(index: None, format_id: None, format_code: Some("0000"))
 let caps = workbook.DisplayLimits(format_bytes: 1024, result_bytes: 32767)
-let shown = workbook.display(Numeric(Lexeme("7")), style, Some(Excel1900), caps)
+let shown = workbook.display(Numeric(Lexeme("7")), Custom("0000"), Some(Excel1900), caps)
 ```
 
 This returns `Exact("0007")`. `display` is `compile` followed by `render`. To show many values in one style, compile its format once and render each value with it.
 
 ```hirsel
-let format = workbook.compile(style, caps)
+let format = workbook.compile(Custom("0000"), caps)
 let shown = workbook.render(Numeric(Lexeme("7")), format, Some(Excel1900))
 ```
 
@@ -57,7 +56,7 @@ let shown = workbook.render(Numeric(Lexeme("7")), format, Some(Excel1900))
 
 Keep the original value alongside the display. For binary values, retain the encoded bytes in the cell and pass a separate decoded decimal lexeme to the formatter.
 
-A custom format overrides the built-in ID. Omit both for General. The formatter compares conditions and rounds magnitudes from decimal digits, with halves rounded up. It handles up to four sections (positive, negative, zero, text), bracketed comparisons and colours, quoted and escaped literals, grouping, decimal places, percent, scaling commas, fractions, scientific and engineering notation, and numeric dates and times. Serial 60 in Excel1900 displays 1900-02-29, a day that never existed. Excel1904 starts on 1904-01-01. Clock fields support up to three fractional second places. Elapsed hours, minutes and seconds use brackets.
+Pass `Custom(code)` for an explicit format, `Builtin(id)` for a built-in ID, or `General`. The formatter compares conditions and rounds magnitudes from decimal digits, with halves rounded up. It handles up to four sections (positive, negative, zero, text), bracketed comparisons and colours, quoted and escaped literals, grouping, decimal places, percent, scaling commas, fractions, scientific and engineering notation, and numeric dates and times. Serial 60 in Excel1900 displays 1900-02-29, a day that never existed. Excel1904 starts on 1904-01-01. Clock fields support up to three fractional second places. Elapsed hours, minutes and seconds use brackets.
 
 Numeric punctuation follows the invariant format syntax. A currency symbol must come from the format. Month and weekday names and AM/PM need an explicit US English tag (`[$-409]`, `[$-0409]` or `[$-en-US]`). The formatter never consults host settings. General numbers, width-dependent spacing and fill, inexact fraction fits and a clock rounded into the next day return `Approximate`. No physical column width is assumed.
 

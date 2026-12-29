@@ -226,10 +226,10 @@ fn local_coordinates_and_clipped_merge() -> Result[(), ()] waits {
         fail("text")
     }
     assert(s == "Pin")
-    let Exact(rendered) = first.cells[0].display else {
+    let ExactValue = first.cells[0].display else {
         fail("text display")
     }
-    assert(rendered == "Pin")
+    assert(workbook.display_text(first.cells[0]) == Some("Pin"))
     let Literal(Boolean(true)) = second.cells[0].content else {
         fail("boolean")
     }
@@ -420,17 +420,17 @@ fn decimal_precision_and_scale() -> Result[(), ()] {
 @test
 fn value_budget_counts_index_and_repeated_reads() -> Result[(), ()] waits {
     let mut caps = numbers.defaults()
-    caps.value_bytes = 171
+    caps.value_bytes = 153
     let mut book = result.unwrap(numbers.tables(fixture(6, 77, false), caps))
-    assert(denied(mut book, 0, area("A1")) == Limit(ValueBytes, 171, 175))
-    assert(denied(mut book, 0, area("D2")) == Limit(ValueBytes, 171, 329))
+    assert(denied(mut book, 0, area("A1")) == Limit(ValueBytes, 153, 154))
+    assert(denied(mut book, 0, area("D2")) == Limit(ValueBytes, 153, 311))
     for _ in 0u64 .. 2 {
         let block = select(mut book, 0, "C1")
         let Blank = block.cells[0].content else {
             fail("blank")
         }
     }
-    assert(denied(mut book, 1, area("A1")) == Limit(ValueBytes, 171, 172))
+    assert(denied(mut book, 1, area("A1")) == Limit(ValueBytes, 153, 154))
     Ok(())
 }
 

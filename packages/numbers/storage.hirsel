@@ -319,8 +319,7 @@ fn tiles(
         return Error(InvalidTable)
     }
     let limits = workbook.DisplayLimits(format_bytes: 1024, result_bytes: 32767)
-    let style = workbook.Style(index: None, format_id: None, format_code: None)
-    let general = workbook.compile(style, limits)
+    let general = workbook.compile(General, limits)
     let mut seen: Map[u64, bool] = map.new()
     let mut positions: Map[u64, bool] = map.new()
     let mut objects: Map[u64, bool] = map.new()

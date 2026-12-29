@@ -75,7 +75,7 @@ fn area(label: String) -> workbook.Region {
 @test
 fn sparse_renamed_parts() -> Result[(), ()] waits {
     let mut b = book(
-        "<dimension ref='A1:XFD1048576'/><sheetData><row r='4' hidden='1'><c r='B4' t='s'><v>0</v></c><c s='1'><v>7.00</v></c><c r='E4' s='1'/><c r='F4' t='inlineStr'><is><r><t>A&amp;</t></r><r><t>B</t></r></is></c><c t='b'><v>0</v></c></row><row r='1048576'><c r='XFD1048576' t='d'><v>2020-03-01</v></c></row></sheetData><cols><col min='2' max='3' hidden='true'/></cols>",
+        "<dimension ref='A1:XFD1048576'/><sheetData><row r='4' hidden='1'><c r='B4' t='s'><v>0</v></c><c s='1'><v>7.00</v></c><c r='E4' s='1'/><c r='f4' t='inlineStr'><is><r><t>A&amp;</t></r><r><t>B</t></r></is></c><c t='b'><v>0</v></c></row><row r='1048576'><c r='XFD1048576' t='d'><v>2020-03-01</v></c></row></sheetData><cols><col min='2' max='3' hidden='true'/></cols>",
     )
     let names = xlsx.sheets(b)
     assert(list.len(names) == 2 && names[0].name == "Stock" && names[1].name == "Spare")
@@ -90,14 +90,21 @@ fn sparse_renamed_parts() -> Result[(), ()] waits {
     let Literal(Text(first)) = block.cells[0].content else {
         fail("rich shared")
     }
-    assert(first == "Part A")
+    assert(
+        first == "Part A"
+            && block.cells[0].reference == Canonical
+            && workbook.written_a1(block.cells[0]) == Some("B4")
+            && block.cells[0].display == ExactValue
+            && workbook.display_text(block.cells[0]) == Some("Part A"),
+    )
     let Literal(Numeric(Lexeme(raw))) = block.cells[1].content else {
         fail("number")
     }
     assert(
         raw == "7.00"
-            && block.cells[1].original_a1 == None
-            && block.cells[1].style.format_code == Some("00000"),
+            && block.cells[1].reference == Omitted
+            && workbook.written_a1(block.cells[1]) == None
+            && workbook.format_code(block, block.cells[1]) == Some("00000"),
     )
     let Exact(padded) = block.cells[1].display else {
         fail("formatted number")
@@ -109,14 +116,30 @@ fn sparse_renamed_parts() -> Result[(), ()] waits {
     let Blank = block.cells[3].content else {
         fail("styled blank")
     }
-    assert(block.cells[3].style.index == Some(1))
+    assert(
+        block.cells[3].style.index == Some(1)
+            && block.cells[3].style.code_index == block.cells[1].style.code_index
+            && workbook.format_code(block, block.cells[3]) == Some("00000"),
+    )
     let Literal(Text(inline)) = block.cells[4].content else {
         fail("rich inline")
     }
-    assert(inline == "A&B")
+    assert(
+        inline == "A&B"
+            && block.cells[4].reference == Written("f4")
+            && workbook.written_a1(block.cells[4]) == Some("f4"),
+    )
     let Literal(Boolean(false)) = block.cells[5].content else {
         fail("false")
     }
+    let codec: std.codec.Codec[workbook.Selection] = std.codec.of()
+    let mut encoded: Bytes = list.new()
+    result.unwrap(std.codec.encode(codec, mut encoded, block))
+    let decoded = result.unwrap(std.codec.decode(codec, encoded))
+    assert(workbook.format_code(decoded, decoded.cells[1]) == Some("00000"))
+    assert(decoded.cells[0].reference == Canonical && decoded.cells[1].reference == Omitted)
+    assert(decoded.cells[4].reference == Written("f4"))
+    assert(workbook.display_text(decoded.cells[0]) == Some("Part A"))
     let far = result.unwrap(xlsx.read(mut b, 0, area("XFD1048576"), 1))
     let Literal(DateTime(date)) = far.cells[0].content else {
         fail("far corner")
@@ -126,6 +149,38 @@ fn sparse_renamed_parts() -> Result[(), ()] waits {
     let Absent = empty.cells[0].content else {
         fail("empty sheet")
     }
+    // Two sheets with distinct custom format codes each carry their own table.
+    let two_styles =
+        b"<styleSheet xmlns='http://purl.oclc.org/ooxml/spreadsheetml/main'><numFmts><numFmt numFmtId='165' formatCode='00000'/><numFmt numFmtId='166' formatCode='yyyy-mm-dd'/></numFmts><cellXfs><xf numFmtId='0'/><xf numFmtId='165'/><xf numFmtId='166'/></cellXfs></styleSheet>"
+    let two_sheets = pack([
+        entry(b"Grid/X", sheet("<sheetData><row><c r='A1' s='1'><v>7</v></c></row></sheetData>")),
+        entry(b"other", sheet("<sheetData><row><c r='A1' s='2'><v>59</v></c></row></sheetData>")),
+        entry(b"base/f", take two_styles),
+        entry(
+            b"base/_rels/book.rels",
+            b"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='b' Type='http://purl.oclc.org/ooxml/officeDocument/relationships/worksheet' Target='/other'/><Relationship Id='a' Type='http://purl.oclc.org/ooxml/officeDocument/relationships/worksheet' Target='../grid/x'/><Relationship Id='f' Type='http://purl.oclc.org/ooxml/officeDocument/relationships/styles' Target='f'/></Relationships>",
+        ),
+        entry(
+            b"base/book",
+            b"<workbook xmlns='http://purl.oclc.org/ooxml/spreadsheetml/main' xmlns:q='http://purl.oclc.org/ooxml/officeDocument/relationships'><sheets><sheet name='First' q:id='a'/><sheet name='Second' q:id='b'/></sheets></workbook>",
+        ),
+        entry(
+            b"_rels/.rels",
+            b"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='d' Type='http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument' Target='base/book'/></Relationships>",
+        ),
+        entry(
+            b"[Content_Types].xml",
+            b"<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'><Override PartName='/base/book' ContentType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'/></Types>",
+        ),
+    ])
+    let mut tb = result.unwrap(xlsx.open(take two_sheets, xlsx.defaults()))
+    let s0 = result.unwrap(xlsx.read(mut tb, 0, area("A1"), 1))
+    let s1 = result.unwrap(xlsx.read(mut tb, 1, area("A1"), 1))
+    assert(s0.cells[0].style.code_index == Some(0) && s1.cells[0].style.code_index == Some(0))
+    assert(workbook.format_code(s0, s0.cells[0]) == Some("00000"))
+    assert(workbook.format_code(s1, s1.cells[0]) == Some("yyyy-mm-dd"))
+    assert(workbook.display_text(s0.cells[0]) == Some("00007"))
+    assert(workbook.display_text(s1.cells[0]) == Some("1900-02-28"))
     Ok(())
 }
 
@@ -143,17 +198,13 @@ fn formula_cache_states() -> Result[(), ()] waits {
         fail("zero")
     }
     assert(zero == "0")
-    let Approximate(display) = block.cells[0].display else {
-        fail("cached display")
-    }
-    assert(display == "0")
+    assert(block.cells[0].display == ApproximateValue)
+    assert(workbook.display_text(block.cells[0]) == Some("0"))
     let Unformatted = block.cells[1].display else {
         fail("no cache")
     }
-    let Exact(error) = block.cells[2].display else {
-        fail("cached error")
-    }
-    assert(error == "#DIV/0!")
+    assert(block.cells[2].display == ExactValue)
+    assert(workbook.display_text(block.cells[2]) == Some("#DIV/0!"))
     let Unformatted = block.cells[4].display else {
         fail("blank cache")
     }
@@ -392,13 +443,21 @@ fn bounded_index_and_expansion() -> Result[(), ()] waits {
         fail("expanded text")
     }
     assert(text == "text_bytes")
-    caps.text_bytes = 12
-    let mut limited = result
+    caps.text_bytes = 7
+    let mut fits = result
         .unwrap(xlsx.open(
         fixture(sheet("<sheetData><row><c t='s'><v>0</v></c></row></sheetData>")),
         caps,
     ))
-    let Error(Limit(display, 12, 13)) = xlsx.read(mut limited, 0, area("A1"), 1) else {
+    let shared = result.unwrap(xlsx.read(mut fits, 0, area("A1"), 1))
+    assert(shared.cells[0].display == ExactValue)
+    caps.text_bytes = 10
+    let mut limited = result
+        .unwrap(xlsx.open(
+        fixture(sheet("<sheetData><row><c s='1'><v>7</v></c></row></sheetData>")),
+        caps,
+    ))
+    let Error(Limit(display, 10, 11)) = xlsx.read(mut limited, 0, area("A1"), 1) else {
         fail("display bytes")
     }
     assert(display == "text_bytes")
@@ -489,9 +548,10 @@ fn told(cell: workbook.Cell) -> String {
         Some(n) => "\(n)",
         None => "none"
     }
-    let label = match cell.original_a1 {
-        Some(raw) => string.from(raw),
-        None => "none"
+    let label = match cell.reference {
+        Omitted => "none",
+        Canonical => result.unwrap(workbook.a1(cell.address)),
+        Written(raw) => "written \(raw)",
     }
     "\(content), style \(index), at \(label)"
 }
@@ -526,6 +586,7 @@ fn cells_read_at_once_read_as_in_steps() -> Result[(), ()] waits {
         expected,
     ) in [
         ("D1", "1", "n", " +1.50 ", "number +1.50, style 1, at D1"),
+        ("d1", "1", "n", "7", "number 7, style 1, at written d1"),
         ("D1", "0", "n", "1e+", "invalid numeric cell"),
         ("D1", "", "n", "", "blank, style none, at D1"),
         ("D1", "0", "s", "0", "text Part A, style 0, at D1"),
@@ -581,8 +642,8 @@ fn cells_read_at_once_read_as_in_steps() -> Result[(), ()] waits {
             _ => fail("the text budget depends on the spelling at \(cap)"),
         }
     }
-    // 3 * (1 + 5) + 1 + 6 to read the cells, and 3 * 5 + 6 to display them.
-    assert(least == 46)
+    // 3 * 1 + 5 (shared custom format) + 1 + 6 to read the cells, and 3 * 5 to display them.
+    assert(least == 30)
     Ok(())
 }
 

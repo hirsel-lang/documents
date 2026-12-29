@@ -216,11 +216,11 @@ fn said(text: String, name: String, amount: u64) -> Said {
 }
 
 /// A number shown with exactly two decimals. A share, a code or a computed value is no amount.
-fn amount_text(c: workbook.Cell) -> Option[View[String]] in c {
+fn amount_text(b: workbook.Selection, c: workbook.Cell) -> Option[View[String]] in c {
     let Literal(Numeric(Lexeme(digits))) = c.content else {
         return None
     }
-    let format = cells.format(c)
+    let format = cells.format(b, c)
     let at = std.string.find(format, 0, "0.00")?
     let raw = string.as_bytes(format)
     if at + 4 < list.len(raw) && raw[at + 4] == b'0'
@@ -285,7 +285,7 @@ fn cell_proof(
             if named == at {
                 return Ok(None)
             }
-            let Some(digits) = amount_text(c) else {
+            let Some(digits) = amount_text(b, c) else {
                 return Error(WrongCell)
             }
             let written = amounts.hundredths(digits) ?=> |_| AmountNotExact
@@ -299,7 +299,7 @@ fn cell_proof(
                 label: named,
                 amount: at,
                 number: string.from(digits),
-                format: cells.format(c),
+                format: cells.format(b, c),
                 hidden: std.list.contains(b.hidden_rows, at.row),
             )))
         }

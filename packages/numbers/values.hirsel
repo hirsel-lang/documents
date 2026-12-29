@@ -102,9 +102,9 @@ fn civil_time(data: Bytes) -> Result[String, Error] {
 fn empty_cell(at: workbook.Address, take content: workbook.Content) -> workbook.Cell {
     workbook.Cell(
         address: at,
-        original_a1: None,
+        reference: Omitted,
         content: take content,
-        style: workbook.Style(index: None, format_id: None, format_code: None),
+        style: workbook.Style(index: None, format_id: None, code_index: None),
         display: Unformatted,
     )
 }
@@ -121,7 +121,25 @@ fn attribute(data: Bytes, base: u64, flags: u32, bit: u32) -> Option[u64] {
 fn shown(value: workbook.Value, general: workbook.Format) -> workbook.Display {
     if let Numeric(n) = value {
         if let Some(take raw) = decimal(n) {
-            return workbook.render(Numeric(Lexeme(take raw)), general, None)
+            let lex: workbook.Value = Numeric(Lexeme(take raw))
+            return match workbook.render(lex, general, None) {
+                ExactValue => {
+                    let Numeric(Lexeme(take text)) = take lex else {
+                        return Unformatted
+                    }
+                    Exact(take text)
+                },
+                ApproximateValue => {
+                    let Numeric(Lexeme(take text)) = take lex else {
+                        return Unformatted
+                    }
+                    Approximate(take text)
+                },
+                Unformatted => Unformatted,
+                Exact(take s) => Exact(take s),
+                Approximate(take s) => Approximate(take s),
+                Unsupported(take s) => Unsupported(take s),
+            }
         }
     }
     workbook.render(value, general, None)
@@ -264,7 +282,7 @@ fn decode_cell(
         }
     }
     let size = match cell.display {
-        Unformatted => 0u64,
+        Unformatted | ExactValue | ApproximateValue => 0u64,
         Exact(s) | Approximate(s) | Unsupported(s) => string.byte_len(s),
     }
     bytes_cost(mut m, caps, size)?

@@ -427,6 +427,7 @@ pub fn read(
         hidden_rows: selected(index.rows, a.row, b.row),
         hidden_columns: selected(index.columns, a.column, b.column),
         merges: take merges,
+        format_codes: list.new(),
         cells: take cells,
     )
     book.meter = take m

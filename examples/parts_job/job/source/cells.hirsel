@@ -14,8 +14,8 @@ pub fn name(a: workbook.Address) -> String {
 }
 
 /// The file's own format code. A number format that is known by its number alone stays a number.
-pub fn format(c: workbook.Cell) -> String {
-    if let Some(code) = c.style.format_code {
+pub fn format(b: workbook.Selection, c: workbook.Cell) -> String {
+    if let Some(code) = workbook.format_code(b, c) {
         return string.from(code)
     }
     match c.style.format_id {
@@ -85,11 +85,11 @@ fn plain(v: workbook.Value) -> Option[String] {
 
 /// Says only what the value doesn't: another text, or null when the reader can't apply the
 /// cell's own format. General is no such format.
-fn put_display(mut out: std.json.Builder, c: workbook.Cell) {
+fn put_display(mut out: std.json.Builder, b: workbook.Selection, c: workbook.Cell) {
     let shown = match c.display {
-        Unformatted => return,
+        Unformatted | ExactValue | ApproximateValue => return,
         Unsupported(_) => {
-            if format(c) != "General" {
+            if format(b, c) != "General" {
                 std.json.builder_key(mut out, "display")
                 std.json.builder_null(mut out)
             }
@@ -154,11 +154,11 @@ fn put_cell(mut out: std.json.Builder, b: workbook.Selection, c: workbook.Cell) 
             }
         },
     }
-    let code = format(c)
+    let code = format(b, c)
     if code != "General" {
         std.json.builder_field_str(mut out, "format", code)
     }
-    put_display(mut out, c)
+    put_display(mut out, b, c)
     std.json.end_object(mut out)
 }
 

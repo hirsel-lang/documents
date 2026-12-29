@@ -14,16 +14,20 @@ const MAX: u64 = 18446744073709551615
 
 const MAX_A1_BYTES: u64 = 14 + 20
 
-/// Parse a single local address. File-specific grid limits belong to the reader.
-pub fn parse_a1(text: String) -> Result[Address, RangeError] noalloc {
+fn parse_a1_checked(text: String) -> Result[(Address, bool), RangeError] noalloc {
     let b = string.as_bytes(text)
     let n = list.len(b)
     let mut at = 0u64
     let mut column = 0u64
+    let mut canonical = true
     while at < n {
-        let lower = b[at] | 32
+        let c = b[at]
+        let lower = c | 32
         if lower < b'a' || lower > b'z' {
             break
+        }
+        if c >= b'a' {
+            canonical = false
         }
         let digit: u64 = int.widen(lower - b'a' + 1)
         if at >= 13 && column > (MAX - digit) / 26 {
@@ -64,7 +68,22 @@ pub fn parse_a1(text: String) -> Result[Address, RangeError] noalloc {
             at += 1
         }
     }
-    Ok(Address(row: row, column: column))
+    Ok((Address(row: row, column: column), canonical))
+}
+
+/// Parse a single local address. File-specific grid limits belong to the reader.
+pub fn parse_a1(text: String) -> Result[Address, RangeError] noalloc {
+    let (at, _) = parse_a1_checked(text)?
+    Ok(at)
+}
+
+/// Parse a single local address and record whether the input used its canonical uppercase spelling.
+pub fn parse_reference(text: String) -> Result[(Address, Reference), RangeError] {
+    let (at, canonical) = parse_a1_checked(text)?
+    if canonical {
+        return Ok((at, Canonical))
+    }
+    Ok((at, Written(string.from(text))))
 }
 
 pub fn a1(address: Address) -> Result[String, RangeError] {

@@ -372,7 +372,9 @@ fn shown_as(cell: workbook.Cell) -> String {
     match cell.display {
         Unformatted => "",
         Exact(text) => "=\(text)",
+        ExactValue => "=\(option.unwrap(workbook.display_text(cell)))",
         Approximate(text) => "~\(text)",
+        ApproximateValue => "~\(option.unwrap(workbook.display_text(cell)))",
         Unsupported(reason) => "?\(reason)",
     }
 }
@@ -434,7 +436,11 @@ fn styles_lead_to_formats_and_the_workbook_to_its_date_system() -> Result[(), xl
     for i in 0u64 .. 5 {
         let style = view s.cells[i].style
         assert(style.index == Some(i))
-        assert((style.format_id, clone(style.format_code)) == expected[i])
+        let code: Option[String] = match workbook.format_code(s, s.cells[i]) {
+            Some(c) => Some(string.from(c)),
+            None => None,
+        }
+        assert((style.format_id, take code) == expected[i])
     }
     // Day 7 of the 1904 system is 8 January.
     let shown = ["~7", "?locale", "=0007", "=8/1", "?unknown format"]
@@ -493,13 +499,13 @@ fn limits_bound_the_region_and_the_copied_text() -> Result[(), xls.Error] {
     shared_cell(mut cells, 0, 1, 0)
     let mut book = xls.open(one_sheet(globals, cells), xls.limits())?
     let mut budget = xls.limits()
-    // Each cell has its text and the same text as shown.
-    budget.text_bytes = 400
+    // Each cell owns its text once; its General display shares that text.
+    budget.text_bytes = 200
     budget.cells = 2
     let _ = xls.read(mut book, 0, area_of("A1:B1"), budget)?
     assert(refused(xls.read(mut book, 0, area_of("A1:C1"), budget)) == Region(CellLimit))
-    budget.text_bytes = 399
-    assert(refused(xls.read(mut book, 0, area_of("A1:B1"), budget)) == TextLimit(allowed: 399))
+    budget.text_bytes = 199
+    assert(refused(xls.read(mut book, 0, area_of("A1:B1"), budget)) == TextLimit(allowed: 199))
     let _ = xls.read(mut book, 0, area_of("IV65536:IV65536"), budget)?
     assert(refused(xls.read(mut book, 0, area_of("IW1:IW1"), budget)) == OutsideGrid)
     assert(refused(xls.read(mut book, 0, area_of("A65537:A65537"), budget)) == OutsideGrid)

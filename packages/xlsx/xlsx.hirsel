@@ -43,7 +43,7 @@ type Shared {
 
 type StyleEntry {
     format_id: u64,
-    format_code: Option[String]
+    code_index: Option[u64]
 }
 
 type Index {
@@ -51,6 +51,7 @@ type Index {
     targets: List[SheetTarget],
     system: workbook.DateSystem,
     strings: Shared,
+    format_codes: List[String],
     styles: List[StyleEntry],
     bytes: u64
 }
@@ -82,7 +83,7 @@ pub fn defaults() -> Limits {
 /// Changes when a selection of the same file can hold something else. The second part follows
 /// `workbook` by itself. Raise the first when this reader changes a result.
 pub fn revision() -> String {
-    "xlsx/1.2.0 \(workbook.revision())"
+    "xlsx/1.3.0 \(workbook.revision())"
 }
 
 pub fn sheets(book: Book) -> List[workbook.Sheet] {
@@ -369,6 +370,7 @@ pub fn open(take input: Bytes, caps: Limits) -> Result[Book, Error] waits {
         targets: [],
         system: Excel1900,
         strings: Shared(text: "", ends: []),
+        format_codes: [],
         styles: [],
         bytes: 0,
     )
@@ -416,14 +418,25 @@ pub fn open(take input: Bytes, caps: Limits) -> Result[Book, Error] waits {
                 )
             },
         )?
+        let mut format_codes: List[String] = list.new()
+        let mut code_indices: Map[u64, u64] = map.new()
         let mut styles: List[StyleEntry] = list.with_capacity(list.len(style_ids))
         for id in style_ids {
-            let format_code: Option[String] = match map.get(codes, id) {
-                Some(code) => Some(string.from(code)),
-                None => None,
+            let code_index: Option[u64] = match map.get(code_indices, id) {
+                Some(existing) => Some(existing),
+                None => match map.get(codes, id) {
+                    Some(code) => {
+                        let next = list.len(format_codes)
+                        list.push(mut format_codes, string.from(code))
+                        map.insert(mut code_indices, id, next)
+                        Some(next)
+                    },
+                    None => None,
+                },
             }
-            list.push(mut styles, StyleEntry(format_id: id, format_code: take format_code))
+            list.push(mut styles, StyleEntry(format_id: id, code_index: code_index))
         }
+        idx.format_codes = take format_codes
         idx.styles = take styles
     }
     if let Some(text_part) = unique(links, "sharedStrings")? {

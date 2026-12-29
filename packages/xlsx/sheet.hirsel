@@ -29,7 +29,7 @@ type Pending {
     active: bool,
     at: workbook.Address,
     index: u64,
-    original: Option[String],
+    reference: workbook.Reference,
     kind: Kind,
     other: String,
     style: Option[u64],
@@ -72,6 +72,7 @@ type Scan {
     column: u64,
     pending: Pending,
     used: u64,
+    code_slots: List[u64],
     result: workbook.Selection,
     hidden: List[bool],
     columns: List[bool],
@@ -84,7 +85,7 @@ fn empty() -> Pending {
         active: false,
         at: workbook.Address(row: 0, column: 0),
         index: 0,
-        original: None,
+        reference: Omitted,
         kind: NumberKind,
         other: "",
         style: None,
@@ -127,12 +128,7 @@ fn offset(area: workbook.Region, at: workbook.Address) -> u64 {
         area.first.column
 }
 
-fn style(
-    idx: Index,
-    source: Option[u64],
-    mut used: u64,
-    cap: u64,
-) -> Result[workbook.Style, Error] {
+fn style(idx: Index, mut s: Scan, source: Option[u64], cap: u64) -> Result[workbook.Style, Error] {
     let n = match source {
         Some(i) => i,
         None => 0u64,
@@ -141,21 +137,26 @@ fn style(
         if n != 0 {
             return Error(Invalid("style index"))
         }
-        return Ok(workbook.Style(index: source, format_id: None, format_code: None))
+        return Ok(workbook.Style(index: source, format_id: None, code_index: None))
     }
     let entry = idx.styles[n]
-    let format_code: Option[String] = match entry.format_code {
-        Some(code) => {
-            charge(mut used, string.byte_len(code), cap, "text_bytes")?
-            Some(string.from(code))
+    let code_index: Option[u64] = match entry.code_index {
+        Some(wi) => {
+            let slot = s.code_slots[wi]
+            if slot != 0 {
+                Some(slot - 1)
+            } else {
+                let code = idx.format_codes[wi]
+                charge(mut s.used, string.byte_len(code), cap, "text_bytes")?
+                list.push(mut s.result.format_codes, string.from(code))
+                let next = list.len(s.result.format_codes)
+                s.code_slots[wi] = next
+                Some(next - 1)
+            }
         },
         None => None,
     }
-    Ok(workbook.Style(
-        index: source,
-        format_id: Some(entry.format_id),
-        format_code: take format_code,
-    ))
+    Ok(workbook.Style(index: source, format_id: Some(entry.format_id), code_index: code_index))
 }
 
 // Validate the decimal spelling without rounding it or imposing a binary exponent range.
@@ -326,10 +327,10 @@ fn cell_tag(mut keys: CellKeys, node: xml.Stream) -> Tag {
 
 /// Move to the open cell and tell whether the selection holds it.
 fn locate(mut s: Scan, address: String, has_address: bool) -> Result[bool, Error] {
-    let at = if !has_address {
-        workbook.Address(row: s.row, column: s.column + 1)
+    let (at, take reference) = if !has_address {
+        (workbook.Address(row: s.row, column: s.column + 1), workbook.Omitted)
     } else {
-        workbook.parse_a1(address) ?=> |_| Invalid("cell address")
+        workbook.parse_reference(address) ?=> |_| Invalid("cell address")
     }
     if outside(at) || at.row != s.row {
         return Error(Invalid("cell coordinates"))
@@ -348,6 +349,7 @@ fn locate(mut s: Scan, address: String, has_address: bool) -> Result[bool, Error
     }
     s.pending.at = at
     s.pending.index = i
+    s.pending.reference = take reference
     Ok(true)
 }
 
@@ -381,11 +383,6 @@ fn start_cell(mut s: Scan, node: xml.Stream) -> Result[(), Error] {
         return Ok(())
     }
     s.pending.active = true
-    s.pending.original = if has_address {
-        Some(string.from(address))
-    } else {
-        None
-    }
     s.pending.kind = cell_kind(node, tag)
     if let OtherKind = s.pending.kind {
         s.pending.other = string.from(xml.attribute_value(node, tag.kind))
@@ -423,18 +420,14 @@ fn whole_cell(mut s: Scan, node: xml.Stream, idx: Index, cap: u64) -> Result[(),
     } else {
         Literal(scalar(kind, raw, idx, mut s.used, cap)?)
     }
-    let fmt = style(idx, source, mut s.used, cap)?
-    let original: Option[String] = if has_address {
-        Some(string.from(address))
-    } else {
-        None
-    }
+    let fmt = style(idx, mut s, source, cap)?
+    let reference = replace(mut s.pending.reference, Omitted)
     let at = s.pending.at
     put_cell(
         mut s,
         workbook.Cell(
             address: at,
-            original_a1: take original,
+            reference: take reference,
             content: take data,
             style: take fmt,
             display: Unformatted,
@@ -481,9 +474,9 @@ fn add_text(mut p: Pending, at: Node, text: String, mut used: u64, cap: u64) -> 
 fn no_cell(at: workbook.Address) -> workbook.Cell noalloc {
     workbook.Cell(
         address: at,
-        original_a1: None,
+        reference: Omitted,
         content: Absent,
-        style: workbook.Style(index: None, format_id: None, format_code: None),
+        style: workbook.Style(index: None, format_id: None, code_index: None),
         display: Unformatted,
     )
 }
@@ -508,15 +501,15 @@ fn fill(mut result: workbook.Selection, size: u64) {
 
 fn finish_cell(mut s: Scan, idx: Index, cap: u64) -> Result[(), Error] {
     let data = content(s.pending, idx, mut s.used, cap)?
-    let fmt = style(idx, s.pending.style, mut s.used, cap)?
+    let fmt = style(idx, mut s, s.pending.style, cap)?
     s.pending.active = false
-    let original = replace(mut s.pending.original, None)
+    let reference = replace(mut s.pending.reference, Omitted)
     let at = s.pending.at
     put_cell(
         mut s,
         workbook.Cell(
             address: at,
-            original_a1: take original,
+            reference: take reference,
             content: take data,
             style: take fmt,
             display: Unformatted,
@@ -688,7 +681,12 @@ fn selection(
     system: workbook.DateSystem,
     area: workbook.Region,
     size: u64,
+    code_count: u64,
 ) -> Scan {
+    let mut code_slots: List[u64] = list.with_capacity(code_count)
+    for _ in 0 .. code_count {
+        list.push(mut code_slots, 0)
+    }
     let result = workbook.Selection(
         grid: workbook.Grid(sheet: clone(sheet), table: None),
         date_system: Some(system),
@@ -697,6 +695,7 @@ fn selection(
         hidden_rows: [],
         hidden_columns: [],
         merges: [],
+        format_codes: [],
         cells: list.with_capacity(size),
     )
     Scan(
@@ -710,6 +709,7 @@ fn selection(
         column: 0,
         pending: empty(),
         used: 0,
+        code_slots: take code_slots,
         result: take result,
         hidden: bits(area.last.row - area.first.row + 1),
         columns: bits(area.last.column - area.first.column + 1),
@@ -764,14 +764,15 @@ fn finish_sheet(mut s: Scan, size: u64, meta: Metadata) -> Result[(), Error] {
 
 fn displayed(
     mut compiled: Compiled,
+    idx: Index,
     cell: workbook.Cell,
     system: workbook.DateSystem,
 ) -> workbook.Display {
     match cell.content {
-        Literal(value) => shown(mut compiled, value, cell.style, system),
+        Literal(value) => shown(mut compiled, idx, value, cell.style, system),
         Calculated(
             workbook.Formula(cache: Cached(value), ..),
-        ) => shown(mut compiled, value, cell.style, system),
+        ) => shown(mut compiled, idx, value, cell.style, system),
         workbook.Absent
             | workbook.Blank
             | workbook.Follower
@@ -794,7 +795,7 @@ type Compiled {
     formats: List[workbook.Format]
 }
 
-fn format_of(mut c: Compiled, at: u64, style: workbook.Style) -> View[workbook.Format] in c {
+fn format_of(mut c: Compiled, idx: Index, at: u64) -> View[workbook.Format] in c {
     if at >= list.len(c.slots) {
         while list.len(c.slots) <= at {
             list.push(mut c.slots, 0)
@@ -803,7 +804,16 @@ fn format_of(mut c: Compiled, at: u64, style: workbook.Style) -> View[workbook.F
     let slot = c.slots[at]
     if slot == 0 {
         let caps = workbook.DisplayLimits(format_bytes: 1024, result_bytes: 32767)
-        list.push(mut c.formats, workbook.compile(style, caps))
+        let spec: workbook.NumberFormat = if at < list.len(idx.styles) {
+            let entry = idx.styles[at]
+            match entry.code_index {
+                Some(ci) => Custom(string.from(idx.format_codes[ci])),
+                None => Builtin(entry.format_id),
+            }
+        } else {
+            General
+        }
+        list.push(mut c.formats, workbook.compile(spec, caps))
         let next = list.len(c.formats)
         c.slots[at] = next
         return c.formats[next - 1]
@@ -813,11 +823,12 @@ fn format_of(mut c: Compiled, at: u64, style: workbook.Style) -> View[workbook.F
 
 fn shown(
     mut compiled: Compiled,
+    idx: Index,
     value: workbook.Value,
     style: workbook.Style,
     system: workbook.DateSystem,
 ) -> workbook.Display {
-    let format = format_of(mut compiled, option.unwrap_or(style.index, 0), style)
+    let format = format_of(mut compiled, idx, option.unwrap_or(style.index, 0))
     workbook.render(value, format, Some(system))
 }
 
@@ -851,7 +862,13 @@ pub fn read(
             return Ok(take found)
         }
     }
-    let mut s = selection(book.index.sheets[sheet], book.index.system, area, n)
+    let mut s = selection(
+        book.index.sheets[sheet],
+        book.index.system,
+        area,
+        n,
+        list.len(book.index.format_codes),
+    )
     s.meta.bytes = book.index.bytes
     if let Some(meta) = map.get(book.metadata, sheet) {
         s.verified = true
@@ -877,12 +894,12 @@ pub fn read(
     }
     finish_sheet(mut s, n, option.unwrap(map.get(book.metadata, sheet)))?
     for i in 0 .. n {
-        let display = displayed(mut book.compiled, s.result.cells[i], book.index.system)
+        let display = displayed(mut book.compiled, book.index, s.result.cells[i], book.index.system)
         let size = match display {
             Exact(text) => string.byte_len(text),
             Approximate(text) => string.byte_len(text),
             Unsupported(reason) => string.byte_len(reason),
-            Unformatted => 0u64
+            Unformatted | ExactValue | ApproximateValue => 0u64,
         }
         charge(mut s.used, size, book.caps.text_bytes, "text_bytes")?
         s.result.cells[i].display = take display

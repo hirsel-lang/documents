@@ -19,8 +19,8 @@ let part = xls.read(mut book, 0, area, xls.limits())?
 - **Numbers** keep the bytes of the file. `xls.number` gives the value as an `f64`. Dates are numbers whose format code says so.
 - **Formulas** keep their cached result and their stored tokens, not a formula text. A result that the file doesn't have is `Missing`, which differs from zero, an error and empty text.
 - **Merges** show the value of their first cell only. The other cells are `Follower`.
-- **Formats** give the format number, and the format code if the file states it. Files may leave out the codes of built-in formats.
-- **Display text** comes from `workbook.render`, for values and cached results. A number is formatted from the shortest decimal that gives the same double, and the cell keeps its bytes. Display text counts toward the text limit. Empty cells, followers and formulas without a cached result stay `Unformatted`. A cell whose style isn't in the file has `Unsupported("unknown format")`.
+- **Formats** give the format number, and an index into `Selection.format_codes` when the file states a custom format code (read with `workbook.format_code`). Files may leave out the codes of built-in formats.
+- **Display text** comes from `workbook.render`, for values and cached results. A number is formatted from the shortest decimal that gives the same double, and the cell keeps its bytes. Stored display text counts toward the text limit; value-backed displays (`ExactValue`, `ApproximateValue`) don't duplicate the value's text. Empty cells, followers and formulas without a cached result stay `Unformatted`. A cell whose style isn't in the file has `Unsupported("unknown format")`.
 
 `xls.limits()` returns the default limits, which a caller can lower or raise.
 

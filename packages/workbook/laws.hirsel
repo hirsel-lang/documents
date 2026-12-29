@@ -23,6 +23,8 @@ fn column_carries() -> Result[(), ()] {
     example("XFD1048576", 1048576, 16384)
     example("GKGWBYLWRXTLPO18446744073709551615", MAX, MAX)
     assert(workbook.parse_a1("xFd7") == Ok(address(7, 16384)))
+    assert(workbook.parse_reference("XFD7") == Ok((address(7, 16384), Canonical)))
+    assert(workbook.parse_reference("xFd7") == Ok((address(7, 16384), Written("xFd7"))))
     Ok(())
 }
 
@@ -77,15 +79,19 @@ fn inclusive_cell_budget() -> Result[(), ()] {
 fn cell(at: workbook.Address, take content: workbook.Content) -> workbook.Cell {
     workbook.Cell(
         address: at,
-        original_a1: None,
+        reference: Omitted,
         content: take content,
-        style: workbook.Style(index: None, format_id: None, format_code: None),
+        style: workbook.Style(index: None, format_id: None, code_index: None),
         display: Unformatted,
     )
 }
 
 @test
 fn table_local_lookup() -> Result[(), ()] {
+    let mut styled = cell(address(5, 9), Blank)
+    styled.style.code_index = Some(0)
+    let mut past = cell(address(6, 8), Absent)
+    past.style.code_index = Some(2)
     let mut selected = workbook.Selection(
         grid: workbook.Grid(
             sheet: workbook.Sheet(index: 0, name: "Inventory", visibility: Visible),
@@ -97,10 +103,11 @@ fn table_local_lookup() -> Result[(), ()] {
         hidden_rows: [6],
         hidden_columns: [],
         merges: [span(address(5, 7), address(5, 8))],
+        format_codes: ["00000"],
         cells: [
             cell(address(5, 8), Follower),
-            cell(address(5, 9), Blank),
-            cell(address(6, 8), Absent),
+            take styled,
+            take past,
             cell(
                 address(6, 9),
                 Calculated(workbook.Formula(
@@ -118,18 +125,29 @@ fn table_local_lookup() -> Result[(), ()] {
     let Follower = a.content else {
         fail("clipped merge")
     }
+    assert(workbook.format_code(selected, a) == None)
     let Some(b) = workbook.cell_at(selected, address(5, 9)) else {
         fail("missing blank")
     }
     let Blank = b.content else {
         fail("explicit blank")
     }
+    assert(workbook.format_code(selected, b) == Some("00000"))
     let Some(c) = workbook.cell_at(selected, address(6, 8)) else {
         fail("missing position")
     }
     let Absent = c.content else {
         fail("absent position")
     }
+    assert(workbook.format_code(selected, c) == None)
+    let mut other = clone(selected)
+    other.grid.sheet.index = 1
+    other.format_codes = ["yyyy-mm-dd"]
+    let Some(other_b) = workbook.cell_at(other, address(5, 9)) else {
+        fail("missing other sheet cell")
+    }
+    assert(workbook.format_code(selected, b) == Some("00000"))
+    assert(workbook.format_code(other, other_b) == Some("yyyy-mm-dd"))
     let Some(d) = workbook.cell_at(selected, address(6, 9)) else {
         fail("missing formula")
     }
@@ -184,11 +202,34 @@ fn stored_selection_facts() -> Result[(), ()] {
         ),
         date_system: Some(Excel1904),
         visited: 8193,
-        region: span(address(2, 3), address(2, 3)),
+        region: span(address(2, 3), address(2, 5)),
         hidden_rows: [],
         hidden_columns: [3],
         merges: [],
-        cells: [cell(address(2, 3), Literal(Numeric(Lexeme("0"))))],
+        format_codes: ["00000", "yyyy-mm-dd"],
+        cells: [
+            workbook.Cell(
+                address: address(2, 3),
+                reference: Written("c2"),
+                content: Literal(Numeric(Lexeme("0"))),
+                style: workbook.Style(index: Some(0), format_id: Some(0), code_index: None),
+                display: ApproximateValue,
+            ),
+            workbook.Cell(
+                address: address(2, 4),
+                reference: Canonical,
+                content: Literal(Numeric(Lexeme("7"))),
+                style: workbook.Style(index: Some(1), format_id: Some(165), code_index: Some(0)),
+                display: Exact("00007"),
+            ),
+            workbook.Cell(
+                address: address(2, 5),
+                reference: Omitted,
+                content: Literal(Text("bolt")),
+                style: workbook.Style(index: Some(9), format_id: None, code_index: Some(5)),
+                display: ExactValue,
+            ),
+        ],
     )
     let mut data: Bytes = list.new()
     result.unwrap(std.codec.encode(codec, mut data, selected))
@@ -202,7 +243,20 @@ fn stored_selection_facts() -> Result[(), ()] {
     let Literal(Numeric(Lexeme(raw))) = c.content else {
         fail("changed serial type")
     }
-    assert(raw == "0")
+    assert(raw == "0" && c.reference == Written("c2") && workbook.written_a1(c) == Some("c2"))
+    assert(c.display == ApproximateValue && workbook.display_text(c) == Some("0"))
+    let Some(d) = workbook.cell_at(stored, address(2, 4)) else {
+        fail("missing styled cell")
+    }
+    assert(d.reference == Canonical && workbook.written_a1(d) == Some("D2"))
+    assert(workbook.format_code(stored, d) == Some("00000"))
+    assert(workbook.display_text(d) == Some("00007"))
+    let Some(e) = workbook.cell_at(stored, address(2, 5)) else {
+        fail("missing omitted cell")
+    }
+    assert(e.reference == Omitted && workbook.written_a1(e) == None)
+    assert(workbook.format_code(stored, e) == None)
+    assert(e.display == ExactValue && workbook.display_text(e) == Some("bolt"))
     list.truncate(mut data, list.len(data) - 1)
     if let Ok(_) = std.codec.decode(codec, data) {
         fail("truncated selection")
@@ -210,8 +264,8 @@ fn stored_selection_facts() -> Result[(), ()] {
     Ok(())
 }
 
-fn format(code: String) -> workbook.Style {
-    workbook.Style(index: None, format_id: None, format_code: Some(clone(code)))
+fn format(code: String) -> workbook.NumberFormat {
+    Custom(clone(code))
 }
 
 fn caps() -> workbook.DisplayLimits {
@@ -244,8 +298,7 @@ fn refused(text: String, code: String, reason: String) {
 }
 
 fn builtin(text: String, id: u64) -> workbook.Display {
-    let style = workbook.Style(index: None, format_id: Some(id), format_code: None)
-    workbook.display(number(text), style, Some(Excel1900), caps())
+    workbook.display(number(text), Builtin(id), Some(Excel1900), caps())
 }
 
 @test
@@ -275,13 +328,13 @@ fn decimal_display() -> Result[(), ()] {
         fail("percent")
     }
     assert(percent == "15%")
+    for raw in ["0", "-12.05", "100"] {
+        assert(builtin(raw, 0) == ApproximateValue)
+    }
     for (
         raw,
         expected,
     ) in [
-        ("0", "0"),
-        ("-12.05", "-12.05"),
-        ("100", "100"),
         ("-0", "0"),
         ("007", "7"),
         ("00.5", "0.5"),
@@ -297,6 +350,8 @@ fn decimal_display() -> Result[(), ()] {
         }
         assert(actual == expected)
     }
+    assert(workbook.display(Text("plain"), General, None, caps()) == ExactValue)
+    assert(workbook.display(ErrorValue("#N/A"), General, None, caps()) == ExactValue)
     for raw in ["", "-", ".", "1.2.3", "1x", "--1"] {
         let Unsupported(_) = builtin(raw, 0) else {
             fail("not a number: \(raw)")

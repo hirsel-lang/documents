@@ -66,7 +66,7 @@ archive budget.
 `Limit(name, allowed, asked)` reports reader limits. The smaller of the two
 cell limits applies before allocation and before cache lookup. `text_bytes`
 bounds selected value and formula text, shared references and their expanded
-strings, copied custom format codes, display text and refusal reasons. `index_bytes` charges sheet names
+strings, unique custom format codes in the selection, allocated display text and refusal reasons. `index_bytes` charges sheet names
 and paths plus 64 per sheet, 24 per shared string plus text, 32 per custom
 format plus code, 8 per style, 32 per merge and 24 per column span.
 Column spans must be ordered and disjoint. ZIP, package and XML failures

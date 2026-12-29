@@ -116,6 +116,8 @@ pub fn read(
     let mut out = Reader(
         region: area,
         cells: list.with_capacity(count),
+        format_codes: list.new(),
+        code_slots: map.new(),
         waiting: None,
         text_left: budget.text_bytes,
         text_allowed: budget.text_bytes,
@@ -143,12 +145,12 @@ pub fn read(
     leave_out(mut out, count)
     let merges = cover(l, mut out)?
     for slot in 0 .. count {
-        let shown = displayed(mut book.compiled, out.cells[slot], book.dates)
+        let shown = displayed(mut book.compiled, out.cells[slot], out.format_codes, book.dates)
         let size = match shown {
             Exact(text) => string.byte_len(text),
             Approximate(text) => string.byte_len(text),
             Unsupported(reason) => string.byte_len(reason),
-            Unformatted => 0u64
+            Unformatted | ExactValue | ApproximateValue => 0u64,
         }
         charge(mut out, size)?
         out.cells[slot].display = take shown
@@ -170,7 +172,7 @@ pub fn read(
             list.push(mut hidden_columns, column)
         }
     }
-    let Reader(cells, visited, ..) = take out
+    let Reader(cells, format_codes, visited, ..) = take out
     Ok(workbook.Selection(
         grid: workbook.Grid(sheet: clone(book.sheets[sheet].sheet), table: None),
         date_system: Some(book.dates),
@@ -179,6 +181,7 @@ pub fn read(
         hidden_rows: take hidden_rows,
         hidden_columns: take hidden_columns,
         merges: take merges,
+        format_codes: take format_codes,
         cells: take cells,
     ))
 }
@@ -186,13 +189,14 @@ pub fn read(
 fn displayed(
     mut compiled: Compiled,
     cell: workbook.Cell,
+    format_codes: List[String],
     dates: workbook.DateSystem,
 ) -> workbook.Display {
     match cell.content {
-        Literal(value) => shown(mut compiled, value, cell.style, dates),
+        Literal(value) => shown(mut compiled, value, cell.style, format_codes, dates),
         Calculated(
             workbook.Formula(cache: Cached(value), ..),
-        ) => shown(mut compiled, value, cell.style, dates),
+        ) => shown(mut compiled, value, cell.style, format_codes, dates),
         workbook.Absent
             | workbook.Blank
             | workbook.Follower
@@ -215,13 +219,22 @@ type Compiled {
     formats: List[workbook.Format]
 }
 
-fn format_of(mut c: Compiled, at: u64, style: workbook.Style) -> View[workbook.Format] in c {
+fn format_of(
+    mut c: Compiled,
+    at: u64,
+    style: workbook.Style,
+    format_codes: List[String],
+) -> View[workbook.Format] in c {
     while list.len(c.slots) <= at {
         list.push(mut c.slots, 0)
     }
     if c.slots[at] == 0 {
         let caps = workbook.DisplayLimits(format_bytes: 1024, result_bytes: 32767)
-        list.push(mut c.formats, workbook.compile(style, caps))
+        let spec: workbook.NumberFormat = match style.code_index {
+            Some(ci) => Custom(string.from(format_codes[ci])),
+            None => Builtin(option.unwrap_or(style.format_id, 0)),
+        }
+        list.push(mut c.formats, workbook.compile(spec, caps))
         c.slots[at] = list.len(c.formats)
     }
     c.formats[c.slots[at] - 1]
@@ -231,14 +244,33 @@ fn shown(
     mut compiled: Compiled,
     value: workbook.Value,
     style: workbook.Style,
+    format_codes: List[String],
     dates: workbook.DateSystem,
 ) -> workbook.Display {
     if style.format_id == None {
         return Unsupported("unknown format")
     }
-    let format = format_of(mut compiled, option.unwrap_or(style.index, 0), style)
+    let format = format_of(mut compiled, option.unwrap_or(style.index, 0), style, format_codes)
     if let Numeric(Encoded(_, raw)) = value {
-        return workbook.render(Numeric(Lexeme(shortest(decoded(raw)))), format, Some(dates))
+        let lex: workbook.Value = Numeric(Lexeme(shortest(decoded(raw))))
+        return match workbook.render(lex, format, Some(dates)) {
+            ExactValue => {
+                let Numeric(Lexeme(take text)) = take lex else {
+                    return Unformatted
+                }
+                Exact(take text)
+            },
+            ApproximateValue => {
+                let Numeric(Lexeme(take text)) = take lex else {
+                    return Unformatted
+                }
+                Approximate(take text)
+            },
+            Unformatted => Unformatted,
+            Exact(take s) => Exact(take s),
+            Approximate(take s) => Approximate(take s),
+            Unsupported(take s) => Unsupported(take s),
+        }
     }
     workbook.render(value, format, Some(dates))
 }
@@ -271,6 +303,8 @@ fn fault(f: layout.Fault, sheet: u64) -> Error {
 type Reader {
     region: workbook.Region,
     cells: List[workbook.Cell],
+    format_codes: List[String],
+    code_slots: Map[u64, u64],
     waiting: Option[u64],
     text_left: u64,
     text_allowed: u64,
@@ -331,7 +365,7 @@ fn place(
                 mut out.cells,
                 workbook.Cell(
                     address: workbook.Address(row, column),
-                    original_a1: None,
+                    reference: Omitted,
                     content: take content,
                     style: take style,
                     display: Unformatted,
@@ -358,9 +392,9 @@ fn leave_out(mut out: Reader, count: u64) {
                     row: first.row + slot / width,
                     column: first.column + slot % width,
                 ),
-                original_a1: None,
+                reference: Omitted,
                 content: Absent,
-                style: workbook.Style(index: None, format_id: None, format_code: None),
+                style: workbook.Style(index: None, format_id: None, code_index: None),
                 display: Unformatted,
             ),
         )
@@ -504,23 +538,31 @@ fn attach(book: Workbook, mut out: Reader, record: biff.Record) -> Result[(), Er
 fn style_of(book: Workbook, mut out: Reader, index: u16) -> Result[workbook.Style, Error] {
     let at: u64 = int.widen(index)
     if at >= list.len(book.styles) {
-        return Ok(workbook.Style(index: Some(at), format_id: None, format_code: None))
+        return Ok(workbook.Style(index: Some(at), format_id: None, code_index: None))
     }
     let known = book.styles[at]
-    let mut code: Option[String] = None
+    let mut code_index: Option[u64] = None
     if let Some(from) = known.code_at {
-        let record = biff.record_at(book.stream, from) ?=> Records
-        let mut b = biff.body(record)
-        biff.skip(book.stream, mut b, 2) ?=> Records
-        let text = strings.plain(book.stream, mut b) ?=> Records
-        out.visited += record.size
-        charge(mut out, string.byte_len(text))?
-        code = Some(take text)
+        code_index = match map.get(out.code_slots, from) {
+            Some(existing) => Some(existing),
+            None => {
+                let record = biff.record_at(book.stream, from) ?=> Records
+                let mut b = biff.body(record)
+                biff.skip(book.stream, mut b, 2) ?=> Records
+                let text = strings.plain(book.stream, mut b) ?=> Records
+                out.visited += record.size
+                charge(mut out, string.byte_len(text))?
+                let next = list.len(out.format_codes)
+                list.push(mut out.format_codes, take text)
+                map.insert(mut out.code_slots, from, next)
+                Some(next)
+            },
+        }
     }
     Ok(workbook.Style(
         index: Some(at),
         format_id: Some(int.widen(known.format_id)),
-        format_code: take code,
+        code_index: code_index,
     ))
 }
 

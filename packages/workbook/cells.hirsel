@@ -39,21 +39,27 @@ pub type Formula: codec + send {
 
 pub type Content: codec + send = Absent | Blank | Follower | Literal(Value) | Calculated(Formula)
 
-pub type Style: codec + send {
+pub type Reference: key + codec + send = Omitted | Canonical | Written(String)
+
+pub type Style: key + codec + send {
     index: Option[u64],
     format_id: Option[u64],
-    format_code: Option[String]
+    code_index: Option[u64]
 }
 
-pub type Display: codec + send =
+pub type NumberFormat: key + codec + send = General | Builtin(u64) | Custom(String)
+
+pub type Display: key + codec + send =
     Unformatted
+    | ExactValue
+    | ApproximateValue
     | Exact(String)
     | Approximate(String)
     | Unsupported(String)
 
 pub type Cell: codec + send {
     address: Address,
-    original_a1: Option[String],
+    reference: Reference,
     content: Content,
     style: Style,
     display: Display
@@ -67,7 +73,53 @@ pub type Selection: codec + send {
     hidden_rows: List[u64],
     hidden_columns: List[u64],
     merges: List[Region],
+    format_codes: List[String],
     cells: List[Cell]
+}
+
+/// Returns the custom format code of `cell`, if its style indexes into `selection.format_codes`.
+pub fn format_code(selection: Selection, cell: Cell) -> Option[View[String]] in selection noalloc {
+    let Some(i) = cell.style.code_index else {
+        return None
+    }
+    if i >= list.len(selection.format_codes) {
+        return None
+    }
+    Some(selection.format_codes[i])
+}
+
+/// Returns the A1 address spelling as written in the file, or None when the file omitted it.
+pub fn written_a1(cell: Cell) -> Option[String] {
+    match cell.reference {
+        Omitted => None,
+        Canonical => result.ok(a1(cell.address)),
+        Written(raw) => Some(string.from(raw)),
+    }
+}
+
+fn value_text(value: Value) -> Option[View[String]] in value noalloc {
+    match value {
+        Text(s) | Numeric(Lexeme(s)) | ErrorValue(s) => Some(s),
+        Numeric(Encoded(..)) | Boolean(_) | DateTime(_) | Duration(_) => None,
+    }
+}
+
+/// Returns the rendered display text of `cell`, whether stored on `cell.display` or shared with
+/// its raw value. Returns None for `Unformatted`, `Unsupported`, or a value-backed display whose
+/// cell carries no matching text.
+pub fn display_text(cell: Cell) -> Option[View[String]] in cell noalloc {
+    match cell.display {
+        Unformatted | Unsupported(_) => None,
+        Exact(s) | Approximate(s) => Some(s),
+        ExactValue | ApproximateValue => match cell.content {
+            Literal(v) => value_text(v),
+            Calculated(f) => match f.cache {
+                Cached(v) => value_text(v),
+                Missing | CachedBlank => None,
+            },
+            Absent | Blank | Follower => None,
+        },
+    }
 }
 
 /// Returns an Absent cell for an empty position in the selection. Out-of-range
