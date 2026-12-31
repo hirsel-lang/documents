@@ -18,10 +18,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/workbook",
                 major: 1,
-                root: "sha256:07ad4ca0fbfc7637c72b79551064da3dbd2ade710ac77350703b313325a19ed1",
+                root: "sha256:a73b2098356662114c1fa8fd3993e872caaa1fef328c3f077aae207ff886ca61",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/documents",
-                    rev: "6395824cb13d1f303f558169b1a584b397cc4d9a",
+                    rev: "84fa1d354a7db731d384d213ddea64991d9abd3d",
                     dir: Some("packages/workbook"),
                 ),
                 authority: [],
@@ -32,10 +32,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/xlsx",
                 major: 1,
-                root: "sha256:daff5ea3751442568118427f6e60dff9bed1ba79895aa2cb90546f0e60fe696a",
+                root: "sha256:7a3ee56daef2d47b896797a5d7b57fcf5cb893c2f0b692ddf0699a7e599753f3",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/documents",
-                    rev: "6395824cb13d1f303f558169b1a584b397cc4d9a",
+                    rev: "84fa1d354a7db731d384d213ddea64991d9abd3d",
                     dir: Some("packages/xlsx"),
                 ),
                 authority: [],

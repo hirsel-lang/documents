@@ -1,35 +1,35 @@
 //! The two scripted replies of the model: what it asks to see, then its answer.
 
-type Reply: codec {
+type Reply: codec + buildable {
     choices: List[Choice]
 }
 
-type Choice: codec {
+type Choice: codec + buildable {
     message: Message
 }
 
-type Message: codec {
+type Message: codec + buildable {
     content: Option[String],
     tool_calls: Option[List[Call]]
 }
 
-type Call: codec {
+type Call: codec + buildable {
     id: String,
     function: Function
 }
 
-type Function: codec {
+type Function: codec + buildable {
     name: String,
     arguments: String
 }
 
-type Render: codec {
+type Render: codec + buildable {
     file: String,
     page: u64,
     crop: (u64, u64, u64, u64)
 }
 
-type Cells: codec {
+type Cells: codec + buildable {
     file: String,
     range: String
 }
@@ -49,18 +49,18 @@ pub type Asked {
     ask: Ask
 }
 
-pub type Part: codec {
+pub type Part: codec + buildable {
     name: String,
     amount_hundredths: u64,
     evidence: List[String]
 }
 
-pub type Answer: codec {
+pub type Answer: codec + buildable {
     unit: String,
     parts: List[Part]
 }
 
-fn json[T: codec](s: String, naming: std.json.Naming) -> Result[T, String] {
+fn json[T: codec + buildable](s: String, naming: std.json.Naming) -> Result[T, String] {
     let format: std.json.Format[
         T,
     ] = std.json.interop_with(IgnoreUnknown, naming)
