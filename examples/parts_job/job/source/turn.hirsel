@@ -409,7 +409,7 @@ fn render[C](
     source: job.Source,
     page: u32,
     crop: readers.Crop,
-) -> Result[Got, Stop] waits {
+) -> Result[Got, Stop] {
     let want = readers.cropped(full_size(source.facts, page, j.output.scale), crop)
     let area: u64 = int.widen(want.width)
     let asked = area * int.widen(want.height)
@@ -440,7 +440,7 @@ fn read[C](
     used: Spent,
     source: job.Source,
     area: workbook.Region,
-) -> Result[Got, Stop] waits {
+) -> Result[Got, Stop] {
     let asked = cells.count(area)
     if let Some(take why) = over("cells-per-read", j.limits.cells_per_read, 0, asked) {
         return Ok(unread(take why))
@@ -587,7 +587,7 @@ pub fn run[C](
     earlier: List[Turn],
     mut t: Turn,
     generation: u64,
-) -> Result[(), Stop] waits {
+) -> Result[(), Stop] {
     let call = clone(calls(t)[list.len(t.done)])
     let used = spent(earlier, t)
     let ask = result.unwrap(tools.check(j, call.name, call.args))

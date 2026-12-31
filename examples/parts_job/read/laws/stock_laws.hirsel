@@ -1,4 +1,4 @@
-fn reply(d: Dir, path: String) -> Bytes waits {
+fn reply(d: Dir, path: String) -> Bytes {
     content_bytes(d, path)
 }
 
@@ -55,7 +55,7 @@ fn advance(
     earlier: List[parts.turn.Turn],
     mut t: parts.turn.Turn,
     approve: fn(String, parts.tools.Ask) -> parts.turn.Decision,
-) -> Result[(), parts.turn.Stop] waits {
+) -> Result[(), parts.turn.Stop] {
     if parts.turn.decide(j, earlier, mut t, 1, approve)? {
         parts.turn.run(j, mut r, earlier, mut t, 1)?
     }
@@ -67,7 +67,7 @@ fn run(
     mut r: parts.readers.Readers[Shelf],
     raw: Bytes,
     approve: fn(String, parts.tools.Ask) -> parts.turn.Decision,
-) -> parts.turn.Turn waits {
+) -> parts.turn.Turn {
     let mut t = opened(j, [], raw)
     while list.len(parts.turn.pending(t)) != 0 {
         result.unwrap(advance(j, mut r, [], mut t, approve))
@@ -120,7 +120,7 @@ fn evidence_is_checked_against_what_was_read(
     tasks: Tasks,
     clock: Clock,
     programs: Exec,
-) waits {
+) {
     let all = inputs(d)
     let mut r = wired(shelf(d, Rig(tasks, clock, programs)))
     let j = bound(parts.job.limits(), mut r, all)

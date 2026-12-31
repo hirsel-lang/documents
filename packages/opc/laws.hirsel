@@ -2,7 +2,7 @@ fn entry(take name: Bytes, take body: Bytes) -> archive.zip.Input {
     archive.zip.Input(name: take name, method: Store, body: take body)
 }
 
-fn pack(inputs: List[archive.zip.Input]) -> Bytes waits {
+fn pack(inputs: List[archive.zip.Input]) -> Bytes {
     let mut data: Bytes = list.new()
     let _ = result
         .unwrap(archive.zip.write(
@@ -17,12 +17,12 @@ fn pack(inputs: List[archive.zip.Input]) -> Bytes waits {
     take data
 }
 
-fn directory(inputs: List[archive.zip.Input]) -> archive.zip.Directory waits {
+fn directory(inputs: List[archive.zip.Input]) -> archive.zip.Directory {
     result.unwrap(archive.zip.directory(pack(inputs), archive.limits.defaults(), 0))
 }
 
 @test
-fn types_by_part_then_extension() -> Result[(), ()] waits {
+fn types_by_part_then_extension() -> Result[(), ()] {
     let body =
         b"<c:Types xmlns:c='http://schemas.openxmlformats.org/package/2006/content-types'><c:Default Extension='XmL' ContentType='application/xml'/><c:Override PartName='/DATA/A%20B.xml' ContentType='text/plain'/></c:Types>"
     let mut dir = directory([entry(b"[Content_Types].xml", clone(body))])
@@ -36,7 +36,7 @@ fn types_by_part_then_extension() -> Result[(), ()] waits {
 }
 
 @test
-fn root_and_source_relationships() -> Result[(), ()] waits {
+fn root_and_source_relationships() -> Result[(), ()] {
     let root =
         b"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='r' Type='http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument' Target='/DATA/index.xml'/></Relationships>"
     let rels =
@@ -83,7 +83,7 @@ fn root_and_source_relationships() -> Result[(), ()] waits {
     Ok(())
 }
 
-fn relation(take data: Bytes) -> Result[opc.Relationships, opc.Error] waits {
+fn relation(take data: Bytes) -> Result[opc.Relationships, opc.Error] {
     let mut dir = directory([entry(b"a/_rels/d.xml.rels", take data)])
     opc.relationships(mut dir, Some("a/d.xml"), xml.defaults())
 }
@@ -95,7 +95,7 @@ fn link(path: String) -> Bytes {
 }
 
 @test
-fn internal_target_boundaries() -> Result[(), ()] waits {
+fn internal_target_boundaries() -> Result[(), ()] {
     let good = result.unwrap(relation(link("../top.xml")))
     let Internal(top, None) = good.links[0].target else {
         fail("root part")
@@ -121,7 +121,7 @@ fn internal_target_boundaries() -> Result[(), ()] waits {
 }
 
 @test
-fn ambiguous_metadata() -> Result[(), ()] waits {
+fn ambiguous_metadata() -> Result[(), ()] {
     let body =
         b"<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'><Override PartName='/One' ContentType='text/plain'/><Override PartName='/ONE' ContentType='text/html'/></Types>"
     let mut dir = directory([entry(b"[Content_Types].xml", take body)])
@@ -143,7 +143,7 @@ fn ambiguous_metadata() -> Result[(), ()] waits {
 }
 
 @test
-fn broken_metadata() -> Result[(), ()] waits {
+fn broken_metadata() -> Result[(), ()] {
     let mut dir = directory([entry(b"part", b"")])
     let Error(Archive(Missing)) = opc.content_types(mut dir, xml.defaults()) else {
         fail("missing types")
@@ -166,7 +166,7 @@ fn broken_metadata() -> Result[(), ()] waits {
 }
 
 @test
-fn before_expansion_and_after_crc() -> Result[(), ()] waits {
+fn before_expansion_and_after_crc() -> Result[(), ()] {
     let body = link("sheet.xml")
     let n = list.len(body)
     let mut data = pack([entry(b"_rels/.rels", take body)])
@@ -187,7 +187,7 @@ fn before_expansion_and_after_crc() -> Result[(), ()] waits {
 }
 
 @test
-fn resolved_name_budget() -> Result[(), ()] waits {
+fn resolved_name_budget() -> Result[(), ()] {
     let mut prefix = string.new()
     string.push_repeat(mut prefix, "a", 160)
     let name = string.into_bytes("\(prefix)/_rels/p.rels")
@@ -212,7 +212,7 @@ fn resolved_name_budget() -> Result[(), ()] waits {
 }
 
 @test
-fn stored_chunk_boundary() -> Result[(), ()] waits {
+fn stored_chunk_boundary() -> Result[(), ()] {
     let mut text = string.from(
         "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>",
     )

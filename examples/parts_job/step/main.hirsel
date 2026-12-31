@@ -10,7 +10,7 @@ pub fn main(
     input: Stdin,
     out: Stdout,
     programs: Exec,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let settings = match reading.settings.read(root, "readers.json") {
         Ok(take settings) => take settings,
         Error(why) => {
@@ -24,13 +24,13 @@ pub fn main(
         fn(
             mut d: serving.Desk[reading.attempt.Reader],
             b: Bytes,
-        ) -> Result[parts.readers.Answer[List[parts.readers.Page]], parts.readers.Passing] waits {
+        ) -> Result[parts.readers.Answer[List[parts.readers.Page]], parts.readers.Passing] {
             reading.documents.pages(mut d.eyes, b)
         },
         fn(
             mut d: serving.Desk[reading.attempt.Reader],
             b: Bytes,
-        ) -> Result[parts.readers.Answer[parts.readers.Size], parts.readers.Passing] waits {
+        ) -> Result[parts.readers.Answer[parts.readers.Size], parts.readers.Passing] {
             reading.pictures.size(mut d.eyes, b)
         },
         fn(
@@ -39,7 +39,7 @@ pub fn main(
             page: u32,
             crop: parts.readers.Crop,
             output: parts.readers.Output,
-        ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] waits {
+        ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] {
             reading.documents.render(mut d.eyes, b, page, crop, output)
         },
         fn(
@@ -47,7 +47,7 @@ pub fn main(
             b: Bytes,
             crop: parts.readers.Crop,
             output: parts.readers.Output,
-        ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] waits {
+        ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] {
             reading.pictures.render(mut d.eyes, b, crop, output)
         },
     )

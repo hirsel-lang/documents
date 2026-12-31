@@ -20,19 +20,19 @@ pub type Inputs {
     workbook: Bytes
 }
 
-pub fn content_bytes(d: Dir, name: String) -> Bytes waits {
+pub fn content_bytes(d: Dir, name: String) -> Bytes {
     let mut out: Bytes = list.new()
     result.unwrap(std.file.read(d, mut out, "parts_inventory/cases/\(name)"))
     out
 }
 
-fn content(d: Dir, name: String) -> String waits {
+fn content(d: Dir, name: String) -> String {
     let mut out = ""
     result.unwrap(std.file.read_string(d, mut out, "parts_inventory/cases/\(name)"))
     out
 }
 
-fn inputs(d: Dir) -> Inputs waits {
+fn inputs(d: Dir) -> Inputs {
     Inputs(
         document: content_bytes(d, "parts.pdf"),
         photo: content_bytes(d, "label.jpg"),
@@ -40,7 +40,7 @@ fn inputs(d: Dir) -> Inputs waits {
     )
 }
 
-fn shelf(d: Dir, rig: Rig) -> Shelf waits {
+fn shelf(d: Dir, rig: Rig) -> Shelf {
     let how = result.unwrap(settings.read(d, "parts_job/target/state/readers.json"))
     Shelf(
         eyes: attempt.reader(rig.tasks, rig.programs, rig.clock, take how),
@@ -65,19 +65,19 @@ fn wired(take c: Shelf) -> parts.readers.Readers[Shelf] {
         pages: fn(
             mut c: Shelf,
             b: Bytes,
-        ) -> Result[parts.readers.Answer[List[parts.readers.Page]], parts.readers.Passing] waits {
+        ) -> Result[parts.readers.Answer[List[parts.readers.Page]], parts.readers.Passing] {
             documents.pages(mut c.eyes, b)
         },
         picture: fn(
             mut c: Shelf,
             b: Bytes,
-        ) -> Result[parts.readers.Answer[parts.readers.Size], parts.readers.Passing] waits {
+        ) -> Result[parts.readers.Answer[parts.readers.Size], parts.readers.Passing] {
             pictures.size(mut c.eyes, b)
         },
         sheets: fn(
             mut _: Shelf,
             b: Bytes,
-        ) -> Result[parts.readers.Answer[List[String]], parts.readers.Passing] waits {
+        ) -> Result[parts.readers.Answer[List[String]], parts.readers.Passing] {
             Ok(parts.sheets.names(b))
         },
         render_page: fn(
@@ -86,7 +86,7 @@ fn wired(take c: Shelf) -> parts.readers.Readers[Shelf] {
             page: u32,
             crop: parts.readers.Crop,
             output: parts.readers.Output,
-        ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] waits {
+        ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] {
             enter(mut c)?
             documents.render(mut c.eyes, b, page, crop, output)
         },
@@ -95,7 +95,7 @@ fn wired(take c: Shelf) -> parts.readers.Readers[Shelf] {
             b: Bytes,
             crop: parts.readers.Crop,
             output: parts.readers.Output,
-        ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] waits {
+        ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] {
             enter(mut c)?
             pictures.render(mut c.eyes, b, crop, output)
         },
@@ -104,7 +104,7 @@ fn wired(take c: Shelf) -> parts.readers.Readers[Shelf] {
             b: Bytes,
             sheet: String,
             area: workbook.Region,
-        ) -> Result[parts.readers.Answer[parts.cells.Block], parts.readers.Passing] waits {
+        ) -> Result[parts.readers.Answer[parts.cells.Block], parts.readers.Passing] {
             enter(mut c)?
             Ok(parts.sheets.read(b, sheet, area))
         },
@@ -119,7 +119,7 @@ fn bound(
     limits: parts.job.Limits,
     mut r: parts.readers.Readers[Shelf],
     all: Inputs,
-) -> parts.job.Job waits {
+) -> parts.job.Job {
     let mut j = new_job(limits)
     let _ = result.unwrap(parts.job.bind(mut j, mut r, clone(all.document), None))
     let _ = result.unwrap(parts.job.bind(mut j, mut r, clone(all.photo), None))
@@ -226,14 +226,14 @@ fn shown_in(body: Bytes) -> Bytes {
 }
 
 /// `recorded` with this JPEG in the place it leaves open, after comparing the picture with PDFium's.
-fn with_our_picture(d: Dir, recorded: String, jpeg: Bytes) -> String waits {
+fn with_our_picture(d: Dir, recorded: String, jpeg: Bytes) -> String {
     same_picture(d, jpeg)
     let (before, after) = option.unwrap(std.string.split_once(recorded, "PICTURE"))
     "\(before)\(std.base64.encode_string(jpeg))\(after)"
 }
 
 /// Compares with the lossless picture of the same part, which PDFium drew for pypdfium2.
-fn same_picture(d: Dir, jpeg: Bytes) waits {
+fn same_picture(d: Dir, jpeg: Bytes) {
     let png = content_bytes(d, "page-3-part.png")
     let want = result.unwrap(image_core.image.decode_png(png, parts.photos.limits()))
     let got = result.unwrap(image_core.image.decode_jpeg(jpeg, parts.photos.limits()))
@@ -261,7 +261,7 @@ const FAINTEST: u8 = 64
 /// client writes defaults that the recorded request leaves out, and it leaves out the null text
 /// beside the calls; `added` are other members that the body has, as canonical JSON. Any other
 /// difference fails.
-fn same_chat(d: Dir, body: Bytes, added: List[String]) -> Bytes waits {
+fn same_chat(d: Dir, body: Bytes, added: List[String]) -> Bytes {
     let jpeg = shown_in(body)
     let recorded = with_our_picture(d, content(d, "request-chat.json"), jpeg)
     let sent = spelled_out(result.unwrap(string.from_utf8(clone(body))))

@@ -303,7 +303,7 @@ fn strings(
     caps: Limits,
     mut idx: Index,
     mut scanned: u64,
-) -> Result[(), Error] waits {
+) -> Result[(), Error] {
     let mut run = string.new()
     scan(
         mut dir,
@@ -335,7 +335,7 @@ fn strings(
 }
 
 /// Index workbook metadata without reading any worksheet. No formula or link is evaluated.
-pub fn open(take input: Bytes, caps: Limits) -> Result[Book, Error] waits {
+pub fn open(take input: Bytes, caps: Limits) -> Result[Book, Error] {
     if list.len(input) > caps.archive_caps.input_bytes {
         return Error(Limit("input_bytes", caps.archive_caps.input_bytes, list.len(input)))
     }

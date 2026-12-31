@@ -93,13 +93,13 @@ fn schema(mut d: store.Declare) -> Result[Tables, store.Error] {
     ))
 }
 
-pub fn attach(take db: store.Db) -> Result[Disk, Error] waits {
+pub fn attach(take db: store.Db) -> Result[Disk, Error] {
     let mut db = take db
     let tables = store.bind_declaration(mut db, Migrate, schema) ?=> Store
     Ok(Disk(db: take db, tables: take tables))
 }
 
-pub fn close(take d: Disk) -> Result[(), Error] waits {
+pub fn close(take d: Disk) -> Result[(), Error] {
     let Disk(db: take db, ..) = take d
     store.close(take db) ?=> Store
     Ok(())
@@ -109,8 +109,8 @@ pub fn close(take d: Disk) -> Result[(), Error] waits {
 fn commit[E: inert, R](
     mut db: store.Db,
     env: E,
-    body: fn(mut store.Tx, E) -> Result[R, Error],
-) -> Result[R, Error] waits {
+    body: fn(mut store.Tx, E) -> Result[R, Error] nowait,
+) -> Result[R, Error] {
     match store.run(mut db, None, env, body) ?=> Store {
         Committed(take done) => {
             let store.Done(value: take value, ticket: ticket, ..) = take done
@@ -126,7 +126,7 @@ fn commit[E: inert, R](
 }
 
 /// Stages the bytes; only an attach makes them part of the job.
-fn upload(mut d: Disk, data: Bytes) -> Result[store.BlobUpload, Error] waits {
+fn upload(mut d: Disk, data: Bytes) -> Result[store.BlobUpload, Error] {
     let files = clone(d.tables.files)
     let u = commit(
         mut d.db,
@@ -181,7 +181,7 @@ fn attached(
 }
 
 /// The job exists once its last file does.
-pub fn create(mut d: Disk, j: job.Job, prompt: String, max_output: u64) -> Result[(), Error] waits {
+pub fn create(mut d: Disk, j: job.Job, prompt: String, max_output: u64) -> Result[(), Error] {
     let mut files: List[(SourceRow, store.BlobUpload)] = list.new()
     for s in j.sources {
         let u = upload(mut d, s.content)?
@@ -320,7 +320,7 @@ fn answers(tx: store.Tx, t: Tables, n: u64) -> Result[List[turn.Done], Error] {
 }
 
 /// Everything the job has, from disk alone. `claim` takes it over from any earlier process.
-pub fn load(mut d: Disk, claim: bool) -> Result[State, Error] waits {
+pub fn load(mut d: Disk, claim: bool) -> Result[State, Error] {
     let tables = clone(d.tables)
     let Some(take s) = commit(mut d.db, (take tables, claim), read)? else {
         return Error(NoJob)
@@ -332,7 +332,7 @@ pub fn load(mut d: Disk, claim: bool) -> Result[State, Error] waits {
 }
 
 /// Removes files that a dead process staged and never attached.
-fn sweep(mut d: Disk) -> Result[(), Error] waits {
+fn sweep(mut d: Disk) -> Result[(), Error] {
     let files = clone(d.tables.files)
     while commit(
         mut d.db,
@@ -379,7 +379,7 @@ pub fn act(
     s: State,
     out: effects.Outside,
     wish: effects.Wish,
-) -> (Disk, Result[effects.Plan, Error]) waits {
+) -> (Disk, Result[effects.Plan, Error]) {
     let mut d = take d
     let tables = clone(d.tables)
     let id = match commit(mut d.db, (clone(tables), s.generation, clone(wish)), wished) {
@@ -440,7 +440,7 @@ fn keep(
     t: turn.Turn,
     take answer: Option[(u64, AnswerRow)],
     file: Option[Bytes],
-) -> Result[bool, Error] waits {
+) -> Result[bool, Error] {
     let staged = match file {
         Some(b) => Some((std.sha256.hash(b), upload(mut d, b)?)),
         None => None,
@@ -478,7 +478,7 @@ pub fn work[C](
     mut s: State,
     mut r: readers.Readers[C],
     approve: fn(String, tools.Ask) -> turn.Decision,
-) -> Result[Option[String], Stop] waits {
+) -> Result[Option[String], Stop] {
     let Some(open) = s.open else {
         return Ok(None)
     }
@@ -526,7 +526,7 @@ fn current(s: State, whole: Bytes) -> turn.Turn {
 }
 
 /// Ends a job that has not finished. `ask` gives its bill from then on.
-pub fn cancel(mut d: Disk, mut s: State) -> Result[(), Error] waits {
+pub fn cancel(mut d: Disk, mut s: State) -> Result[(), Error] {
     let next = if option.is_some(s.last) {
         None
     } else {
@@ -547,7 +547,7 @@ pub fn cancel(mut d: Disk, mut s: State) -> Result[(), Error] waits {
 }
 
 /// Keeps the intent to pay for the next reply, then hands out its body once.
-pub fn ask(mut d: Disk, mut s: State) -> Result[Asking, Error] waits {
+pub fn ask(mut d: Disk, mut s: State) -> Result[Asking, Error] {
     if option.is_some(s.last) {
         return Ok(Finished)
     }
@@ -590,7 +590,7 @@ pub fn accepted(
     mut s: State,
     generation: u64,
     id: String,
-) -> Result[bool, Error] waits {
+) -> Result[bool, Error] {
     let Some(open) = s.open else {
         return Ok(false)
     }
@@ -668,7 +668,7 @@ pub fn heard(
     asked: u64,
     got: Result[llm.Reply, turn.Unread],
     raw: Bytes,
-) -> Result[Heard, Error] waits {
+) -> Result[Heard, Error] {
     let Some(open) = s.open else {
         return Ok(Stale)
     }

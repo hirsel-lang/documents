@@ -126,7 +126,7 @@ pub fn bind[C](
     mut r: readers.Readers[C],
     take content: Bytes,
     sheet: Option[String],
-) -> Result[Handle, IntakeError] waits {
+) -> Result[Handle, IntakeError] {
     if list.len(j.sources) >= j.limits.files {
         return Error(TooManyFiles)
     }

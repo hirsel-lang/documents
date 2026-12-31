@@ -57,7 +57,7 @@ fn emit(mut out: String, blocks: List[docx.Block], depth: u64) {
     }
 }
 
-pub fn main(input: Stdin, out: Stdout, err: Stderr, clock: Clock) -> Result[(), Exit] waits {
+pub fn main(input: Stdin, out: Stdout, err: Stderr, clock: Clock) -> Result[(), Exit] {
     let start = core.host.mono_ns(clock)
     let mut buffer: Bytes = list.with_capacity(65536)
     while result.unwrap(stdin.read(input, mut buffer, Never)) != 0 {

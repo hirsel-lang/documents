@@ -2,14 +2,14 @@ fn entry(take name: Bytes, take body: Bytes) -> archive.zip.Input {
     archive.zip.Input(name: take name, method: Store, body: take body)
 }
 
-fn fixture(take sheet: Bytes) -> Bytes waits {
+fn fixture(take sheet: Bytes) -> Bytes {
     package_bytes(
         take sheet,
         b"<styleSheet xmlns='http://purl.oclc.org/ooxml/spreadsheetml/main'><numFmts><numFmt numFmtId='165' formatCode='00000'/></numFmts><cellXfs><xf numFmtId='0'/><xf numFmtId='165'/></cellXfs></styleSheet>",
     )
 }
 
-fn package_bytes(take sheet: Bytes, take styles: Bytes) -> Bytes waits {
+fn package_bytes(take sheet: Bytes, take styles: Bytes) -> Bytes {
     let inputs: List[
         archive.zip.Input,
     ] = [
@@ -43,7 +43,7 @@ fn package_bytes(take sheet: Bytes, take styles: Bytes) -> Bytes waits {
     pack(inputs)
 }
 
-fn pack(inputs: List[archive.zip.Input]) -> Bytes waits {
+fn pack(inputs: List[archive.zip.Input]) -> Bytes {
     let mut data: Bytes = list.new()
     let _ = result
         .unwrap(archive.zip.write(
@@ -64,7 +64,7 @@ fn sheet(body: String) -> Bytes {
     )
 }
 
-fn book(body: String) -> xlsx.Book waits {
+fn book(body: String) -> xlsx.Book {
     result.unwrap(xlsx.open(fixture(sheet(body)), xlsx.defaults()))
 }
 
@@ -73,7 +73,7 @@ fn area(label: String) -> workbook.Region {
 }
 
 @test
-fn sparse_renamed_parts() -> Result[(), ()] waits {
+fn sparse_renamed_parts() -> Result[(), ()] {
     let mut b = book(
         "<dimension ref='A1:XFD1048576'/><sheetData><row r='4' hidden='1'><c r='B4' t='s'><v>0</v></c><c s='1'><v>7.00</v></c><c r='E4' s='1'/><c r='f4' t='inlineStr'><is><r><t>A&amp;</t></r><r><t>B</t></r></is></c><c t='b'><v>0</v></c></row><row r='1048576'><c r='XFD1048576' t='d'><v>2020-03-01</v></c></row></sheetData><cols><col min='2' max='3' hidden='true'/></cols>",
     )
@@ -185,7 +185,7 @@ fn sparse_renamed_parts() -> Result[(), ()] waits {
 }
 
 @test
-fn formula_cache_states() -> Result[(), ()] waits {
+fn formula_cache_states() -> Result[(), ()] {
     let mut b = book(
         "<sheetData><row><c><f t='shared' si='5'>1-1</f><v>0</v></c><c><f t='shared' si='5'/></c><c t='e'><f>1/0</f><v>#DIV/0!</v></c><c t='str'><f>F1</f><v/></c><c><f>1</f><v/></c></row></sheetData>",
     )
@@ -239,7 +239,7 @@ fn formula_cache_states() -> Result[(), ()] waits {
 }
 
 @test
-fn range_before_scan() -> Result[(), ()] waits {
+fn range_before_scan() -> Result[(), ()] {
     let mut b = book("<sheetData/>")
     let n = xlsx.visited(b)
     let span = area("B2:L4")
@@ -287,7 +287,7 @@ fn range_before_scan() -> Result[(), ()] waits {
 }
 
 @test
-fn verified_prefix_and_late_metadata() -> Result[(), ()] waits {
+fn verified_prefix_and_late_metadata() -> Result[(), ()] {
     let mut padding = string.new()
     string.push_repeat(mut padding, "x", 70000)
     let raw = sheet(
@@ -345,7 +345,7 @@ fn outline(block: workbook.Selection) -> String {
 }
 
 @test
-fn elements_count_only_at_their_path() -> Result[(), ()] waits {
+fn elements_count_only_at_their_path() -> Result[(), ()] {
     let mut b = book(
         "<sheetData xmlns:x='urn:x'><row r='1'><c r='A1' s='1'><v>1</v></c><x:c r='B1'><v>9</v></x:c><c r='C1' s=''><v>2</v><x:v>9</x:v></c></row><row r='2'><c r='B2'><v>3</v><c r='C2'><v>9</v></c><row r='7'/></c><v>9</v></row><x:row r='3'><c r='B3'><v>9</v></c></x:row><row r='3'><c r='C3'><v>4</v></c></row></sheetData><row r='1'><c r='B1'><v>9</v></c></row>",
     )
@@ -362,7 +362,7 @@ fn elements_count_only_at_their_path() -> Result[(), ()] waits {
 }
 
 @test
-fn non_monotone_rows() -> Result[(), ()] waits {
+fn non_monotone_rows() -> Result[(), ()] {
     let mut b = book(
         "<sheetData><row r='3'><c><v>9</v></c></row><row r='1'><c><v>5</v></c></row></sheetData>",
     )
@@ -376,7 +376,7 @@ fn non_monotone_rows() -> Result[(), ()] waits {
 }
 
 @test
-fn conflicting_worksheet_name() -> Result[(), ()] waits {
+fn conflicting_worksheet_name() -> Result[(), ()] {
     let mut data = fixture(sheet("<sheetData><row><c><v>7</v></c></row></sheetData>"))
     let local_name = 30u64
     assert(list.slice(data, local_name, local_name + 6) == b"Grid/X")
@@ -398,7 +398,7 @@ fn conflicting_worksheet_name() -> Result[(), ()] waits {
 }
 
 @test
-fn damaged_tail_never_publishes() -> Result[(), ()] waits {
+fn damaged_tail_never_publishes() -> Result[(), ()] {
     let body = sheet("<sheetData><row><c><v>3</v></c></row></sheetData>")
     let mut data = fixture(clone(body))
     let at = 30
@@ -425,7 +425,7 @@ fn damaged_tail_never_publishes() -> Result[(), ()] waits {
 }
 
 @test
-fn bounded_index_and_expansion() -> Result[(), ()] waits {
+fn bounded_index_and_expansion() -> Result[(), ()] {
     let mut caps = xlsx.defaults()
     caps.index_bytes = 1
     let Error(Limit(name, 1, asked)) = xlsx.open(fixture(sheet("<sheetData/>")), caps) else {
@@ -465,7 +465,7 @@ fn bounded_index_and_expansion() -> Result[(), ()] waits {
 }
 
 @test
-fn text_and_decimal_boundaries() -> Result[(), ()] waits {
+fn text_and_decimal_boundaries() -> Result[(), ()] {
     let mut xml = string.from(
         "<worksheet xmlns='http://purl.oclc.org/ooxml/spreadsheetml/main'><sheetData><row><c t='inlineStr'><is><t>",
     )
@@ -489,7 +489,7 @@ fn text_and_decimal_boundaries() -> Result[(), ()] waits {
 }
 
 @test
-fn invalid_cell_facts() -> Result[(), ()] waits {
+fn invalid_cell_facts() -> Result[(), ()] {
     for body in [
         "<sheetData><row><c t='s'><v>3</v></c></row></sheetData>",
         "<sheetData><row><c><v>1e+</v></c></row></sheetData>",
@@ -506,7 +506,7 @@ fn invalid_cell_facts() -> Result[(), ()] waits {
 }
 
 @test
-fn escaped_runs_and_cached_text() -> Result[(), ()] waits {
+fn escaped_runs_and_cached_text() -> Result[(), ()] {
     let mut b = book(
         "<sheetData><row><c t='inlineStr'><is><r><t>α_x005F_x0041__x000D_</t></r><r><t>_xD83D__xDE00__x00</t></r><r><t>41_</t></r></is></c><c t='str'><f>A1</f><v>_x0042_&amp;_x000a_</v></c></row></sheetData>",
     )
@@ -556,7 +556,7 @@ fn told(cell: workbook.Cell) -> String {
     "\(content), style \(index), at \(label)"
 }
 
-fn selected(rows: String, cap: u64) -> Result[workbook.Selection, String] waits {
+fn selected(rows: String, cap: u64) -> Result[workbook.Selection, String] {
     let mut caps = xlsx.defaults()
     caps.text_bytes = cap
     let mut b = result.unwrap(xlsx.open(fixture(sheet(rows)), caps))
@@ -573,7 +573,7 @@ fn selected(rows: String, cap: u64) -> Result[workbook.Selection, String] waits 
 
 // Cells like those before them are read at once. A space in a tag makes the reader step.
 @test
-fn cells_read_at_once_read_as_in_steps() -> Result[(), ()] waits {
+fn cells_read_at_once_read_as_in_steps() -> Result[(), ()] {
     let row =
         "<sheetData><row r='1'><c r='A1' s='1' t='n'><v>1</v></c><c r='B1' s='1' t='n'><v>2</v></c><c r='C1' s='1' t='n'><v>3</v></c>"
     let end =
@@ -648,7 +648,7 @@ fn cells_read_at_once_read_as_in_steps() -> Result[(), ()] waits {
 }
 
 @test
-fn padded_tokens_and_invalid_indices() -> Result[(), ()] waits {
+fn padded_tokens_and_invalid_indices() -> Result[(), ()] {
     let mut b = book(
         "<sheetData><row><c s='' t='s'><v> 0 </v></c><c><v> +000.0700 </v></c><c t='b'><v>True</v></c><c t='b'><v>FALSE</v></c></row></sheetData>",
     )
@@ -677,7 +677,7 @@ fn padded_tokens_and_invalid_indices() -> Result[(), ()] waits {
 }
 
 @test
-fn dimensions_are_advisory() -> Result[(), ()] waits {
+fn dimensions_are_advisory() -> Result[(), ()] {
     let mut tiny = book("<dimension ref='A1:XFD1048576'/><sheetData/>")
     let one = result.unwrap(xlsx.read(mut tiny, 0, area("XFD1048576"), 1))
     let Absent = one.cells[0].content else {
@@ -699,7 +699,7 @@ fn dimensions_are_advisory() -> Result[(), ()] waits {
 }
 
 @test
-fn actual_metadata_spends_the_budget() -> Result[(), ()] waits {
+fn actual_metadata_spends_the_budget() -> Result[(), ()] {
     let mut styles = string.from(
         "<styleSheet xmlns='http://purl.oclc.org/ooxml/spreadsheetml/main'><cellXfs count='1'>",
     )
@@ -732,7 +732,7 @@ fn actual_metadata_spends_the_budget() -> Result[(), ()] waits {
     Ok(())
 }
 
-fn template(chart: String) -> Bytes waits {
+fn template(chart: String) -> Bytes {
     let office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     let extension = "http://schemas.microsoft.com/office/2006/relationships"
     let package = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -771,7 +771,7 @@ fn template(chart: String) -> Bytes waits {
 }
 
 @test
-fn template_sheet_catalog() -> Result[(), ()] waits {
+fn template_sheet_catalog() -> Result[(), ()] {
     let raw = template("http://purl.oclc.org/ooxml/officeDocument/relationships/chartsheet")
     let mut b = result.unwrap(xlsx.open(take raw, xlsx.defaults()))
     let names = xlsx.sheets(b)
@@ -803,7 +803,7 @@ fn template_sheet_catalog() -> Result[(), ()] waits {
 }
 
 @test
-fn independent_part_limits() -> Result[(), ()] waits {
+fn independent_part_limits() -> Result[(), ()] {
     let mut pad = string.new()
     string.push_repeat(mut pad, " ", 8192)
     let raw = sheet("<sheetData>\(pad)<row><c><v>9</v></c></row></sheetData>")
@@ -845,7 +845,7 @@ fn independent_part_limits() -> Result[(), ()] waits {
 
 /// Row `r` is missing when `r % 7 == 3`, and only the row after a gap states its number.
 @test
-fn successive_windows_keep_their_rows() -> Result[(), ()] waits {
+fn successive_windows_keep_their_rows() -> Result[(), ()] {
     let mut rows = "<sheetData>"
     for r in 1u64 .. 4001 {
         if r % 7 != 3 {

@@ -13,19 +13,19 @@ pub fn main(
     argv: Args,
     input: Stdin,
     out: Stdout,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let r = serving.readers(
         serving.desk(input, out, ()),
         fn(
             mut _: serving.Desk[()],
             _: Bytes,
-        ) -> Result[parts.readers.Answer[List[parts.readers.Page]], parts.readers.Passing] waits {
+        ) -> Result[parts.readers.Answer[List[parts.readers.Page]], parts.readers.Passing] {
             Error(blind())
         },
         fn(
             mut _: serving.Desk[()],
             _: Bytes,
-        ) -> Result[parts.readers.Answer[parts.readers.Size], parts.readers.Passing] waits {
+        ) -> Result[parts.readers.Answer[parts.readers.Size], parts.readers.Passing] {
             Error(blind())
         },
         fn(
@@ -34,7 +34,7 @@ pub fn main(
             _: u32,
             _: parts.readers.Crop,
             _: parts.readers.Output,
-        ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] waits {
+        ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] {
             Error(blind())
         },
         fn(
@@ -42,7 +42,7 @@ pub fn main(
             _: Bytes,
             _: parts.readers.Crop,
             _: parts.readers.Output,
-        ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] waits {
+        ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] {
             Error(blind())
         },
     )

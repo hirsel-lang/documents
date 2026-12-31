@@ -90,7 +90,7 @@ fn sorted(take e: image_heif.heic.Error) -> attempt.Fault {
 fn decoded(
     mut r: attempt.Reader,
     content: Bytes,
-) -> Result[image_core.image.Rendered, attempt.Fault] waits {
+) -> Result[image_core.image.Rendered, attempt.Fault] {
     let Some(launcher) = r.settings.heic else {
         return Error(Attempt("no \(WHO) is installed"))
     }
@@ -126,7 +126,7 @@ fn heic_by() -> String {
 pub fn size(
     mut r: attempt.Reader,
     content: Bytes,
-) -> Result[parts.readers.Answer[parts.readers.Size], parts.readers.Passing] waits {
+) -> Result[parts.readers.Answer[parts.readers.Size], parts.readers.Passing] {
     if !parts.photos.heif(content) {
         return Ok(parts.photos.size(content))
     }
@@ -154,7 +154,7 @@ pub fn render(
     content: Bytes,
     crop: parts.readers.Crop,
     output: parts.readers.Output,
-) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] waits {
+) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] {
     attempt.going(r)?
     if !parts.photos.heif(content) {
         let got = stored_photo(content, crop, output)

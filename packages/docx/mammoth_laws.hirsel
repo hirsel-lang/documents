@@ -144,7 +144,7 @@ fn whole(s: docx.Story) -> String {
 }
 
 @test
-fn bodies_read_as_upstream() -> Result[(), ()] waits {
+fn bodies_read_as_upstream() -> Result[(), ()] {
     let styles =
         "<w:style w:type='paragraph' w:styleId='One'><w:name w:val='Name one'/></w:style><w:style w:type='paragraph' w:styleId='One'><w:name w:val='Later'/></w:style><w:style w:type='character' w:styleId='One'><w:name w:val='Run one'/></w:style><w:style w:type='table' w:styleId='One'><w:name w:val='Table one'/></w:style><w:style w:type='paragraph' w:styleId='Two'><w:name w:val='Name two'/></w:style><w:style w:type='paragraph' w:styleId='Bare'/><w:style w:type='paragraph' w:styleId='Listed'><w:pPr><w:numPr><w:numId w:val='42'/></w:numPr></w:pPr></w:style>"
     let numbers =
@@ -356,7 +356,7 @@ fn bodies_read_as_upstream() -> Result[(), ()] waits {
 }
 
 @test
-fn list_levels_are_found_as_upstream() -> Result[(), ()] waits {
+fn list_levels_are_found_as_upstream() -> Result[(), ()] {
     let styles =
         "<w:style w:type='numbering' w:styleId='List1'><w:pPr><w:numPr><w:numId w:val='200'/></w:numPr></w:pPr></w:style><w:style w:type='numbering' w:styleId='List2'><w:name w:val='Two'/></w:style>"
     let cases: List[
@@ -459,7 +459,7 @@ fn list_levels_are_found_as_upstream() -> Result[(), ()] waits {
 }
 
 @test
-fn notes_and_comments_read_as_upstream() -> Result[(), ()] waits {
+fn notes_and_comments_read_as_upstream() -> Result[(), ()] {
     let note = "<w:p><w:r><w:t>This is a note</w:t></w:r></w:p>"
     let marks = "<w:footnote w:type='separator' w:id='-1'><w:p/></w:footnote><w:footnote w:type='continuationSeparator' w:id='0'><w:p/></w:footnote><w:footnote w:id='1'>\(note)</w:footnote>"
     let dir = package(
@@ -491,7 +491,7 @@ fn notes_and_comments_read_as_upstream() -> Result[(), ()] waits {
 }
 
 @test
-fn a_missing_main_part_is_refused() -> Result[(), ()] waits {
+fn a_missing_main_part_is_refused() -> Result[(), ()] {
     let types =
         "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'><Default Extension='rels' ContentType='application/xml'/></Types>"
     let root = rels(T, [("a", "officeDocument", "m.xml")])

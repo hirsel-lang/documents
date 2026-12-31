@@ -262,7 +262,7 @@ fn load(
     part: String,
     root: String,
     caps: Limits,
-) -> Result[(Tree, u64), Error] waits {
+) -> Result[(Tree, u64), Error] {
     let path = string.as_bytes(part)
     let Some(member) = archive.zip.lookup(dir, path) else {
         return Error(Archive(string.from(part), Missing))

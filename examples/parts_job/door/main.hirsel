@@ -11,7 +11,7 @@
 //! `held JOB` waits until a start hangs and tells which programs ran then, `left JOB` which of them
 //! still do.
 
-fn fill(input: Stdin, mut out: Bytes, n: u64) -> bool waits {
+fn fill(input: Stdin, mut out: Bytes, n: u64) -> bool {
     while list.len(out) < n {
         let mut part: Bytes = list.with_capacity(n - list.len(out))
         if result.unwrap(stdin.read(input, mut part, Never)) == 0 {
@@ -22,7 +22,7 @@ fn fill(input: Stdin, mut out: Bytes, n: u64) -> bool waits {
     true
 }
 
-fn frame(input: Stdin) -> Option[Bytes] waits {
+fn frame(input: Stdin) -> Option[Bytes] {
     let mut head: Bytes = list.new()
     if !fill(input, mut head, 4) {
         return None
@@ -36,14 +36,14 @@ fn frame(input: Stdin) -> Option[Bytes] waits {
 }
 
 /// Bytes of a file of this program, none if there is no such file.
-fn kept(d: Dir, name: String) -> Bytes waits {
+fn kept(d: Dir, name: String) -> Bytes {
     let mut out: Bytes = list.new()
     let _ = std.file.read(d, mut out, name)
     out
 }
 
 /// A field of a process, counted from its state: 1 is its parent, 19 its start. None if it is gone.
-fn field(proc: Dir, of: String, n: u64) -> Option[String] waits {
+fn field(proc: Dir, of: String, n: u64) -> Option[String] {
     let stat = string.lossy_utf8(kept(proc, "\(of)/stat"))
     // The name in brackets may hold spaces.
     let (_, rest) = std.string.rsplit_once(stat, ") ")?
@@ -57,13 +57,13 @@ fn field(proc: Dir, of: String, n: u64) -> Option[String] waits {
 }
 
 /// The parent of a process: `self` or its number.
-fn parent(proc: Dir, of: String) -> String waits {
+fn parent(proc: Dir, of: String) -> String {
     option.unwrap(field(proc, of, 1))
 }
 
 /// Everything that this process started and that still runs, below it to any depth, one line each:
 /// number, start, program.
-fn below(proc: Dir) -> String waits {
+fn below(proc: Dir) -> String {
     let mut lines = ""
     let mut open: List[String] = ["self"]
     while let Some(take at) = list.pop(mut open) {
@@ -88,7 +88,7 @@ fn below(proc: Dir) -> String waits {
 }
 
 /// Those of these lines whose process still runs.
-fn alive(proc: Dir, lines: String) -> String waits {
+fn alive(proc: Dir, lines: String) -> String {
     let mut out = ""
     let mut next = 0u64
     while let Some((line, after)) = std.string.next_split(lines, next, "\n") {
@@ -105,7 +105,7 @@ fn alive(proc: Dir, lines: String) -> String waits {
 
 /// The job is what the nearest process above with an approved policy was given after it: a start
 /// passes nothing on, and helpers stand between the two.
-fn job(proc: Dir) -> String waits {
+fn job(proc: Dir) -> String {
     let mut at = parent(proc, "self")
     while at != "0" {
         let words = string.lossy_utf8(kept(proc, "\(at)/cmdline"))
@@ -122,7 +122,7 @@ fn job(proc: Dir) -> String waits {
 }
 
 /// False if the real program ended before it had read all.
-fn send(mut to: WriteHalf, b: Bytes) -> bool waits {
+fn send(mut to: WriteHalf, b: Bytes) -> bool {
     let mut sent = 0u64
     while sent < list.len(b) {
         let rest = list.slice(b, sent, list.len(b))
@@ -137,7 +137,7 @@ fn send(mut to: WriteHalf, b: Bytes) -> bool waits {
 }
 
 /// The next `n` bytes that the real program says. False if it ended before.
-fn heard(mut from: ReadHalf, mut out: Bytes, n: u64) -> bool waits {
+fn heard(mut from: ReadHalf, mut out: Bytes, n: u64) -> bool {
     let end = list.len(out) + n
     list.reserve(mut out, n)
     while list.len(out) < end {
@@ -151,7 +151,7 @@ fn heard(mut from: ReadHalf, mut out: Bytes, n: u64) -> bool waits {
 }
 
 /// How a shell would tell the end of the real program.
-fn status(mut proc: Proc) -> u8 waits {
+fn status(mut proc: Proc) -> u8 {
     match result.unwrap(std.process.wait(mut proc, Never)) {
         Exited(code) => code,
         Signalled(n) => 128 + n,
@@ -189,7 +189,7 @@ fn relay(
     argv: Args,
     input: Stdin,
     out: Stdout,
-) -> u8 waits {
+) -> u8 {
     let mut starts = kept(home, "starts")
     list.push(mut starts, b'.')
     result.unwrap(std.file.write(home, "starts", starts))
@@ -263,7 +263,7 @@ pub fn main(
     argv: Args,
     input: Stdin,
     out: Stdout,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let what = option.unwrap(args.get(argv, 0))
     if what == "run" || what == "verify" {
         let own = result.unwrap(std.dir.create_dir_all(home, "\(job(proc)).door"))

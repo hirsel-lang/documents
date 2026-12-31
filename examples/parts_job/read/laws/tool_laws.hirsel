@@ -1,4 +1,4 @@
-type Patch: codec {
+type Patch: codec + buildable {
     note: Option[String]
 }
 
@@ -27,7 +27,7 @@ fn arguments_are_checked_before_a_reader_starts(
     tasks: Tasks,
     clock: Clock,
     programs: Exec,
-) waits {
+) {
     let all = inputs(d)
     let mut r = wired(shelf(d, Rig(tasks, clock, programs)))
     let j = bound(parts.job.limits(), mut r, all)
@@ -107,7 +107,7 @@ fn named(why: parts.tools.Refusal) -> String {
 
 /// bug: the last of two equal members wins, so the checked value is not the shown one.
 @test
-fn repeated_member_is_refused(d: Dir, tasks: Tasks, clock: Clock, programs: Exec) waits {
+fn repeated_member_is_refused(d: Dir, tasks: Tasks, clock: Clock, programs: Exec) {
     let all = inputs(d)
     let mut r = wired(shelf(d, Rig(tasks, clock, programs)))
     let j = bound(parts.job.limits(), mut r, all)
@@ -117,7 +117,7 @@ fn repeated_member_is_refused(d: Dir, tasks: Tasks, clock: Clock, programs: Exec
 
 /// bug: a limit is off by one, or is checked per file and not per job.
 @test
-fn intake_stops_at_its_limits(d: Dir, tasks: Tasks, clock: Clock, programs: Exec) waits {
+fn intake_stops_at_its_limits(d: Dir, tasks: Tasks, clock: Clock, programs: Exec) {
     let all = inputs(d)
     let mut r = wired(shelf(d, Rig(tasks, clock, programs)))
     let mut j = new_job(parts.job.limits())

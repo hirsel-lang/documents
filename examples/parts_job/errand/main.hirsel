@@ -11,7 +11,7 @@ fn show(p: parts.effects.Plan) -> String {
 }
 
 /// Carries errands out over the line, until the job closes its end.
-fn carry(take work: (serving.Line, Receiver[parts.effects.Errand])) waits {
+fn carry(take work: (serving.Line, Receiver[parts.effects.Errand])) {
     let (take l, take wanted) = take work
     let mut l = take l
     while let Ok(take errand) = channel.receive(wanted) {
@@ -29,7 +29,7 @@ fn act(
     l: serving.Line,
     has: (Tasks, Clock, Random),
     words: String,
-) -> (parts.state.Disk, String) waits {
+) -> (parts.state.Disk, String) {
     let (kind, rest) = option.unwrap(std.string.split_once(words, " "))
     let (id, input) = option.unwrap(std.string.split_once(rest, " "))
     let wish = parts.effects.Wish(
@@ -63,7 +63,7 @@ pub fn main(
     argv: Args,
     input: Stdin,
     out: Stdout,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let name = option.unwrap(args.get(argv, 0))
     let mut d = serving.disk(root, clock, random, tasks, name, false)
     let mut l = serving.line(input, out)

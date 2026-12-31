@@ -1,9 +1,9 @@
-fn send(out: Stdout, data: Bytes) -> Result[(), Exit] waits {
+fn send(out: Stdout, data: Bytes) -> Result[(), Exit] {
     stdout.write_bytes(out, data) ?=> |_| Exit(status: 4)
     Ok(())
 }
 
-fn emit(out: Stdout, member: numbers.Member) -> Result[(), Exit] waits {
+fn emit(out: Stdout, member: numbers.Member) -> Result[(), Exit] {
     let mut buffer: Bytes = list.new()
     list.put_word_le(mut buffer, list.len(member.name))
     list.append(mut buffer, member.name)
@@ -67,7 +67,7 @@ fn emit(out: Stdout, member: numbers.Member) -> Result[(), Exit] waits {
     send(out, buffer)
 }
 
-pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
+pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] {
     let mut data: Bytes = list.new()
     let mut buf: Bytes = list.with_capacity(65536)
     let caps = numbers.defaults()

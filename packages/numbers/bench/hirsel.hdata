@@ -1,7 +1,7 @@
 pkg_v1.Package(
     name: "local/numbers_records",
     version: "0.0.0",
-    min_hirsel: "0.5.1",
+    min_hirsel: "0.6.0",
     charge: ChargeV1,
     program: Some(Program(module: Some("main"), grants: Some([Stdin, Stdout]))),
     build: Some(Build(root_limit: Some(268435456))),

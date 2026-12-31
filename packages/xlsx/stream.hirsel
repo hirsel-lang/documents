@@ -305,7 +305,7 @@ fn scan_until(
     mut visited_bytes: u64,
     mut place: Option[Place],
     accept: scoped fn(Node, xml.Token, xml.Stream) -> Result[bool, Error],
-) -> Result[(), Error] waits {
+) -> Result[(), Error] {
     let Some(member) = archive.zip.lookup(dir, string.as_bytes(path)) else {
         return Error(Invalid(string.from(path)))
     }
@@ -389,7 +389,7 @@ fn scan(
     root: String,
     mut visited_bytes: u64,
     accept: scoped fn(Node, xml.Token, xml.Stream) -> Result[(), Error],
-) -> Result[(), Error] waits {
+) -> Result[(), Error] {
     let mut place: Option[Place] = None
     scan_until(
         mut dir,

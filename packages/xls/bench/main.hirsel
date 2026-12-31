@@ -52,7 +52,7 @@ type Work {
     returned: u64
 }
 
-fn write(out: Stdout, clock: Clock, mut work: Work, mut text: String) -> Result[(), Exit] waits {
+fn write(out: Stdout, clock: Clock, mut work: Work, mut text: String) -> Result[(), Exit] {
     if string.is_empty(text) {
         return Ok(())
     }
@@ -71,7 +71,7 @@ fn whole(
     clock: Clock,
     mut work: Work,
     mut text: String,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let caps = xls.limits()
     for sheet in 0u64 .. list.len(xls.sheets(book)) {
         let extent = match xls.extent(mut book, sheet) {
@@ -130,7 +130,7 @@ pub fn main(
     out: Stdout,
     err: Stderr,
     clock: Clock,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let caps = xls.limits()
     let mode = word(argv, 0)
     let mut work = Work(started: core.host.mono_ns(clock), first: None, visited: 0, returned: 0)

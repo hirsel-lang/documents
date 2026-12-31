@@ -2,7 +2,7 @@
 
 const NAMES: Inline[String, 4] = ["parts.pdf", "stock.xlsx", "reply-1.json", "reply-2.json"]
 
-fn content(d: Dir, name: String) -> Bytes waits {
+fn content(d: Dir, name: String) -> Bytes {
     let mut out: Bytes = list.new()
     result.unwrap(std.file.read(d, mut out, name))
     out
@@ -10,7 +10,7 @@ fn content(d: Dir, name: String) -> Bytes waits {
 
 /// bug: a changed or exchanged file passes because its name is right.
 @test
-fn only_the_checked_in_bytes_are_trusted(d: Dir) waits {
+fn only_the_checked_in_bytes_are_trusted(d: Dir) {
     for name in NAMES {
         let mut held = content(d, name)
         assert(result.is_ok(fixtures.trusted(name, held)), "\(name) as it is checked in")
@@ -36,7 +36,7 @@ fn edited(reply: Bytes, from: String, to: String) -> Bytes {
 /// bug: an answer is printed as confirmed though a file says something else.
 /// oracle: the drawing commands of page 3 and the XML of the sheet, read by hand.
 @test
-fn an_answer_that_the_files_do_not_bear_out_is_refused(d: Dir) waits {
+fn an_answer_that_the_files_do_not_bear_out_is_refused(d: Dir) {
     let files = result.unwrap(fixtures.read(d))
     assert(result.is_ok(report.text(files)), "the recorded answer")
     let answers = [
@@ -70,7 +70,7 @@ fn an_answer_that_the_files_do_not_bear_out_is_refused(d: Dir) waits {
     refuses(unseen, "no call has shown the amount on page 3")
 }
 
-fn refuses(files: fixtures.Files, why: String) waits {
+fn refuses(files: fixtures.Files, why: String) {
     match report.text(files) {
         Ok(_) => fail("accepted, not refused with: \(why)"),
         Error(got) => {

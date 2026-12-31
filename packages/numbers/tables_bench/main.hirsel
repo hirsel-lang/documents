@@ -38,7 +38,7 @@ pub fn main(
     err: Stderr,
     clock: Clock,
     argv: Args,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let mut start = core.host.mono_ns(clock)
     let mut data: Bytes = list.new()
     let mut buf: Bytes = list.with_capacity(65536)

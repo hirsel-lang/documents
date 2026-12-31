@@ -84,7 +84,7 @@ fn command(id: String, input: String) -> effect.place.Command {
     result.unwrap(effect.place.command(take to, format, string.from(input)))
 }
 
-fn send(g: Seed, key: Bytes, take it: Intent) -> Option[Result[Bytes, ()]] waits {
+fn send(g: Seed, key: Bytes, take it: Intent) -> Option[Result[Bytes, ()]] {
     let (reply, got): (Sender[Bytes], Receiver[Bytes]) = channel.new(1)
     let Intent(id: take id, input: take input, ..) = take it
     result
@@ -99,7 +99,13 @@ fn send(g: Seed, key: Bytes, take it: Intent) -> Option[Result[Bytes, ()]] waits
 }
 
 /// An unconfirmed errand stays parked, so the empty value never reaches the Store.
-fn attempt(g: Grant, _caller: runner.Caller, take it: Intent) -> Result[Bytes, Capacity] waits {
+fn attempt(
+    g: Grant,
+    _reader: store.Reader,
+    _snapshot: store.Snapshot,
+    _caller: runner.Caller,
+    take it: Intent,
+) -> Result[Bytes, Capacity] {
     let again = if runner.triggers.is_first_attempt(runner.trigger_attempt(g.context)) {
         None
     } else {
@@ -163,7 +169,7 @@ pub fn serve(
     rows: Rows,
     out: Outside,
     wish: Wish,
-) -> (store.Db, Result[u64, store.Error]) waits {
+) -> (store.Db, Result[u64, store.Error]) {
     let running = runner.grant_task(
         out.tasks,
         rows,
@@ -222,7 +228,7 @@ pub fn plan(
     db: store.Db,
     rows: Rows,
     id: runner.triggers.Id,
-) -> Result[Option[Plan], store.Error] waits {
+) -> Result[Option[Plan], store.Error] {
     let got = effect.status(store.reader(db)?, store.snapshot(db), rows.triggers, id)?
     Ok(
         match got {
@@ -242,7 +248,8 @@ pub fn plan(
                         | runner.triggers.Gone
                         | runner.triggers.Cancelled
                         | runner.triggers.Cap
-                        | runner.triggers.ReplyMax(..),
+                        | runner.triggers.ReplyMax(..)
+                        | runner.triggers.ArgumentLimit(..),
                 )
                 | effect.Inherited
                 | effect.Unknown => Some(Reconcile),

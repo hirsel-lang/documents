@@ -23,7 +23,7 @@ type Watched {
     buf: Bytes
 }
 
-pub fn world(d: Dir, take model: List[wire.Model]) -> World waits {
+pub fn world(d: Dir, take model: List[wire.Model]) -> World {
     World(
         program: string.from("step"),
         readers: string.from("pdf"),
@@ -37,7 +37,7 @@ pub fn world(d: Dir, take model: List[wire.Model]) -> World waits {
     )
 }
 
-fn launch(x: Exec, program: String, args: List[String], talk: bool) -> Spawned waits {
+fn launch(x: Exec, program: String, args: List[String], talk: bool) -> Spawned {
     let mut words: List[Bytes] = list.new()
     for a in args {
         list.push(mut words, string.into_bytes(clone(a)))
@@ -64,7 +64,7 @@ fn launch(x: Exec, program: String, args: List[String], talk: bool) -> Spawned w
     ))
 }
 
-fn watched(mut w: World, x: Exec, program: String, args: List[String]) -> (Watched, String) waits {
+fn watched(mut w: World, x: Exec, program: String, args: List[String]) -> (Watched, String) {
     let Spawned(take proc, take input, take out, _) = launch(x, program, args, true)
     let mut p = Watched(
         proc: take proc,
@@ -78,7 +78,7 @@ fn watched(mut w: World, x: Exec, program: String, args: List[String]) -> (Watch
 }
 
 /// The job process with its readers.
-fn reading(mut w: World, x: Exec, name: String, how: String) -> (Watched, String) waits {
+fn reading(mut w: World, x: Exec, name: String, how: String) -> (Watched, String) {
     let policy = if w.program == "step" {
         "door"
     } else {
@@ -89,32 +89,32 @@ fn reading(mut w: World, x: Exec, name: String, how: String) -> (Watched, String
     watched(mut w, x, program, [take policy, string.from(name), string.from(how)])
 }
 
-fn begin(mut w: World, x: Exec, name: String) -> (Watched, String) waits {
+fn begin(mut w: World, x: Exec, name: String) -> (Watched, String) {
     let _ = output(x, "door", ["open", string.from(name)])
     reading(mut w, x, name, "new")
 }
 
 /// The job goes on in a program that has no decoder and may start nothing.
-fn resumed(mut w: World, x: Exec, name: String) -> (Watched, String) waits {
+fn resumed(mut w: World, x: Exec, name: String) -> (Watched, String) {
     watched(mut w, x, "resume", [string.from(name), "old"])
 }
 
 /// The same job under the program with its other effects.
-fn errands(mut w: World, x: Exec, name: String) -> (Watched, String) waits {
+fn errands(mut w: World, x: Exec, name: String) -> (Watched, String) {
     watched(mut w, x, "errand", [string.from(name)])
 }
 
 /// How often a reader's program was started for this job, over all processes.
-fn starts(x: Exec, name: String) -> String waits {
+fn starts(x: Exec, name: String) -> String {
     output(x, "door", ["starts", string.from(name)])
 }
 
 /// `OPERATION:BYTES` of every request that the last started program was sent.
-fn requests(x: Exec, name: String) -> String waits {
+fn requests(x: Exec, name: String) -> String {
     output(x, "door", ["heard", string.from(name)])
 }
 
-fn send(mut p: Watched, take down: wire.Down) waits {
+fn send(mut p: Watched, take down: wire.Down) {
     let b = wire.frame(down)
     let mut sent = 0u64
     while sent < list.len(b) {
@@ -140,7 +140,7 @@ fn told_by[T: codec](take got: Result[parts.readers.Answer[T], parts.readers.Pas
     wire.encoded((take by, take got))
 }
 
-fn answer(mut w: World, name: String, input: Bytes) -> Bytes waits {
+fn answer(mut w: World, name: String, input: Bytes) -> Bytes {
     if name == "files" {
         let files: List[
             (Bytes, Option[String]),
@@ -179,7 +179,7 @@ fn answer(mut w: World, name: String, input: Bytes) -> Bytes waits {
 
 /// What the process says next, after answering all it asks. None when it asks for `hold`: that
 /// call is written down and never answered.
-fn listen(mut w: World, mut p: Watched) -> Option[String] waits {
+fn listen(mut w: World, mut p: Watched) -> Option[String] {
     loop {
         while wire.lacking(p.buf) != 0 {
             let short = wire.lacking(p.buf)
@@ -213,16 +213,16 @@ fn listen(mut w: World, mut p: Watched) -> Option[String] waits {
     }
 }
 
-fn tell(mut w: World, mut p: Watched, words: String) -> Option[String] waits {
+fn tell(mut w: World, mut p: Watched, words: String) -> Option[String] {
     send(mut p, Do(string.from(words)))
     listen(mut w, mut p)
 }
 
-fn told(mut w: World, mut p: Watched, words: String) -> String waits {
+fn told(mut w: World, mut p: Watched, words: String) -> String {
     option.unwrap(tell(mut w, mut p, words))
 }
 
-fn kill(take p: Watched) waits {
+fn kill(take p: Watched) {
     let mut p = take p
     result.unwrap(std.process.kill(mut p.proc))
     // The pipes stay open until here: a process that sees its input end stops by itself.
@@ -234,7 +234,7 @@ fn kill(take p: Watched) waits {
 }
 
 /// Everything that a program says until it ends well.
-fn output(x: Exec, program: String, args: List[String]) -> String waits {
+fn output(x: Exec, program: String, args: List[String]) -> String {
     let Spawned(take proc, _, take out, _) = launch(x, program, args, false)
     let mut proc = take proc
     let mut out = option.unwrap(take out)
@@ -251,11 +251,11 @@ fn output(x: Exec, program: String, args: List[String]) -> String waits {
     string.lossy_utf8(all)
 }
 
-fn replayed(x: Exec, name: String) -> String waits {
+fn replayed(x: Exec, name: String) -> String {
     output(x, "replay", [string.from(name)])
 }
 
-fn wipe(x: Exec, name: String) waits {
+fn wipe(x: Exec, name: String) {
     let _ = output(x, "door", ["wipe", string.from(name)])
 }
 

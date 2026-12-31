@@ -1,4 +1,4 @@
-fn recorded_replies(d: Dir) -> List[wire.Model] waits {
+fn recorded_replies(d: Dir) -> List[wire.Model] {
     [Whole(content_bytes(d, "reply-1.json")), Whole(content_bytes(d, "reply-2.json"))]
 }
 
@@ -35,7 +35,7 @@ fn hex(b: Bytes) -> String {
 
 /// `shown` is the picture that the model got, `first` the reply with the calls, `stop` its own word
 /// for its end.
-fn exact_evidence(d: Dir, w: World, said: String, shown: Bytes, first: Bytes, stop: String) waits {
+fn exact_evidence(d: Dir, w: World, said: String, shown: Bytes, first: Bytes, stop: String) {
     let want = [
         "Brass hinge: 1860 hundredths of a kg; c2 Count!C42 F42 = 18.6 in \(hex(w.inputs.workbook))", "; c1 shown p3@55,10,100,50 as \(hex(shown)) from \(hex(w.inputs.document))",
         read_by(), "reply 1: \(stop), no request ID, no usage, \(hex(first))\n", "reply 2: stop, no request ID, no usage, \(hex(content_bytes(d, "reply-2.json")))\n",
@@ -51,7 +51,7 @@ fn exact_evidence(d: Dir, w: World, said: String, shown: Bytes, first: Bytes, st
 /// oracle: the recorded second request, answer and picture; the observer's own list and the
 /// starts that the door wrote down: one for the intake, one for c1.
 @test
-fn restart_after_crop(d: Dir, x: Exec, random: Random) waits {
+fn restart_after_crop(d: Dir, x: Exec, random: Random) {
     let mut w = world(d, recorded_replies(d))
     let name = fresh(random, "crop")
     let (take p, _) = begin(mut w, x, name)
@@ -87,7 +87,7 @@ fn restart_after_crop(d: Dir, x: Exec, random: Random) waits {
 /// again behind the job's back, or makes the job pay for the same request again.
 /// oracle: the door's own exit code, and 128 + SIGKILL once it saw the isolated program end by it; one start for the intake, one per attempt that was allowed.
 @test
-fn broken_reader_ends_the_attempt_by_name(d: Dir, x: Exec, random: Random) waits {
+fn broken_reader_ends_the_attempt_by_name(d: Dir, x: Exec, random: Random) {
     let cases = [
         ("3c", "failed: the PDF reader ended with 7"),
         ("3h", "failed: the PDF reader ran out of time"),
@@ -139,7 +139,7 @@ fn broken_reader_ends_the_attempt_by_name(d: Dir, x: Exec, random: Random) waits
 /// oracle: the first request has 11 bytes and no byte of the file, and it is the only one that the
 /// program got; the same job goes on in a process whose launcher works.
 @test
-fn missing_isolation_sends_nothing_and_keeps_the_job(d: Dir, x: Exec, random: Random) waits {
+fn missing_isolation_sends_nothing_and_keeps_the_job(d: Dir, x: Exec, random: Random) {
     for how in ["0u", "0r", "0i", "0d"] {
         let w = world(d, recorded_replies(d))
         unisolated(take w, x, fresh(random, "isolation"), how, "c1", "PDF reader", 1)
@@ -155,7 +155,7 @@ pub fn unisolated(
     id: String,
     who: String,
     starts_before: u64,
-) waits {
+) {
     let want = if how == "0u" {
         "failed: the \(who) runs without isolation"
     } else if how == "0d" {
@@ -190,7 +190,7 @@ pub fn unisolated(
 /// outside the job, holding the file.
 /// oracle: the kernel's list of processes below the door while the reader held an open file.
 @test
-fn no_reader_outlives_its_attempt(d: Dir, x: Exec, random: Random) waits {
+fn no_reader_outlives_its_attempt(d: Dir, x: Exec, random: Random) {
     for cancelled in [true, false] {
         let w = world(d, recorded_replies(d))
         hung(take w, x, fresh(random, "outlives"), "3h", "PDF reader", "/target/pdf\n", cancelled)
@@ -206,7 +206,7 @@ pub fn hung(
     who: String,
     program: String,
     cancelled: bool,
-) waits {
+) {
     let mut w = take w
     let (take p, _) = begin(mut w, x, name)
     let mut p = take p
@@ -234,7 +234,7 @@ pub fn hung(
 /// or changed on disk, so the endpoint refuses the next request; calls beside `stop` are dropped.
 /// oracle: the calls still open at each point; the reasoning as it was sent.
 @test
-fn restart_runs_only_open_calls(d: Dir, x: Exec, random: Random) waits {
+fn restart_runs_only_open_calls(d: Dir, x: Exec, random: Random) {
     let recorded = content(d, "reply-1.json")
     let firsts: List[
         (String, String, List[String]),
@@ -307,7 +307,7 @@ type Seen {
 }
 
 /// Reopens the job, tries the effects again, and reports what the observer saw.
-fn reopened(mut w: World, x: Exec, name: String, tries: List[String]) -> Seen waits {
+fn reopened(mut w: World, x: Exec, name: String, tries: List[String]) -> Seen {
     let (take p, _) = if std.string.starts_with(tries[0], "act ") {
         errands(mut w, x, name)
     } else {
@@ -334,7 +334,7 @@ fn reopened(mut w: World, x: Exec, name: String, tries: List[String]) -> Seen wa
     out
 }
 
-fn first(mut w: World, x: Exec, name: String, tries: List[String]) waits {
+fn first(mut w: World, x: Exec, name: String, tries: List[String]) {
     let (take p, _) = begin(mut w, x, name)
     let mut p = take p
     for words in tries {
@@ -344,7 +344,7 @@ fn first(mut w: World, x: Exec, name: String, tries: List[String]) waits {
 }
 
 /// One effect, and the end of its process.
-fn tried(mut w: World, x: Exec, name: String, words: String) waits {
+fn tried(mut w: World, x: Exec, name: String, words: String) {
     let (take p, _) = errands(mut w, x, name)
     let mut p = take p
     let _ = tell(mut w, mut p, words)
@@ -358,7 +358,7 @@ const CUT_REPLY: String =
 const LAST_CHUNK: String =
     "data: {\"id\":\"r\",\"choices\":[],\"usage\":{\"prompt_tokens\":1200,\"completion_tokens\":85,\"total_tokens\":1285,\"prompt_tokens_details\":{\"cached_tokens\":200}}}\n\n"
 
-fn crossed(mut w: World, x: Exec, cut: String, name: String) -> Seen waits {
+fn crossed(mut w: World, x: Exec, cut: String, name: String) -> Seen {
     if cut == "after-read-commit" {
         first(mut w, x, name, [])
         let (take p, _) = errands(mut w, x, name)
@@ -420,7 +420,7 @@ fn crossed(mut w: World, x: Exec, cut: String, name: String) -> Seen waits {
 /// oracle: the rule that only a read may run again and that whatever may have been paid for is asked
 /// for by nobody; the observer's own list.
 @test
-fn effect_cuts_ask_for_nothing_twice(d: Dir, x: Exec, random: Random) waits {
+fn effect_cuts_ask_for_nothing_twice(d: Dir, x: Exec, random: Random) {
     let cuts: List[
         (String, List[String], List[String], List[String], String),
     ] = [
@@ -449,7 +449,7 @@ fn effect_cuts_ask_for_nothing_twice(d: Dir, x: Exec, random: Random) waits {
 /// is lost, also when it comes after the end.
 /// oracle: the numbers put into the replies; the observer's own list.
 @test
-fn useless_replies_keep_their_bill(d: Dir, x: Exec, random: Random) waits {
+fn useless_replies_keep_their_bill(d: Dir, x: Exec, random: Random) {
     let paid = metered(content(d, "reply-1.json"), 1200, 200, 85)
     let crossed = swapped(paid, "\"id\": \"c2\"", "\"id\": \"c1\"")
     let bill = "no request ID, 1000 tokens in, 200 from the cache, 85 out"
@@ -495,7 +495,7 @@ fn useless_replies_keep_their_bill(d: Dir, x: Exec, random: Random) waits {
 /// oracle: the rule that a cancelled job asks for nothing; the numbers put into the replies; the
 /// observer's own list.
 @test
-fn cancelled_halfway(d: Dir, x: Exec, random: Random) waits {
+fn cancelled_halfway(d: Dir, x: Exec, random: Random) {
     let calls = metered(content(d, "reply-1.json"), 900, 0, 40)
     let last = metered(content(d, "reply-2.json"), 1200, 200, 85)
     let bill = "cancelled, stop, no request ID, 1000 tokens in, 200 from the cache, 85 out"

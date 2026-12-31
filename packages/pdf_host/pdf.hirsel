@@ -47,7 +47,7 @@ fn ended(report: std.exec.Report) -> Result[(), Error] {
 }
 
 /// A checked reply can be used immediately. This reports how the helper ended.
-pub fn finish(take doc: Document) -> Result[(), Error] waits {
+pub fn finish(take doc: Document) -> Result[(), Error] {
     let mut d = take doc
     if let Some(take s) = replace(mut d.worker, None) {
         return ended(std.exec.finish(take s, d.deadline))
@@ -58,7 +58,7 @@ pub fn finish(take doc: Document) -> Result[(), Error] waits {
     }
 }
 
-fn stop(mut d: Document, take s: std.exec.Session, why: Error) -> Error waits {
+fn stop(mut d: Document, take s: std.exec.Session, why: Error) -> Error {
     d.facts = list.new()
     let report = std.exec.finish(take s, 0)
     let e = if option.is_none(report.termination) {
@@ -83,7 +83,7 @@ fn ready(d: Document) -> Result[(), Error] {
 fn exchange(
     mut d: Document,
     take req: wire.frames.Request,
-) -> Result[wire.frames.Answer, Error] waits {
+) -> Result[wire.frames.Answer, Error] {
     let Some(take worker) = replace(mut d.worker, None) else {
         return Error(Session(Closed))
     }
@@ -177,7 +177,7 @@ fn hello(
     take worker: std.exec.Session,
     deadline: u64,
     require_confined: bool,
-) -> Result[std.exec.Session, Error] waits {
+) -> Result[std.exec.Session, Error] {
     let mut s = take worker
     let body = match std.exec.request(mut s, wire.frames.hello_request(), deadline) {
         Ok(take answer) => take answer,
@@ -212,7 +212,7 @@ pub fn open(
     input: Bytes,
     limits: Limits,
     config: Launcher,
-) -> Result[Document, Error] waits {
+) -> Result[Document, Error] {
     start(tasks, e, c, deadline_ns, input, limits, Some(arguments(config)?))
 }
 
@@ -224,7 +224,7 @@ pub fn open_trusted_unconfined(
     deadline_ns: u64,
     input: Bytes,
     limits: Limits,
-) -> Result[Document, Error] waits {
+) -> Result[Document, Error] {
     start(tasks, e, c, deadline_ns, input, limits, None)
 }
 
@@ -236,7 +236,7 @@ fn start(
     input: Bytes,
     limits: Limits,
     take launcher_args: Option[List[Bytes]],
-) -> Result[Document, Error] waits {
+) -> Result[Document, Error] {
     if host.mono_ns(c) >= deadline_ns {
         return Error(Session(TimedOut))
     }
@@ -340,7 +340,7 @@ fn check_page(d: Document, page: u32) -> Result[(), Error] {
     Ok(())
 }
 
-pub fn text(mut doc: Document, page: u32) -> Result[wire.frames.Text, Error] waits {
+pub fn text(mut doc: Document, page: u32) -> Result[wire.frames.Text, Error] {
     check_page(doc, page)?
     let left = doc.left
     if left.reply_bytes < 38 {
@@ -401,7 +401,7 @@ pub fn render(
     page: u32,
     scale: f64,
     edges: image_core.image.Region,
-) -> Result[image_core.image.Rendered, Error] waits {
+) -> Result[image_core.image.Rendered, Error] {
     check_page(doc, page)?
     let left = doc.left
     let req = wire.frames.render_request(

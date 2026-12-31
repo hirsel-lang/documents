@@ -154,7 +154,7 @@ fn format_version(
     mut dir: archive.zip.Directory,
     caps: Limits,
     mut used: Usage,
-) -> Result[String, Error] waits {
+) -> Result[String, Error] {
     let key = b"Metadata/Properties.plist"
     let Some(part) = archive.zip.lookup(dir, key) else {
         return Error(MissingVersion)
@@ -238,7 +238,7 @@ fn contains(input: Bytes, name: Bytes) -> bool {
 
 /// Validates the ZIP before reading the property list and Index/*.iwa.
 /// No records escape if a later member fails CRC, framing or wire validation.
-pub fn open(take source: Source, caps: Limits) -> Result[Container, Error] waits {
+pub fn open(take source: Source, caps: Limits) -> Result[Container, Error] {
     let Single(take input) = take source else {
         return Error(UnsupportedPackageFolder)
     }

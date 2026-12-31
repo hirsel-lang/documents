@@ -10,11 +10,11 @@ pkg_v1.Package(
             "image_core",
             Published(
                 package: "hirsel.ai/image_core",
-                major: 1,
-                root: "sha256:1cc78b6c2b175f42ceaccf6d1d64da5dbac90f46b2d8dfc62565125a6bcf9a6e",
+                major: 2,
+                root: "sha256:f208cb67ea6e090f7a4aece3ec5f29e5a366d894321164a1c87eb8c40fd8f212",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/codecs",
-                    rev: "75632c213cea623c366c6b22b9dfd651f9572ffd",
+                    rev: "068324d6845dcf31b04a9799deed078fb2c68a28",
                     dir: Some("image_core"),
                 ),
                 authority: [],

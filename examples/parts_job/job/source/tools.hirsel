@@ -23,13 +23,13 @@ pub type Refusal: key + codec + send =
     | Declined(String)
     | Unreadable(readers.Final)
 
-type RenderArguments: codec {
+type RenderArguments: codec + buildable {
     file: String,
     page: u32,
     crop: (u8, u8, u8, u8)
 }
 
-type CellArguments: codec {
+type CellArguments: codec + buildable {
     file: String,
     range: String
 }
@@ -58,7 +58,7 @@ pub fn declared() -> List[llm.ToolDef] {
 }
 
 /// Schema first, for the ranges; then the strict decoder, which also refuses a repeated member.
-pub fn strict[T: codec](schema: String, text: String, limit: u64) -> Result[T, Refusal] {
+pub fn strict[T: codec + buildable](schema: String, text: String, limit: u64) -> Result[T, Refusal] {
     region r {
         let document = result.unwrap(std.json.parse(r, schema))
         let compiled = result.unwrap(jsonschema.compile(document, jsonschema.defaults()))

@@ -1,5 +1,5 @@
 @test
-fn labels_count_like_the_standard() -> Result[(), ()] waits {
+fn labels_count_like_the_standard() -> Result[(), ()] {
     // Digits name the list and the level. A question mark is a number style
     // that is reported and not written.
     let cases: List[
@@ -147,7 +147,7 @@ fn labels(s: docx.Story) -> String {
 }
 
 @test
-fn each_version_counts_its_own_paragraphs() -> Result[(), ()] waits {
+fn each_version_counts_its_own_paragraphs() -> Result[(), ()] {
     let item = fn(mark: String, run: String) -> String {
         "<w:p><w:pPr><w:numPr><w:ilvl w:val='0'/><w:numId w:val='5'/></w:numPr><w:rPr>\(mark)</w:rPr></w:pPr>\(run)</w:p>"
     }

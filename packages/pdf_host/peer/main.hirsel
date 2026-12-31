@@ -1,4 +1,4 @@
-fn read(input: Stdin, n: u64) -> Bytes waits {
+fn read(input: Stdin, n: u64) -> Bytes {
     let mut data: Bytes = list.new()
     while list.len(data) < n {
         let mut part: Bytes = list.with_capacity(n - list.len(data))
@@ -9,11 +9,11 @@ fn read(input: Stdin, n: u64) -> Bytes waits {
     take data
 }
 
-fn reply(out: Stdout, hex: String) waits {
+fn reply(out: Stdout, hex: String) {
     result.unwrap(stdout.write_bytes(out, result.unwrap(std.hex.decode_string(hex))))
 }
 
-fn acknowledge(argv: Args, input: Stdin, out: Stdout, clock: Clock) -> Result[bool, Exit] waits {
+fn acknowledge(argv: Args, input: Stdin, out: Stdout, clock: Clock) -> Result[bool, Exit] {
     let path = if args.len(argv) == 0 {
         "/direct"
     } else {
@@ -82,7 +82,7 @@ pub fn main(
     out: Stdout,
     err: Stderr,
     clock: Clock,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     if !acknowledge(argv, input, out, clock)? {
         return Ok(())
     }

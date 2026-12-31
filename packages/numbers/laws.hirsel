@@ -2,7 +2,7 @@ fn entry(take name: Bytes, take body: Bytes) -> archive.zip.Input {
     archive.zip.Input(name: take name, method: Store, body: take body)
 }
 
-fn pack(entries: List[archive.zip.Input]) -> numbers.Source waits {
+fn pack(entries: List[archive.zip.Input]) -> numbers.Source {
     let mut data: Bytes = list.new()
     let _ = result
         .unwrap(archive.zip.write(
@@ -24,7 +24,7 @@ fn properties() -> archive.zip.Input {
     )
 }
 
-fn document(take data: Bytes) -> numbers.Source waits {
+fn document(take data: Bytes) -> numbers.Source {
     pack([properties(), entry(b"Index/Document.iwa", take data)])
 }
 
@@ -76,7 +76,7 @@ fn record(id: u8) -> Bytes {
     ]
 }
 
-fn refusal(take source: numbers.Source, caps: numbers.Limits) -> numbers.Error waits {
+fn refusal(take source: numbers.Source, caps: numbers.Limits) -> numbers.Error {
     let Error(take fault) = numbers.open(take source, caps) else {
         fail("unexpected success")
     }
@@ -84,7 +84,7 @@ fn refusal(take source: numbers.Source, caps: numbers.Limits) -> numbers.Error w
 }
 
 @test
-fn every_split_and_wire_type() -> Result[(), ()] waits {
+fn every_split_and_wire_type() -> Result[(), ()] {
     let raw = record(7)
     for cut in 1u64 .. list.len(raw) {
         let mut frames = literal(list.slice(raw, 0, cut))
@@ -107,7 +107,7 @@ fn every_split_and_wire_type() -> Result[(), ()] waits {
 }
 
 @test
-fn multiple_messages_and_unknown_fields() -> Result[(), ()] waits {
+fn multiple_messages_and_unknown_fields() -> Result[(), ()] {
     let raw: Bytes = [
         28,
         8,
@@ -153,7 +153,7 @@ fn multiple_messages_and_unknown_fields() -> Result[(), ()] waits {
 }
 
 @test
-fn bounded_lengths_and_partial_records() -> Result[(), ()] waits {
+fn bounded_lengths_and_partial_records() -> Result[(), ()] {
     let frame = literal(record(1))
     let caps = numbers.defaults()
     for cut in 0u64 .. list.len(frame) {
@@ -191,7 +191,7 @@ fn bounded_lengths_and_partial_records() -> Result[(), ()] waits {
     Ok(())
 }
 
-fn pair(id: u8) -> numbers.Source waits {
+fn pair(id: u8) -> numbers.Source {
     pack([
         properties(),
         entry(b"Index/Document.iwa", literal(record(1))),
@@ -201,7 +201,7 @@ fn pair(id: u8) -> numbers.Source waits {
 }
 
 @test
-fn shared_budgets_and_identifiers() -> Result[(), ()] waits {
+fn shared_budgets_and_identifiers() -> Result[(), ()] {
     let mut caps = numbers.defaults()
     caps.raw_bytes = 70
     caps.fields = 18
@@ -224,7 +224,7 @@ fn shared_budgets_and_identifiers() -> Result[(), ()] waits {
 }
 
 @test
-fn refuse_before_inflating_index() -> Result[(), ()] waits {
+fn refuse_before_inflating_index() -> Result[(), ()] {
     let caps = numbers.defaults()
     assert(refusal(PackageFolder, caps) == UnsupportedPackageFolder)
     assert(refusal(pack([entry(b"Index.zip", b"x")]), caps) == UnsupportedPackageFolder)
@@ -258,7 +258,7 @@ fn refuse_before_inflating_index() -> Result[(), ()] waits {
 }
 
 @test
-fn selective_integrity_and_preflight() -> Result[(), ()] waits {
+fn selective_integrity_and_preflight() -> Result[(), ()] {
     let source = pair(2)
     let Single(packed) = source else {
         fail("fixture")
@@ -280,7 +280,7 @@ fn selective_integrity_and_preflight() -> Result[(), ()] waits {
 }
 
 @test
-fn embedded_index_shares_limits() -> Result[(), ()] waits {
+fn embedded_index_shares_limits() -> Result[(), ()] {
     let Single(inner) = pack([entry(b"Index/Document.iwa", literal(record(1)))]) else {
         fail("embedded index")
     }

@@ -1,7 +1,7 @@
 //! How this deployment starts the readers' programs: always through the launcher that isolates
 //! them. The policy approves the same launcher and arguments; a start that differs is refused.
 
-pub type Helper: codec {
+pub type Helper: codec + buildable {
     mode: String,
     path: String,
     sha256: String,
@@ -11,12 +11,12 @@ pub type Helper: codec {
 }
 
 /// A reader that loads libraries of its own, in the policy's order.
-type Loading: codec {
+type Loading: codec + buildable {
     helper: Helper,
     read: List[String]
 }
 
-type File: codec {
+type File: codec + buildable {
     pdf: Helper,
     heic: Option[Loading]
 }
@@ -75,7 +75,7 @@ fn parsed(text: String) -> Result[Settings, String] {
 }
 
 /// The settings in this file, or what is wrong with them.
-pub fn read(d: Dir, name: String) -> Result[Settings, String] waits {
+pub fn read(d: Dir, name: String) -> Result[Settings, String] {
     let mut raw: Bytes = list.new()
     std.file.read(d, mut raw, name) ?=> |_| "\(name) cannot be read"
     let text = string.from_utf8(take raw) ?=> |_| "\(name) is not UTF-8"

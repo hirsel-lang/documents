@@ -1,7 +1,7 @@
 pkg_v1.Package(
     name: "local/opc_metadata",
     version: "0.0.0",
-    min_hirsel: "0.5.0",
+    min_hirsel: "0.6.0",
     charge: ChargeV1,
     program: Some(Program(module: Some("main"), grants: Some([Stdin, Stdout]))),
     build: Some(Build(root_limit: Some(67108864))),
@@ -13,10 +13,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/archive",
                 major: 1,
-                root: "sha256:039687d8a64be510c42ffa2b16ae8636004a6d38339dac3a979ae950a65427b2",
+                root: "sha256:7c677ccbd63485d503a124b02061773d16375b9df14f366b3ab7b0fa1910da59",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/archive",
-                    rev: "66c9c067d0647d0f56a4d4d96717c0d67db397fb",
+                    rev: "c43abb9f3bba8a4a949866ff6e70e436d50b559f",
                 ),
                 authority: [],
             ),
@@ -27,10 +27,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/xml",
                 major: 3,
-                root: "sha256:796313e4d05453ae97a32459740ef670ea96c6eb542bf88af96f2344da13eb49",
+                root: "sha256:36fc7db83f600038389c78d74fef48603f681911565f944909dbb4c22d0878d3",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/formats",
-                    rev: "7c6dd378850816dd00677aadf520a07cc9d36dd7",
+                    rev: "43ad792696650d4787d4bd466558b632ba83ceb7",
                     dir: Some("packages/xml"),
                 ),
                 authority: [],

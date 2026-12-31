@@ -57,7 +57,7 @@ fn sorted(take e: pdf_host.pdf.Error) -> attempt.Fault {
     }
 }
 
-fn open(r: attempt.Reader, content: Bytes) -> Result[pdf_host.pdf.Document, attempt.Fault] waits {
+fn open(r: attempt.Reader, content: Bytes) -> Result[pdf_host.pdf.Document, attempt.Fault] {
     let deadline = attempt.deadline(r)
     let doc = pdf_host.pdf.open(
         r.tasks,
@@ -72,7 +72,7 @@ fn open(r: attempt.Reader, content: Bytes) -> Result[pdf_host.pdf.Document, atte
     Ok(take doc)
 }
 
-fn close(mut r: attempt.Reader, take doc: pdf_host.pdf.Document) waits {
+fn close(mut r: attempt.Reader, take doc: pdf_host.pdf.Document) {
     let end: Result[(), attempt.Fault] = match pdf_host.pdf.finish(take doc) {
         Ok(()) => Ok(()),
         Error(take e) => Error(sorted(take e)),
@@ -82,7 +82,7 @@ fn close(mut r: attempt.Reader, take doc: pdf_host.pdf.Document) waits {
 
 fn read_all(
     mut doc: pdf_host.pdf.Document,
-) -> Result[List[parts.readers.Page], pdf_host.pdf.Error] waits {
+) -> Result[List[parts.readers.Page], pdf_host.pdf.Error] {
     let mut out: List[parts.readers.Page] = list.new()
     for i in 0u64 .. list.len(pdf_host.pdf.pages(doc)) {
         let text = pdf_host.pdf.text(mut doc, int.narrow(i + 1))?
@@ -107,7 +107,7 @@ fn read_all(
 pub fn pages(
     mut r: attempt.Reader,
     content: Bytes,
-) -> Result[parts.readers.Answer[List[parts.readers.Page]], parts.readers.Passing] waits {
+) -> Result[parts.readers.Answer[List[parts.readers.Page]], parts.readers.Passing] {
     attempt.going(r)?
     let got: Result[List[parts.readers.Page], attempt.Fault] = match open(r, content) {
         Ok(take doc) => {
@@ -131,7 +131,7 @@ pub fn render(
     page: u32,
     crop: parts.readers.Crop,
     output: parts.readers.Output,
-) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] waits {
+) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] {
     attempt.going(r)?
     let got: Result[parts.readers.Shot, attempt.Fault] = match open(r, content) {
         Ok(take doc) => {

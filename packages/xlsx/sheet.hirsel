@@ -839,7 +839,7 @@ pub fn read(
     sheet: u64,
     area: workbook.Region,
     max_cells: u64,
-) -> Result[workbook.Selection, Error] waits {
+) -> Result[workbook.Selection, Error] {
     if sheet >= list.len(book.index.sheets) {
         return Error(OutOfRange(MissingSheet))
     }
@@ -922,7 +922,7 @@ fn scan_sheet(
     sheet: u64,
     mut s: Scan,
     mut place: Option[Place],
-) -> Result[(), Error] waits {
+) -> Result[(), Error] {
     scan_until(
         mut dir,
         idx.targets[sheet].path,

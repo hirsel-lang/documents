@@ -16,7 +16,7 @@ fn limits() -> pdf.Limits {
     )
 }
 
-fn begin(r: Rig, file: Bytes, caps: pdf.Limits, ms: u64) -> Result[pdf.Document, pdf.Error] waits {
+fn begin(r: Rig, file: Bytes, caps: pdf.Limits, ms: u64) -> Result[pdf.Document, pdf.Error] {
     pdf.open_trusted_unconfined(
         r.tasks,
         r.programs,
@@ -27,14 +27,14 @@ fn begin(r: Rig, file: Bytes, caps: pdf.Limits, ms: u64) -> Result[pdf.Document,
     )
 }
 
-fn start(r: Rig, file: Bytes, caps: pdf.Limits, ms: u64) -> pdf.Document waits {
+fn start(r: Rig, file: Bytes, caps: pdf.Limits, ms: u64) -> pdf.Document {
     match begin(r, file, caps, ms) {
         Ok(take doc) => take doc,
         Error(_) => fail("open"),
     }
 }
 
-fn sample(dir: Dir, name: String) -> Bytes waits {
+fn sample(dir: Dir, name: String) -> Bytes {
     let mut raw: Bytes = list.new()
     result.unwrap(std.file.read_bounded(dir, mut raw, name, 8192))
     let mut hex: Bytes = list.new()
@@ -54,7 +54,7 @@ fn rectangle() -> image_core.image.Region {
 }
 
 @test
-fn page_text_and_region(tasks: Tasks, clock: Clock, programs: Exec, dir: Dir) waits {
+fn page_text_and_region(tasks: Tasks, clock: Clock, programs: Exec, dir: Dir) {
     let r = Rig(tasks, clock, programs)
     let mut d = start(r, sample(dir, "facts.hex"), limits(), 10000)
     assert(list.len(pdf.pages(d)) == 2 && pdf.pages(d)[0].rotation == 1)
@@ -99,7 +99,7 @@ fn page_text_and_region(tasks: Tasks, clock: Clock, programs: Exec, dir: Dir) wa
 }
 
 @test
-fn document_budgets(tasks: Tasks, clock: Clock, programs: Exec, dir: Dir) waits {
+fn document_budgets(tasks: Tasks, clock: Clock, programs: Exec, dir: Dir) {
     let r = Rig(tasks, clock, programs)
     let file = sample(dir, "facts.hex")
     let mut cap = limits()
@@ -179,7 +179,7 @@ fn document_budgets(tasks: Tasks, clock: Clock, programs: Exec, dir: Dir) waits 
     result.unwrap(pdf.finish(take c))
 }
 
-fn terminal(r: Rig, mode: u8, ms: u64) -> pdf.Error waits {
+fn terminal(r: Rig, mode: u8, ms: u64) -> pdf.Error {
     let mut d = start(r, [mode], limits(), ms)
     assert(list.len(pdf.pages(d)) == 1)
     if mode == b'i' {
@@ -199,7 +199,7 @@ fn terminal(r: Rig, mode: u8, ms: u64) -> pdf.Error waits {
 }
 
 @test
-fn reply_integrity(tasks: Tasks, clock: Clock, programs: Exec) waits {
+fn reply_integrity(tasks: Tasks, clock: Clock, programs: Exec) {
     let r = Rig(tasks, clock, programs)
     let Session(Truncated) = terminal(r, b's', 10000) else {
         fail("short reply")
@@ -221,7 +221,7 @@ fn reply_integrity(tasks: Tasks, clock: Clock, programs: Exec) waits {
 }
 
 @test
-fn worker_exit_and_deadlines(tasks: Tasks, clock: Clock, programs: Exec) waits {
+fn worker_exit_and_deadlines(tasks: Tasks, clock: Clock, programs: Exec) {
     let r = Rig(tasks, clock, programs)
     let Session(TimedOut) = terminal(r, b'h', 500) else {
         fail("active deadline")
@@ -269,7 +269,7 @@ fn worker_exit_and_deadlines(tasks: Tasks, clock: Clock, programs: Exec) waits {
     }
 }
 
-fn blocked(r: Rig, take ready: Sender[()]) waits {
+fn blocked(r: Rig, take ready: Sender[()]) {
     let mut d = start(r, b"h", limits(), 10000)
     result.unwrap(channel.send(ready, ()))
     let _ = pdf.text(mut d, 1)
@@ -277,7 +277,7 @@ fn blocked(r: Rig, take ready: Sender[()]) waits {
 }
 
 @test
-fn cancel_and_drop(tasks: Tasks, clock: Clock, programs: Exec) waits {
+fn cancel_and_drop(tasks: Tasks, clock: Clock, programs: Exec) {
     let r = Rig(tasks, clock, programs)
     let d = start(r, b"d", limits(), 10000)
     drop(take d)
@@ -291,7 +291,7 @@ fn cancel_and_drop(tasks: Tasks, clock: Clock, programs: Exec) waits {
 }
 
 @test
-fn opaque_render_replies(tasks: Tasks, clock: Clock, programs: Exec) waits {
+fn opaque_render_replies(tasks: Tasks, clock: Clock, programs: Exec) {
     let r = Rig(tasks, clock, programs)
     let whole = image_core.image.Region(left: 0.0, top: 0.0, right: 100.0, bottom: 100.0)
     // 10x10 spans three groups and a tail, 5x5 only individual vectors
@@ -331,7 +331,7 @@ fn opaque_render_replies(tasks: Tasks, clock: Clock, programs: Exec) waits {
     }
 }
 
-fn launched(r: Rig, path: String, ms: u64) -> Result[pdf.Document, pdf.Error] waits {
+fn launched(r: Rig, path: String, ms: u64) -> Result[pdf.Document, pdf.Error] {
     let mode: pdf.Mode = if path == "/verify" {
         Verify
     } else {
@@ -347,7 +347,7 @@ fn launched(r: Rig, path: String, ms: u64) -> Result[pdf.Document, pdf.Error] wa
 }
 
 @test
-fn launcher_handshake(tasks: Tasks, clock: Clock, programs: Exec) waits {
+fn launcher_handshake(tasks: Tasks, clock: Clock, programs: Exec) {
     let r = Rig(tasks, clock, programs)
     for path in ["/yes", "/verify"] {
         let mut d = result.unwrap(launched(r, path, 10000))
@@ -374,7 +374,7 @@ fn launcher_handshake(tasks: Tasks, clock: Clock, programs: Exec) waits {
 }
 
 @test
-fn launcher_exits(tasks: Tasks, clock: Clock, programs: Exec) waits {
+fn launcher_exits(tasks: Tasks, clock: Clock, programs: Exec) {
     let r = Rig(tasks, clock, programs)
     let Error(LauncherArguments) = launched(r, "/usage", 10000) else {
         fail("usage")

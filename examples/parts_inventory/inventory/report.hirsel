@@ -69,7 +69,7 @@ fn part(mut out: String, seen: stock.Seen, l: stock.Line, all: List[stock.Confir
     }
 }
 
-pub fn text(files: fixtures.Files) -> Result[String, String] waits {
+pub fn text(files: fixtures.Files) -> Result[String, String] {
     let Some(words) = pages.read(files.document) else {
         return Error("\(fixtures.DOCUMENT) has another form than this program reads")
     }

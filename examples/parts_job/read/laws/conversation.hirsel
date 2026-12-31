@@ -6,7 +6,7 @@ fn recorded_conversation_ends_in_the_recorded_answer(
     tasks: Tasks,
     clock: Clock,
     programs: Exec,
-) waits {
+) {
     let all = inputs(d)
     let mut r = wired(shelf(d, Rig(tasks, clock, programs)))
     let j = bound(parts.job.limits(), mut r, all)
@@ -37,7 +37,7 @@ fn recorded_conversation_ends_in_the_recorded_answer(
 
 /// bug: a broken reader's failure is stored as the answer, or the retry skips or repeats a call.
 @test
-fn passing_failure_records_nothing(d: Dir, tasks: Tasks, clock: Clock, programs: Exec) waits {
+fn passing_failure_records_nothing(d: Dir, tasks: Tasks, clock: Clock, programs: Exec) {
     let all = inputs(d)
     let mut r = wired(shelf(d, Rig(tasks, clock, programs)))
     let j = bound(parts.job.limits(), mut r, all)
@@ -59,7 +59,7 @@ fn passing_failure_records_nothing(d: Dir, tasks: Tasks, clock: Clock, programs:
 /// going back to the model as the reader's own answer.
 /// oracle: the last column of a worksheet is XFD (ECMA-376), so XFE is none.
 @test
-fn refusal_of_the_reader_is_an_answer(d: Dir, tasks: Tasks, clock: Clock, programs: Exec) waits {
+fn refusal_of_the_reader_is_an_answer(d: Dir, tasks: Tasks, clock: Clock, programs: Exec) {
     let all = inputs(d)
     let mut r = wired(shelf(d, Rig(tasks, clock, programs)))
     let j = bound(parts.job.limits(), mut r, all)
@@ -72,7 +72,7 @@ fn refusal_of_the_reader_is_an_answer(d: Dir, tasks: Tasks, clock: Clock, progra
 
 /// bug: a declined call reads the file anyway, or its place in the order is lost.
 @test
-fn declined_call_reads_nothing(d: Dir, tasks: Tasks, clock: Clock, programs: Exec) waits {
+fn declined_call_reads_nothing(d: Dir, tasks: Tasks, clock: Clock, programs: Exec) {
     let all = inputs(d)
     let mut r = wired(shelf(d, Rig(tasks, clock, programs)))
     let j = bound(parts.job.limits(), mut r, all)
@@ -99,7 +99,7 @@ fn declined_call_reads_nothing(d: Dir, tasks: Tasks, clock: Clock, programs: Exe
 
 /// bug: two calls share an ID, so one result answers both.
 @test
-fn ambiguous_replies_are_refused(d: Dir, tasks: Tasks, clock: Clock, programs: Exec) waits {
+fn ambiguous_replies_are_refused(d: Dir, tasks: Tasks, clock: Clock, programs: Exec) {
     let all = inputs(d)
     let mut r = wired(shelf(d, Rig(tasks, clock, programs)))
     let j = bound(parts.job.limits(), mut r, all)
@@ -119,7 +119,7 @@ fn ambiguous_replies_are_refused(d: Dir, tasks: Tasks, clock: Clock, programs: E
 
 /// bug: budgets restart with each call or turn, so many small reads pass the job's total.
 @test
-fn budget_counts_earlier_turns(d: Dir, tasks: Tasks, clock: Clock, programs: Exec) waits {
+fn budget_counts_earlier_turns(d: Dir, tasks: Tasks, clock: Clock, programs: Exec) {
     let all = inputs(d)
     let mut r = wired(shelf(d, Rig(tasks, clock, programs)))
     let mut limits = parts.job.limits()
@@ -141,7 +141,7 @@ fn budget_counts_earlier_turns(d: Dir, tasks: Tasks, clock: Clock, programs: Exe
 
 /// bug: refusal texts pass the reply limit themselves, and the next subtraction wraps.
 @test
-fn full_reply_still_answers_every_call(d: Dir, tasks: Tasks, clock: Clock, programs: Exec) waits {
+fn full_reply_still_answers_every_call(d: Dir, tasks: Tasks, clock: Clock, programs: Exec) {
     let all = inputs(d)
     let mut r = wired(shelf(d, Rig(tasks, clock, programs)))
     let mut limits = parts.job.limits()

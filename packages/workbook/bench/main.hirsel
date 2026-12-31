@@ -1,4 +1,4 @@
-pub fn main(out: Stdout) -> Result[(), Exit] waits {
+pub fn main(out: Stdout) -> Result[(), Exit] {
     let rows: List[u64] = [1, 9, 10, 999, 1000, 1048576]
     for row in rows {
         let span = workbook.Region(

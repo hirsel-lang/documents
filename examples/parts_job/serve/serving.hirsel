@@ -13,7 +13,7 @@ pub fn line(input: Stdin, out: Stdout) -> Line {
 }
 
 /// None when the watcher is gone.
-pub fn next(mut l: Line) -> Option[wire.Down] waits {
+pub fn next(mut l: Line) -> Option[wire.Down] {
     loop {
         let short = wire.lacking(l.buf)
         if short == 0 {
@@ -29,12 +29,12 @@ pub fn next(mut l: Line) -> Option[wire.Down] waits {
     }
 }
 
-pub fn say(l: Line, take up: wire.Up) waits {
+pub fn say(l: Line, take up: wire.Up) {
     result.unwrap(stdout.write_bytes(l.out, wire.frame(up)))
 }
 
 /// None when nobody answered.
-pub fn call[T: codec](mut l: Line, name: String, take input: Bytes) -> Option[T] waits {
+pub fn call[T: codec](mut l: Line, name: String, take input: Bytes) -> Option[T] {
     say(l, Call(name: string.from(name), input: take input))
     match next(mut l) {
         Some(Answer(b)) => wire.value(b),
@@ -46,7 +46,7 @@ fn asked[T: codec](
     mut l: Line,
     name: String,
     take input: Bytes,
-) -> Result[parts.readers.Answer[T], parts.readers.Passing] waits {
+) -> Result[parts.readers.Answer[T], parts.readers.Passing] {
     let got: Option[(String, Result[T, parts.readers.Final])] = call(mut l, name, take input)
     match take got {
         Some((take by, take got)) => Ok(parts.readers.Answer(by: take by, got: take got)),
@@ -70,24 +70,24 @@ pub fn readers[E](
     pages: fn(
         mut Desk[E],
         Bytes,
-    ) -> Result[parts.readers.Answer[List[parts.readers.Page]], parts.readers.Passing] waits,
+    ) -> Result[parts.readers.Answer[List[parts.readers.Page]], parts.readers.Passing],
     picture: fn(
         mut Desk[E],
         Bytes,
-    ) -> Result[parts.readers.Answer[parts.readers.Size], parts.readers.Passing] waits,
+    ) -> Result[parts.readers.Answer[parts.readers.Size], parts.readers.Passing],
     render_page: fn(
         mut Desk[E],
         Bytes,
         u32,
         parts.readers.Crop,
         parts.readers.Output,
-    ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] waits,
+    ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing],
     render_photo: fn(
         mut Desk[E],
         Bytes,
         parts.readers.Crop,
         parts.readers.Output,
-    ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing] waits,
+    ) -> Result[parts.readers.Answer[parts.readers.Shot], parts.readers.Passing],
 ) -> parts.readers.Readers[Desk[E]] {
     parts.readers.Readers(
         context: take context,
@@ -96,7 +96,7 @@ pub fn readers[E](
         sheets: fn(
             mut d: Desk[E],
             b: Bytes,
-        ) -> Result[parts.readers.Answer[List[String]], parts.readers.Passing] waits {
+        ) -> Result[parts.readers.Answer[List[String]], parts.readers.Passing] {
             asked(mut d.line, "sheets", wire.encoded(std.sha256.hash(b)))
         },
         render_page,
@@ -106,7 +106,7 @@ pub fn readers[E](
             b: Bytes,
             sheet: String,
             area: workbook.Region,
-        ) -> Result[parts.readers.Answer[parts.cells.Block], parts.readers.Passing] waits {
+        ) -> Result[parts.readers.Answer[parts.cells.Block], parts.readers.Passing] {
             asked(mut d.line, "cells", wire.encoded((std.sha256.hash(b), clone(sheet), area)))
         },
     )
@@ -210,7 +210,7 @@ fn received(
     mut s: parts.state.State,
     generation: u64,
     got: wire.Model,
-) -> String waits {
+) -> String {
     let told = match got {
         Later(id) => return if result.unwrap(parts.state.accepted(mut d, mut s, generation, id)) {
             "accepted \(id)"
@@ -236,7 +236,7 @@ fn paid(
     mut l: Line,
     name: String,
     take input: Bytes,
-) -> String waits {
+) -> String {
     let got: Option[wire.Model] = call(mut l, name, take input)
     match got {
         Some(m) => {
@@ -251,7 +251,7 @@ fn step[E](
     mut d: parts.state.Disk,
     mut s: parts.state.State,
     mut r: parts.readers.Readers[Desk[E]],
-) -> String waits {
+) -> String {
     match parts.state.work(mut d, mut s, mut r, always) {
         Ok(Some(id)) => return "answered \(id)",
         Ok(None) => {},
@@ -283,7 +283,7 @@ fn finished(s: parts.state.State) -> String {
 fn intake[E](
     mut d: parts.state.Disk,
     mut r: parts.readers.Readers[Desk[E]],
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let output = parts.readers.Output(scale: 3, quality: 90)
     let mut j = parts.job.new(parts.job.limits(), output)
     let files: Option[List[(Bytes, Option[String])]] = call(mut r.context.line, "files", list.new())
@@ -315,7 +315,7 @@ pub fn disk(
     tasks: Tasks,
     name: String,
     fresh: bool,
-) -> parts.state.Disk waits {
+) -> parts.state.Disk {
     let home = result.unwrap(std.dir.create_dir_all(root, name))
     let mut options = store.writer_opening(Directory, 268435456, store.default_settings())
     options.settings.create = Some(fresh)
@@ -331,7 +331,7 @@ pub fn serve[E](
     tasks: Tasks,
     argv: Args,
     take r: parts.readers.Readers[Desk[E]],
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let fresh = option.unwrap(args.get(argv, 1)) == "new"
     let mut d = disk(root, clock, random, tasks, option.unwrap(args.get(argv, 0)), fresh)
     let mut r = take r

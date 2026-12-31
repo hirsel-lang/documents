@@ -94,7 +94,7 @@ fn main_type(mime: String) -> bool {
 
 /// Find the main part by relationship and read styles and list
 /// definitions. No text, media or macro part is read.
-pub fn open(take dir: archive.zip.Directory, caps: Limits) -> Result[Document, Error] waits {
+pub fn open(take dir: archive.zip.Directory, caps: Limits) -> Result[Document, Error] {
     let mut dir = take dir
     let types = opc.content_types(mut dir, caps.xml) ?=> |e| Package(e)
     let root = opc.relationships(mut dir, None, caps.xml) ?=> |e| Package(e)
@@ -221,7 +221,7 @@ fn place_of(kind: Kind, id: String) -> Place {
 
 /// Read one part in the chosen version. Notes and comments give one story
 /// each. The result exists only after the whole part passed its checks.
-pub fn read(mut doc: Document, source: Source, choice: Choice) -> Result[Reading, Error] waits {
+pub fn read(mut doc: Document, source: Source, choice: Choice) -> Result[Reading, Error] {
     let caps = doc.caps
     let (take t, size) = load(mut doc.dir, source.part, root_name(source.kind), caps)?
     let opc.Relationships(
@@ -338,7 +338,7 @@ fn tell(
 }
 
 // Only IDs are needed. A notes part is read once, and only when marked.
-fn resolve_notes(mut doc: Document, mut w: Walk) -> Result[u64, Error] waits {
+fn resolve_notes(mut doc: Document, mut w: Walk) -> Result[u64, Error] {
     let mut size = 0u64
     let seen = core.replace(mut w.seen, list.new())
     for mark in seen {

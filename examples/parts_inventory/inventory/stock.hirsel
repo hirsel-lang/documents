@@ -73,7 +73,7 @@ pub fn look(
     all: List[List[pages.Word]],
     mut book: xlsx.Book,
     calls: List[replies.Asked],
-) -> Result[Seen, String] waits {
+) -> Result[Seen, String] {
     let mut seen = Seen(regions: list.new(), blocks: list.new(), refused: list.new())
     for call in calls {
         match call.ask {

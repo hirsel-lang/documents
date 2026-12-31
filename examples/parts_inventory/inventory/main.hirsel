@@ -1,6 +1,6 @@
 //! Prints the inventory from the checked-in files and the scripted replies in `cases/`.
 
-fn told(argv: Args, cases: Dir) -> Result[String, String] waits {
+fn told(argv: Args, cases: Dir) -> Result[String, String] {
     if args.len(argv) > 0 {
         return Error(
             "this program takes no arguments and reads only its checked-in files. See \"Your own files\" in README.md.",
@@ -10,7 +10,7 @@ fn told(argv: Args, cases: Dir) -> Result[String, String] waits {
     report.text(files)
 }
 
-pub fn main(cases: Dir, argv: Args, out: Stdout, err: Stderr) -> Result[(), Exit] waits {
+pub fn main(cases: Dir, argv: Args, out: Stdout, err: Stderr) -> Result[(), Exit] {
     match told(argv, cases) {
         Ok(text) => stdout.write(out, text) ?=> |_| Exit(status: 1),
         Error(why) => {

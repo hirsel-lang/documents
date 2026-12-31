@@ -42,14 +42,14 @@ pub fn trusted(name: String, content: Bytes) -> Result[(), String] {
     )
 }
 
-fn content(cases: Dir, name: String) -> Result[Bytes, String] waits {
+fn content(cases: Dir, name: String) -> Result[Bytes, String] {
     let mut out: Bytes = list.new()
     std.file.read(cases, mut out, name) ?=> |_| "cases/\(name) cannot be read"
     trusted(name, out)?
     Ok(take out)
 }
 
-pub fn read(cases: Dir) -> Result[Files, String] waits {
+pub fn read(cases: Dir) -> Result[Files, String] {
     Ok(Files(
         document: content(cases, DOCUMENT)?,
         workbook: content(cases, WORKBOOK)?,

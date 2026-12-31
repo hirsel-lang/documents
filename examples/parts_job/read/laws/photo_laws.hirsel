@@ -10,13 +10,13 @@ pub fn asks_photo() -> wire.Model {
 /// oracle: Pillow's `exif_transpose` and crop of the same file: the dark pixels of one amount lie in
 /// columns 25 to 157 and rows 24 to 57.
 @test
-fn photo_crop_shows_the_upright_photo(d: Dir, x: Exec, random: Random) waits {
+fn photo_crop_shows_the_upright_photo(d: Dir, x: Exec, random: Random) {
     let mut w = world(d, [asks_photo(), Whole(reply(d, "reply-2.json"))])
     w.program = "deployed"
     upright_crop(take w, x, fresh(random, "photo"), "image_core/1.1.3")
 }
 
-pub fn upright_crop(take w: World, x: Exec, name: String, by: String) waits {
+pub fn upright_crop(take w: World, x: Exec, name: String, by: String) {
     let mut w = take w
     let (take p, _) = begin(mut w, x, name)
     let mut p = take p
@@ -66,7 +66,7 @@ fn photo_of_unknown_color_is_refused_at_intake(
     tasks: Tasks,
     clock: Clock,
     programs: Exec,
-) waits {
+) {
     let all = inputs(d)
     let mut r = wired(shelf(d, Rig(tasks, clock, programs)))
     let mut file = b"\xff\xd8\xff\xe2\x00\x94ICC_PROFILE\x00\x01\x01"
@@ -95,7 +95,7 @@ fn heic_without_its_reader_can_be_tried_again(
     tasks: Tasks,
     clock: Clock,
     programs: Exec,
-) waits {
+) {
     let mut r = wired(shelf(d, Rig(tasks, clock, programs)))
     r.context.eyes.settings.heic = None
     let mut j = new_job(parts.job.limits())

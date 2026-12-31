@@ -14,11 +14,11 @@ pkg_v1.Package(
             "image_core",
             Published(
                 package: "hirsel.ai/image_core",
-                major: 1,
-                root: "sha256:1cc78b6c2b175f42ceaccf6d1d64da5dbac90f46b2d8dfc62565125a6bcf9a6e",
+                major: 2,
+                root: "sha256:f208cb67ea6e090f7a4aece3ec5f29e5a366d894321164a1c87eb8c40fd8f212",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/codecs",
-                    rev: "75632c213cea623c366c6b22b9dfd651f9572ffd",
+                    rev: "068324d6845dcf31b04a9799deed078fb2c68a28",
                     dir: Some("image_core"),
                 ),
                 authority: [],
@@ -29,10 +29,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/image_heif",
                 major: 1,
-                root: "sha256:dfac33486f80a8ba5f3efb0080311e37a524e0ff2797171fdcb2ce887d8baa05",
+                root: "sha256:46c72823fa0176b7109ef466555bbc6e2d5677e859fe4240f367b7f3ccbcc00e",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/codecs",
-                    rev: "75632c213cea623c366c6b22b9dfd651f9572ffd",
+                    rev: "068324d6845dcf31b04a9799deed078fb2c68a28",
                     dir: Some("image_heif"),
                 ),
                 authority: [Exec, Tasks, Clock, Net],
@@ -79,10 +79,10 @@ pkg_v1.Package(
                 Published(
                     package: "hirsel.ai/llm",
                     major: 2,
-                    root: "sha256:b6dacaf98eb38e3527723f7da54cf4116a861e8a738c5269f2d25189dcd711cc",
+                    root: "sha256:53199c97a09310fe086dd519afa47e4aff532f82b0af7a92acb12600a10c1400",
                     locator: Git(
                         url: "https://github.com/hirsel-lang/llm",
-                        rev: "829fadf4ee36699bb14fa765b55b902d2ca00d7e",
+                        rev: "8444a7a73bb842da113b43ee62af888f42847f28",
                     ),
                     authority: [Net, Clock, Secret],
                 ),
